@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- The same drawing as lingxi/ops/static/lingxi-mark.svg, with its ink
+       stated outright: a README is rendered by GitHub, which gives an <img> no
+       way to read the page theme, so the two grounds ship two files and the
+       <picture> element picks one. Change the geometry in the master and copy
+       it here — test_brand_mark.py fails if they drift. -->
+  <path fill="#161614" d="M50 3 L57.5 42.5 L97 50 L57.5 57.5 L50 97 L42.5 57.5 L3 50 L42.5 42.5 Z"/>
+</svg>

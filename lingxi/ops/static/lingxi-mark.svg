@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Lingxi's mark: 心有灵犀，一点通 — the spark between two minds.
+
+       Four tapered rays from a solid centre, one path, no holes. It has to
+       survive three sizes it does not control: a 16px favicon, a 24px rail
+       glyph drawn as a CSS mask (the rail paints it with --text-ink), and a
+       large one in the docs. A cut-out detail disappears at 16px, so there is
+       none — the silhouette is the whole mark. The favicon cannot read the
+       page's tokens, so its two ink values are written here and switched by
+       the tab's own colour scheme; without that the mark is near-black on a
+       dark tab strip and simply is not there. -->
+  <style>
+    path { fill: #161614 }
+    @media (prefers-color-scheme: dark) { path { fill: #C9CDD1 } }
+  </style>
+  <path d="M50 3 L57.5 42.5 L97 50 L57.5 57.5 L50 97 L42.5 57.5 L3 50 L42.5 42.5 Z"/>
+</svg>
