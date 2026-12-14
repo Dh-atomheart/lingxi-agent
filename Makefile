@@ -6,14 +6,19 @@
 #
 # PY picks the project venv automatically so you never need to remember
 # `source .venv/bin/activate` — both work, this is just fewer steps.
-PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python)
+# Windows is checked too: Git for Windows ships no `make`, and a contributor
+# running these from a shell that has it (or from `uv run make`) would
+# otherwise get the system `python`, not the venv's — a different interpreter,
+# with different dependencies, than the one the target installed into.
+PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || \
+        ([ -x .venv/Scripts/python.exe ] && echo .venv/Scripts/python.exe || echo python))
 
 # Maintainers work on the repo's own .lingxi, never on the ~/.lingxi-agent a person's
 # real assistant uses (spec 002). An explicit LINGXI_HOME still wins.
 export LINGXI_HOME ?= $(CURDIR)/.lingxi
 
-.PHONY: run voice telegram discord wechat feishu brief dashboard trace eval eval-judge gate lint
-.PHONY: run voice telegram whatsapp brief dashboard trace eval eval-judge gate lint
+.PHONY: run voice telegram discord wechat feishu whatsapp brief gather dashboard trace
+.PHONY: eval eval-judge gate shootout shootout-coding lint
 
 run:            ## chat with Lingxi in the terminal
 	$(PY) -m lingxi
@@ -66,4 +71,4 @@ shootout-coding: ## coding round via pi, scored by tests: make shootout-coding R
 	$(PY) scripts/shootout.py $(RUNS) --coding
 
 lint:
-	$(PY) -m ruff check lingxi evals scripts hosted
+	$(PY) -m ruff check lingxi evals scripts
