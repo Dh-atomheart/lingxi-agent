@@ -20,8 +20,10 @@ their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
 **1825 deterministic evals are collected, and none of them needs an API key or
-a network.** 1763 pass; 62 skip themselves when the key or the optional binary
-they exercise is absent. The suite passes on Linux and on Windows — the same
+a network.** The suite passes on Linux and on Windows; the pass/skip split
+differs by a couple of tests per platform, because a few dozen evals skip
+themselves when the key, the optional extra or the platform binary they
+exercise is absent, and say which. CI runs the same tier on both — the same
 tier on both, no "untested platform" asterisk. (Until this rewrite eleven of
 them failed on a correct Windows checkout: subprocess output decoded with the
 ANSI code page, a `python3` that does not exist on Windows, and a developer's

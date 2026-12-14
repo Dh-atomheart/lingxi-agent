@@ -92,7 +92,10 @@ def test_seans_layout_reads_as_it_was(tmp_path):
                          "Developer/lingxi-agent-harness/lingxi-agent, or copy the key's line into "
                          + _p(layout.user_home / ".lingxi-agent" / ".env") + ".") or (
         "Developer/lingxi-agent-harness/lingxi-agent/.env" in hint and hint.endswith(".env.")), hint
-    assert _p(layout.user_home / ".lingxi-agent" / ".env") in hint
+    # POSIX abbreviates a path under the home folder to `~/...`, Windows shows
+    # it whole (see _p), so both spellings of the same place are accepted.
+    assert (_p(layout.user_home / ".lingxi-agent" / ".env") in hint
+            or "~/.lingxi-agent/.env" in hint), hint
     # Nothing was found, so the paste goes to the home .env.
     assert _p(report["save_to"]).endswith("/.lingxi-agent/.env")
     assert "from any folder" in report["save_note"]
