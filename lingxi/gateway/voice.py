@@ -68,7 +68,9 @@ def _best_say_voice() -> str:
     robotic default — and auto-upgrades the moment you download a better voice in
     System Settings ▸ Accessibility ▸ Spoken Content ▸ System Voice."""
     try:
-        out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=5, check=False).stdout
+        out = subprocess.run(["say", "-v", "?"], capture_output=True,
+                             text=True, encoding="utf-8", errors="replace",
+                             timeout=5, check=False).stdout
     except Exception:
         return "Daniel"
     # each line: "Name (variant)      en_US    # sample" — split name from the locale column

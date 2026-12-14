@@ -89,7 +89,9 @@ def _osa(script: str, timeout: int = _TIMEOUT, app: str | None = None) -> tuple[
     if app:
         ensure_running(app)
     try:
-        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout, check=False)
+        r = subprocess.run(["osascript", "-e", script], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         return False, (
             f"timed out after {timeout}s. The app is either slow (Reminders and large "

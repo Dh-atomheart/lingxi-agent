@@ -211,7 +211,7 @@ def test_a_loaded_thread_with_a_huge_note_renders_only_the_reply():
         fh.write(program)
         script = fh.name
     try:
-        out = subprocess.run([NODE, script], capture_output=True, text=True,  # noqa: S603
+        out = subprocess.run([NODE, script], capture_output=True, text=True, encoding="utf-8",  # noqa: S603
                              timeout=30, check=False)
     finally:
         Path(script).unlink(missing_ok=True)

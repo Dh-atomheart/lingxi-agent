@@ -44,7 +44,7 @@ def _run_bridge(tmp_path) -> dict:
     config.write_text(json.dumps({"servers": [
         {"name": "whoami", "command": sys.executable, "args": [str(WHOAMI)]}]}), encoding="utf-8")
     out = subprocess.run([sys.executable, "-c", SCRIPT, str(config)], cwd=REPO,
-                         capture_output=True, text=True, timeout=120, check=False)
+                         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 

@@ -189,5 +189,5 @@ from lingxi.memory.episodic.notion_store import NotionEpisodeStore
 assert "notion_client" not in sys.modules
 print("ok")
 """
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=False)
     assert result.returncode == 0, result.stderr

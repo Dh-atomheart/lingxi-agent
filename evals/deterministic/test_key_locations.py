@@ -159,7 +159,7 @@ def _provider_configured(cwd: Path, home: Path) -> bool:
         [sys.executable, "-c",
          ("from lingxi.integrations import list_providers\n"
           "print(any(v.fields[0].configured for v in list_providers()))")],
-        cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
+        cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
     return out == "True"
 
 

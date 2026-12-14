@@ -175,7 +175,7 @@ def main() -> None:
         out_dir = load_settings().home / "shootout"
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        (out_dir / f"coding-{stamp}.md").write_text(table + "\n")
+        (out_dir / f"coding-{stamp}.md").write_text(table + "\n", encoding="utf-8")
         print(f"\nreport: {out_dir}/coding-{stamp}.md")
         return
 
@@ -196,8 +196,8 @@ def main() -> None:
     out_dir = load_settings().home / "shootout"
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    (out_dir / f"shootout-{stamp}.json").write_text(json.dumps(results, indent=1))
-    (out_dir / f"shootout-{stamp}.md").write_text(table + "\n")
+    (out_dir / f"shootout-{stamp}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    (out_dir / f"shootout-{stamp}.md").write_text(table + "\n", encoding="utf-8")
     print(f"\nreport: {out_dir}/shootout-{stamp}.md (+ .json)")
 
 
