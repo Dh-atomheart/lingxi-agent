@@ -1,94 +1,76 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lingxi-mark-on-dark.svg">
-  <img src="docs/brand/lingxi-mark-on-light.svg" alt="Lingxi" width="76" align="right">
+  <img src="docs/brand/lingxi-mark-on-light.svg" alt="灵犀" width="76" align="right">
 </picture>
 
-# 灵犀 · lingxi-agent
+# 灵犀 · lingxi
 
-**你自己的 AI 助手，跑在你自己的电脑上。代码一个下午能读完。**
+**你自己的 AI 助手，跑在你自己的电脑上。**
 
-Lingxi (灵犀) is a local-first personal assistant built on four pillars you can actually
-read: **Harness · Loop · Memory · Eval/LLM-Ops**. No framework hides the interesting part.
+记忆是一个 SQLite 文件，模型用你已经在付费的那家，循环一百多行 Python。
+没有框架把这些藏起来：核心的四条路径，一个下午读得完。
 
-- **Local-first.** Your memory is one SQLite file. Open it. Read it. It's yours.
-- **Memory is the hero.** Semantic + episodic + procedural — with a gate that decides *whether*
-  to remember, and a pass that decides *what* to keep.
-- **The loop is ~95 lines** of plain Python. Step through it.
-- **Watch it think.** A local dashboard lights up every message as it flows through the harness.
-- **Eval built in.** Deterministic tests *and* LLM-as-judge, side by side, with a release gate.
-- **中文开箱可用.** The dashboard, the terminal, the assistant's own replies and the memory
-  search all speak Chinese. See [README.zh-CN.md](README.zh-CN.md).
+English: [README.en.md](README.en.md)
 
-## Quickstart
-
-Lingxi is not on PyPI yet — there is no release to `pip install`. Clone it and
-install the checkout; that is two commands and it is the same code the tests
-run.
+## 三步跑起来
 
 ```bash
 git clone https://github.com/Dh-atomheart/lingxi-agent && cd lingxi-agent
-uv venv && uv pip install -e .      # create the env + install the `lingxi` command
-cp .env.example .env                # pick a provider, paste ONE key
-uv run lingxi                       # talk to it in the terminal
-uv run lingxi dashboard             # …or the browser cockpit → localhost:7777
+uv venv && uv pip install -e .      # 建环境，装上 lingxi 命令
+cp .env.example .env                # 挑一家 provider，粘一把 key
+uv run lingxi                       # 在终端里跟它说话
 ```
 
-No `uv`? `python -m venv .venv && . .venv/bin/activate` (Windows:
-`.venv\Scripts\activate`) then `pip install -e .` does the same thing.
+浏览器控制台：`uv run lingxi dashboard` → localhost:7777。
 
-**Now try it.** *"Remember that Alex prefers morning meetings."* Quit. Restart.
-*"Book a catch-up with Alex on Friday."* → it remembers, and books 9am. Your memory is one
-file: `~/.lingxi-agent/state.db`, the same from every folder.
+还没发 PyPI，`pip install lingxi-agent` 现在会 404；打第一个 tag 之后才会有这一行。
+没有 uv 就用 `python -m venv .venv`，激活后 `pip install -e .`。
 
-**Use the model you already pay for.** Anthropic (default), OpenAI, Gemini, DeepSeek, MiniMax,
-Kimi, GLM, OpenRouter, xAI, OpenCode Zen/Go. Set `LINGXI_PROVIDER=`, paste the key, done.
-One dialect in the loop; a [~60-line adapter](lingxi/loop/models.py) handles the rest.
-Providers are one table in [`lingxi/providers.toml`](lingxi/providers.toml).
+**试一试**：说「记住阿历克斯喜欢上午开会」，退出，再进来问「阿历克斯什么时候方便」。
+它会从记忆里翻出来，约在九点。记忆就是 `~/.lingxi-agent/state.db` 一个文件。
 
-New to it? **[Getting started](docs/getting-started.md)** walks the whole setup, with a check
-at the end of every step. 中文说明见 **[README.zh-CN.md](README.zh-CN.md)**。
+## 它在做什么
 
-## Language
+| 支柱 | 一句话 |
+|---|---|
+| **骨架** | 终端、浏览器、语音、Telegram、Discord、微信、飞书、WhatsApp，围着同一个循环 |
+| **循环** | 想、做、再想，两种停止条件；[`lingxi/loop/agent.py`](lingxi/loop/agent.py) |
+| **记忆** | 语义、情景、程序三层；一个闸门决定要不要记，一次整理决定留下什么 |
+| **评测** | 确定性用例与模型评判并存，一条发布闸门，每回合一份 trace |
+
+细节在 [架构](docs/architecture.md)、[导览](docs/tour.md)、[评测](docs/evals.md)。
+
+## 三条边界
+
+- **key 只在你的机器上。** 除了你自己配的那几个地址（provider、MCP 服务、记忆服务），
+  没有隐藏的网络调用；安装时不执行任何东西。
+- **记忆默认是一个文件。** `sqlite3` 打开就能看，删掉就能重来，拷到另一台机器就跟着走。
+- **花在哪儿看得见。** 每回合一行用量、一份 trace，都落在本机。
+
+## 语言
 
 ```bash
-LINGXI_LANG=zh     # 简体中文: dashboard, terminal, and the model's default reply language
-LINGXI_LANG=en     # English
+LINGXI_LANG=zh    # 界面、终端、助手回复、记忆检索都是中文
+LINGXI_LANG=en    # 英文
 ```
 
-Unset, it follows the OS locale (`LANG` / `LC_ALL`), then the browser's own preference.
+不设就跟随系统语言，再跟随浏览器。
 
-## What's inside
+## 文档
 
-| Pillar | In one line | Read more |
-|---|---|---|
-| **Harness** | gateways (terminal, dashboard, voice, Telegram, Discord, WhatsApp) and tools around one loop | [architecture](docs/architecture.md) |
-| **Loop** | ~95 lines of plain Python: reason, act, repeat, with two ways to stop | [the tour](docs/tour.md#the-loop) |
-| **Memory** | semantic, episodic and procedural (skills); a gate decides *whether* to remember, consolidation decides *what* to keep | [the tour](docs/tour.md#the-retrieval-gate) |
-| **Eval / LLM-Ops** | deterministic tests and LLM-as-judge side by side, a release gate, a trace for every turn | [evals](docs/evals.md) |
-
-## Docs
-
-| Read | For |
+| 想知道 | 读 |
 |---|---|
-| [Getting started](docs/getting-started.md) | installing, the first run |
-| [The tour](docs/tour.md) | the dashboard, things to try, the loop, graph workflows, skills |
-| [Architecture](docs/architecture.md) | every box on the diagram, and the file behind it |
-| [Integrations](docs/integrations.md) | voice, Telegram, calendars, MCP servers |
-| [Commands](docs/commands.md) | every `lingxi` and `make` command |
-| [Evals & tracing](docs/evals.md) | the two kinds of eval, the release gate, traces and spend |
-| [Roadmap](docs/roadmap.md) | what is live, what is still a skeleton |
+| 装好之后的每一步 | [上手](docs/getting-started.md)（英文） |
+| 控制台长什么样、能试什么 | [导览](docs/tour.md) |
+| 每个框对应哪个文件 | [架构](docs/architecture.md) |
+| 语音、消息、日历、MCP | [集成](docs/integrations.md) |
+| 命令一览 | [命令](docs/commands.md) |
+| 现在什么能用、什么坏着 | [状态](docs/status.md) |
+| 怎么贡献 | [CONTRIBUTING](CONTRIBUTING.md) |
 
-## Project
+## 许可
 
-- **Author:** DorianYu
-- **Package:** `lingxi-agent` · **CLI:** `lingxi` · **state:** `~/.lingxi-agent/`
+MIT，见 [LICENSE](LICENSE)。打包进来的字体是 SIL OFL 1.1
+（`lingxi/ops/static/fonts/OFL-*.txt`）。「灵犀」这个名字与标识属于本项目。
 
-## Licence
-
-MIT — see [LICENSE](LICENSE). The bundled fonts are SIL OFL 1.1
-(`lingxi/ops/static/fonts/OFL-*.txt`). The mark and the name 灵犀 belong to this project;
-the two SVGs in `docs/brand/` and `lingxi/ops/static/lingxi-mark.svg` are theirs to change.
-
-This project began as a fork of an MIT-licensed assistant and keeps that licence's original
-copyright notice in [LICENSE](LICENSE), as the MIT terms require. Everything else — the name,
-the mark, the docs, the optional memory service — is this project's own.
+这个项目从一个 MIT 许可的助手分叉而来，按 MIT 的要求在 LICENSE 里保留了原作者的版权声明。
