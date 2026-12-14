@@ -40,7 +40,7 @@ SKILLS = REPO / "skills"
 
 def _tracked_skill_dirs() -> set[str]:
     out = subprocess.run(["git", "ls-files", "skills/"], cwd=REPO,
-                         capture_output=True, text=True, check=False).stdout
+                         capture_output=True, text=True, encoding="utf-8", check=False).stdout
     return {line.split("/")[1] for line in out.split() if line.count("/") >= 1}
 
 
@@ -81,7 +81,7 @@ def test_no_untracked_files_inside_a_tracked_skill():
     """Same trap one level down: a committed skill folder holding an
     uncommitted draft or a notes file still ships every byte."""
     out = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "skills/"],
-                         cwd=REPO, capture_output=True, text=True, check=False).stdout.split()
+                         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False).stdout.split()
     assert out == [], (
         f"untracked files under skills/ would be published: {out}\n"
         "Commit them or move them out — force-include does not consult git."

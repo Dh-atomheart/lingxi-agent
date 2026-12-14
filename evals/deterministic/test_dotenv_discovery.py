@@ -70,7 +70,7 @@ def test_a_subdirectory_still_finds_the_project_env(tmp_path):
             print(os.getenv("ANTHROPIC_API_KEY", ""))
         """)],
         cwd=root / "deep" / "nested", env=env,
-        capture_output=True, text=True, check=False)
+        capture_output=True, text=True, encoding="utf-8", check=False)
     assert out.stdout.strip() == "from-project-root", out
 
 

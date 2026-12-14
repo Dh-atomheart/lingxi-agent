@@ -1,4 +1,6 @@
-# Contributing to Lingxi Lingxi started as a teaching repo you could read in an afternoon, and it's growing toward a
+# Contributing to Lingxi
+
+Lingxi started as a teaching repo you could read in an afternoon, and it's growing toward a
 full local-first assistant — the next Hermes / OpenClaw, with 1/100th the code. Contributions
 are genuinely welcome. The project will get bigger; the one thing it must never do is get
 *muddier*.
@@ -53,7 +55,10 @@ Before you write code, find two things:
 
 ## Sending a PR
 
-- Run `make gate` and `make lint` before you push.
+- Run `make gate` and `make lint` before you push — or, on a machine without `make`
+  (Windows, mostly), the two commands those targets run:
+  `python -m pytest -q evals/deterministic` and `python -m ruff check lingxi evals scripts`.
+  `make gate` also runs the judge tier, which needs an API key.
 - CI runs ruff, the skills validator, the `.env.example` check and every deterministic eval.
   The judge evals need an API key, so CI does not run them; `make gate` does, if you have a key.
 - The PR template asks how you tested your change. The review will ask too.

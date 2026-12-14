@@ -133,7 +133,7 @@ class Session:
                  # is the first question every curious user asks
                  (f"Your model: you are running on '{self.settings.model}' via the "
                  f"'{self.settings.provider}' provider, inside Lingxi, a local-first "
-                 f"open-source agent harness (github.com/DorianYu/lingxi-agent)."),
+                 f"open-source agent harness (github.com/Dh-atomheart/lingxi-agent)."),
                  LOOKUP_RULE, SAVE_RULE, language_rule()]
         # Spec 009 E: a call the deployment refuses is a wasted step and, on a
         # metered tenant, a wasted turn. Spec 014: with the person's own treg

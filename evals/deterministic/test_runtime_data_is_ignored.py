@@ -100,7 +100,7 @@ def test_nothing_from_a_runtime_home_is_currently_tracked():
     # ".env*" file that belongs in the repo.
     allowed = {".env.example"}
     tracked = subprocess.run(
-        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
+        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.splitlines()
     leaked = [f for f in tracked
               if f not in allowed

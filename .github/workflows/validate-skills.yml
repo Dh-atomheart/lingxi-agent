@@ -45,10 +45,13 @@ jobs:
             exit 1
           fi
 
+      # No `[hosted]` extra here: hosted/ is a separate private checkout, and
+      # naming it in the install line made every clone install two libraries
+      # for services the public repo does not contain.
       - name: Install
-        run: pip install -e '.[dev,hosted]'
+        run: pip install -e '.[dev]'
       - name: Lint (ruff)
-        run: python -m ruff check lingxi evals scripts hosted
+        run: python -m ruff check lingxi evals scripts
       - name: Validate skills (community PRs land here)
         run: python scripts/validate_skills.py
       # .env.example's Connections block is GENERATED from lingxi/integrations.py.
@@ -59,8 +62,28 @@ jobs:
         run: python scripts/generate_env_example.py --check
       - name: Deterministic evals (offline tier — no API key in CI)
         run: python -m pytest -q evals/deterministic --junitxml=/tmp/deterministic.xml
-      # The counts, as a notice on this job's check run. hosted/deploy/
-      # autodeploy.sh reads it back for the commit it deploys, and the hosted
-      # Evals page shows it. The AI judge is not here: it needs an API key.
+      # The counts, as a notice on this job's check run.
       - name: Report the deterministic counts
         run: python scripts/ci_test_counts.py "Deterministic evals" /tmp/deterministic.xml
+
+  # The second half of the same promise. Everything above assumes a POSIX
+  # machine, and README sells a local-first assistant that runs on the laptop
+  # the person already owns — which, for this project's audience, is very often
+  # Windows. Eleven evals failed on a correct Windows checkout (subprocess
+  # output decoded with the ANSI code page, `python3` that does not exist, a
+  # proxy that swallowed 127.0.0.1), and none of them failed on Linux, so the
+  # only way a contributor found out was by contributing. This job is that
+  # report, before the PR instead of after it.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint (ruff)
+        run: python -m ruff check lingxi evals scripts
+      - name: Deterministic evals (the same tier, on Windows)
+        run: python -m pytest -q evals/deterministic

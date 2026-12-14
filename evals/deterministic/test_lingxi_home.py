@@ -141,7 +141,7 @@ def _import_config_in(cwd: Path, user_home: Path) -> dict:
         env["USERPROFILE"] = str(user_home)   # Path.home() reads this one on Windows
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
     out = subprocess.run([sys.executable, "-c", script], cwd=cwd, env=env,
-                         capture_output=True, text=True, check=True)
+                         capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -221,7 +221,7 @@ def _run_demo_seed(cwd: Path, user_home: Path, lingxi_home: str | None):
         env["LINGXI_HOME"] = lingxi_home
     script = Path(__file__).resolve().parents[2] / "scripts" / "demo_seed.py"
     return subprocess.run([sys.executable, str(script), "--yes"], cwd=cwd, env=env,
-                          capture_output=True, text=True, check=False)
+                          capture_output=True, text=True, encoding="utf-8", check=False)
 
 
 def test_demo_seed_refuses_to_reset_the_global_home(tmp_path):

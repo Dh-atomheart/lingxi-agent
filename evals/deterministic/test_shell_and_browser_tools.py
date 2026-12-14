@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 
 import pytest
 
@@ -77,8 +79,10 @@ def test_a_runaway_command_is_killed(home):
 
 def test_output_is_capped_and_says_so(home):
     # a SHORT command whose OUTPUT is long: the cap is about output, not the
-    # command line (which has its own 4000-character limit).
-    result = shell_tool.run(home, "for /l %i in (1,1,2000) do @echo 0123456789")
+    # command line (which has its own 4000-character limit). The command was a
+    # `for /l %i` loop, which is cmd syntax: it passed on Windows and the eval
+    # reported "0123456789 not found" wherever the shell was bash or sh.
+    result = shell_tool.run(home, f'"{sys.executable}" -c "print(\'0123456789\' * 2000)"')
     assert result.ok is True
     assert len(result.text) < 20_000
     assert "truncated" in result.text
@@ -102,6 +106,8 @@ def test_an_unknown_action_is_refused_rather_than_guessed():
     assert result.ok is False
 
 
+@pytest.mark.skipif(not browser_tool.available(),
+                    reason="browse_web needs the [browser] extra to open a page")
 def test_reading_a_fresh_page_reports_blank_instead_of_crashing():
     result = browser_tool.run("read")
     assert result.ok is True
@@ -179,7 +185,11 @@ def test_the_tools_page_lists_them_once_switched_on(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path, LINGXI_SHELL_TOOL="1", LINGXI_BROWSER_TOOL="1")
     sources = {c["name"]: c["source"] for c in page["catalog"]}
     assert sources.get("run_command") == "terminal"
-    assert sources.get("browse_web") == "terminal"
+    # Switched on is not the same as able to run: without the [browser] extra
+    # the page must NOT offer browse_web, and switches.browser_installed is
+    # where the page says which machine this is.
+    expected = "terminal" if page["switches"]["browser_installed"] else None
+    assert sources.get("browse_web") == expected
 
 
 def test_the_tools_page_says_which_switch_is_off(monkeypatch, tmp_path):
@@ -205,10 +215,12 @@ def test_a_windows_command_keeps_its_nested_quotes(home):
     """
     if __import__("platform").system() != "Windows":
         pytest.skip("windows-only quoting rule")
+    if shutil.which("powershell") is None:
+        pytest.skip("powershell is not on PATH here")
     result = shell_tool.run(
         home, 'powershell -NoProfile -Command "Write-Output \'quoted-ok\'"', timeout_s=30)
-    assert result.ok is True
-    assert "quoted-ok" in result.text
+    assert result.ok is True, result.text
+    assert "quoted-ok" in result.text, result.text
 
 
 def test_the_windows_preset_asks_for_the_serve_subcommand():

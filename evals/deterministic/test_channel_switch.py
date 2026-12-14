@@ -83,17 +83,26 @@ DISCORD_ENV = {"DISCORD_BOT_TOKEN": "token"}
 
 
 def test_a_configured_discord_without_a_proxy_needs_setup_and_says_why():
+    # Without the extra the card says "missing discord extra", which IS the
+    # right answer and not what these three are about.
+    pytest.importorskip("discord", reason="the [discord] extra decides this state")
     status = _status(integration("discord"), DISCORD_ENV)
     assert status.state is IntegrationState.INSTALLED_BUT_UNCONFIGURED
     assert "HTTPS_PROXY" in status.message
 
 
 def test_a_configured_discord_with_a_proxy_is_configured():
+    # Without the extra the card says "missing discord extra", which IS the
+    # right answer and not what these three are about.
+    pytest.importorskip("discord", reason="the [discord] extra decides this state")
     env = dict(DISCORD_ENV, HTTPS_PROXY="http://127.0.0.1:7897")
     assert _status(integration("discord"), env).state is IntegrationState.CONFIGURED
 
 
 def test_switched_off_is_its_own_state_not_a_missing_configuration():
+    # Without the extra the card says "missing discord extra", which IS the
+    # right answer and not what these three are about.
+    pytest.importorskip("discord", reason="the [discord] extra decides this state")
     env = dict(DISCORD_ENV, HTTPS_PROXY="http://127.0.0.1:7897",
                LINGXI_DISABLED_CHANNELS="discord")
     status = _status(integration("discord"), env)

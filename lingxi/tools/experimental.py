@@ -55,7 +55,8 @@ def _pi_supports_json(pi_bin: str) -> bool:
     global _PI_JSON_MODE
     if _PI_JSON_MODE is None:
         try:
-            probe = subprocess.run([pi_bin, "--help"], capture_output=True, text=True,
+            probe = subprocess.run([pi_bin, "--help"], capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace",
                                    timeout=10, check=False)
             _PI_JSON_MODE = "--mode" in (probe.stdout or "")
         except (OSError, subprocess.TimeoutExpired):
@@ -107,7 +108,8 @@ def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
     mid-line (a blocking readline can't be interrupted; a queue.get(timeout)
     can)."""
     proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace",
                             env=_delegate_env())
     lines: queue.Queue = queue.Queue()
     stderr_parts: list[str] = []
@@ -242,8 +244,9 @@ def make_delegate_tool(settings: Settings) -> Tool:
         else:
             try:
                 result = subprocess.run(cmd, cwd=workdir, stdin=subprocess.DEVNULL,
-                                        capture_output=True, text=True, timeout=timeout,
-                                        check=False, env=_delegate_env())
+                                        capture_output=True,
+                                        text=True, encoding="utf-8", errors="replace",
+                                        timeout=timeout, check=False, env=_delegate_env())
             except subprocess.TimeoutExpired:
                 return (f"pi was still working after {timeout}s so I stopped it — try a smaller "
                         f"task, or raise LINGXI_DELEGATE_TIMEOUT.")

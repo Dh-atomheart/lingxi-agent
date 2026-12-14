@@ -5,8 +5,8 @@ calendar, notes and messages. That makes a few things worth stating plainly.
 
 ## Reporting a vulnerability
 
-Please **don't** open a public issue for a security problem. Use GitHub's
-[private vulnerability reporting](https://github.com/DorianYu/lingxi-agent/security/advisories/new),
+Please **don't** open a public issue for a security problem. Use this
+repository's [private vulnerability reporting](../../security/advisories/new),
 or email the address on [@DorianYu](https://github.com/DorianYu)'s
 profile.
 

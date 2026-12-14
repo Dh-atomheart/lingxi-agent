@@ -24,7 +24,7 @@
 需要 **Python 3.11 或更新**。Windows、macOS、Linux 都可以。
 
 ```bash
-git clone <本仓库地址> && cd lingxi-agent
+git clone https://github.com/Dh-atomheart/lingxi-agent && cd lingxi-agent
 uv venv && uv pip install -e .
 ```
 
@@ -40,11 +40,8 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-只想用、不想读代码：
-
-```bash
-pip install lingxi-agent
-```
+还没有 PyPI 版本，所以 `pip install lingxi-agent` 现在会 404 —— 上面那条 clone
+安装就是当前唯一的装法。第一个 tag 打出去之后，这里才会换成一行 `pip install`。
 
 ---
 
@@ -105,7 +102,7 @@ lingxi
 
 退出再进来，问它「阿历克斯什么时候方便开会」—— 它会从记忆里翻出来，约在上午九点。
 
-记忆就是一个文件：`~/.lingxi-agent/state.db`（Windows 上是 `C:\Users\你\.lingxi\state.db`）。
+记忆就是一个文件：`~/.lingxi-agent/state.db`（Windows 上是 `C:\Users\你\.lingxi-agent\state.db`）。
 你可以直接 `sqlite3` 打开看，也可以删掉重来。
 
 ---

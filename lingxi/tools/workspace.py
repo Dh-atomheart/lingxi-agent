@@ -91,7 +91,8 @@ def autorun(folder: Path) -> tuple | None:
     t0 = time.perf_counter()
     try:
         r = subprocess.run([sys.executable, entry.name], cwd=folder,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace",
                            timeout=RUN_TIMEOUT, check=False, env=_delegate_env())
         out = (r.stdout + r.stderr).strip()
         result = (entry.name, r.returncode, out, round(time.perf_counter() - t0, 1))

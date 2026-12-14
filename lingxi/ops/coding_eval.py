@@ -94,7 +94,8 @@ def run_coding_stream(provider: str, model: str, task: str, files: dict | None,
              "-p", task, "-a", "--no-session"],
             cwd=workdir, stdin=subprocess.DEVNULL,   # no TTY under the server: pi
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,  # must not block on stdin
-            text=True, bufsize=1, env=delegate_env())
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            env=delegate_env())
     except OSError as exc:
         return (False, f"couldn't launch pi: {exc}", round(time.perf_counter() - t0, 1))
 
@@ -113,7 +114,8 @@ def run_coding_stream(provider: str, model: str, task: str, files: dict | None,
         return (None, "ran (no test)", secs)
     try:
         v = subprocess.run(verify, shell=True, cwd=workdir, capture_output=True,
-                           text=True, timeout=120, check=False, env=delegate_env())
+                           text=True, encoding="utf-8", errors="replace",
+                           timeout=120, check=False, env=delegate_env())
     except subprocess.TimeoutExpired:
         on_line("[verify timed out]")
         return (False, "verify timed out", secs)
@@ -161,7 +163,8 @@ def run_coding_case(provider: str, model: str, case: dict,
             [pi_bin, "--provider", pi_prov, "--model", model, "--api-key", key,
              "-p", case["input"], "-a", "--no-session"],
             cwd=workdir, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, timeout=timeout, check=False, env=delegate_env())
+            text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False, env=delegate_env())
     except subprocess.TimeoutExpired:
         return (False, f"pi timed out after {timeout}s", round(time.perf_counter() - t0, 1))
     except OSError as exc:
@@ -174,7 +177,8 @@ def run_coding_case(provider: str, model: str, case: dict,
         return (True, "no verify (ran clean)", round(time.perf_counter() - t0, 1))
     try:
         v = subprocess.run(verify, shell=True, cwd=workdir, capture_output=True,
-                           text=True, timeout=120, check=False, env=delegate_env())
+                           text=True, encoding="utf-8", errors="replace",
+                           timeout=120, check=False, env=delegate_env())
     except subprocess.TimeoutExpired:
         return (False, "verify timed out", round(time.perf_counter() - t0, 1))
     secs = round(time.perf_counter() - t0, 1)

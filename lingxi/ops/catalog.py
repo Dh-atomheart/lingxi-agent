@@ -261,4 +261,4 @@ def save_pinned(specs: list[str]) -> None:
     keep it that way so the file has one shape and one owner."""
     path = _models_json()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"pinned": specs}, indent=1))
+    path.write_text(json.dumps({"pinned": specs}, indent=1), encoding="utf-8")

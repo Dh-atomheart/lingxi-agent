@@ -297,7 +297,8 @@ it as "limit reached → final answer".
 Model dollars are an estimate from `lingxi/ops/pricing.py`, marked "est". On
 the hosted free tier, every model call carries `X-Lingxi-Turn`, and the
 metering proxy answers `GET /v1/turns/<turn_id>/charges` with the exact
-charge and the credits Lingxi Memory took (`hosted/README.md`); the receipt
+charge and the credits Lingxi Memory took (the metering proxy ships with the
+hosted deployment, which lives in a separate private checkout); the receipt
 shows those instead. A proxy that does not know the turn leaves the estimate.
 
 ## Which file is which
@@ -331,11 +332,12 @@ shows those instead. A proxy that does not know the turn leaves the estimate.
   [context/design-system.md](context/design-system.md) before changing how
   anything looks.
 - `evals/deterministic/` (0/1, pytest) and `evals/judge/` (DeepEval, scored).
-  The two never mix. `evals/hosted_docker/` is a third tier for `hosted/`:
-  0/1 and offline, but it needs a Docker daemon and its own CI job.
+  The two never mix. The hosted deployment has a third tier of its own
+  (0/1 and offline, but it needs a Docker daemon and its own CI job); it is
+  not in this repository.
 - `examples/` — teaching material, not product; one folder per topic.
 - `~/.lingxi-agent/` — runtime state: `state.db`, `calendar.ics`, `outbox/`, `traces/`.
-  `LINGXI_HOME` moves it; `make` sets it to the repo's own `.lingxi-agent/`, which is
+  `LINGXI_HOME` moves it; `make` sets it to the repo's own `.lingxi/`, which is
   gitignored. `lingxi/config.py` `resolve_home()` has the rules.
 - `.env` — a model key is read from the environment, then the nearest `.env`
   from the working directory upward, then `<home>/.env`, the first one winning.
@@ -371,8 +373,10 @@ This tree, `lingxi/`, is not a framework, not multi-agent, and not production.
 same loop invoked as one step — no peer-to-peer agent messaging, execution
 follows the edges deterministically.) It's the readable blueprint — OpenClaw
 and Hermes are the products; this is the afternoon read that explains them.
-`hosted/` runs this same loop as a service instead; it is a deployment of
-lingxi, not a second architecture (conventions.md §3). Spec 001 designed it and
+The hosted deployment runs this same loop as a service instead; it is a
+deployment of lingxi, not a second architecture (conventions.md §3), and it
+lives in a separate private checkout, so nothing in this repository imports
+from it or ships it. Spec 001 designed it and
 it runs as a long-lived deployment, one container per person. Each container reaches
 that person's Lingxi Memory on its own: the gateway mints their Lingxi Memory key
 at their first sign-in, and every start passes it in (spec 004). Every turn
@@ -386,5 +390,5 @@ the person's own account, once `lingxi connect treg` has signed them in (spec
 the agent's own chat by framing `/embed/chat`, the dashboard's chat column
 alone: `POST /v1/embed` gives it a one-time code, the code becomes an embed
 session that reaches only the chat's routes, and only the origins in the
-gateway's `LINGXI_EMBED_ORIGINS` may frame the page (spec 008, and
-`hosted/README.md`).
+gateway's `LINGXI_EMBED_ORIGINS` may frame the page. All of that is the
+hosted checkout's own code.

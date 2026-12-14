@@ -81,7 +81,12 @@ def main(argv: list[str]) -> int:
     for name in FILES:
         shutil.copyfile(root / "public" / "design" / name, DEST / name)
         hashes.append(f"{hashlib.sha256((DEST / name).read_bytes()).hexdigest()}  {name}")
-    (DEST / "SOURCE.md").write_text(SOURCE.format(commit=commit, hashes="\n".join(hashes)))
+    # encoding="utf-8" is load-bearing, not style: on Windows write_text()
+    # defaults to the ANSI code page, so the en dash in the size table landed on
+    # disk as a lone 0xa8 byte and test_sync_design_copies_and_records, which
+    # reads the file back as UTF-8, failed with UnicodeDecodeError.
+    (DEST / "SOURCE.md").write_text(
+        SOURCE.format(commit=commit, hashes="\n".join(hashes)), encoding="utf-8")
     print(f"copied {', '.join(FILES)} from {commit}")
     return 0
 

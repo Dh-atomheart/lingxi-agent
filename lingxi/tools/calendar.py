@@ -91,7 +91,7 @@ return ""'''
         result = subprocess.run(
             ["osascript", "-e", script],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=APPLE_CALENDAR_PROBE_TIMEOUT,
             check=False,
         )
@@ -156,7 +156,8 @@ end tell'''
     )
     try:
         result = subprocess.run(
-            ["osascript", "-e", script], capture_output=True, text=True, timeout=30, check=False
+            ["osascript", "-e", script], capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=30, check=False
         )
     except subprocess.TimeoutExpired:
         message = (
