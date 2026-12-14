@@ -35,6 +35,13 @@ dependencies = [
 # Branded CLI: `lingxi dashboard`, `lingxi voice`, `lingxi` to chat, etc.
 lingxi = "lingxi.__main__:main"
 
+# The packaging metadata's only copy of the repository address. PyPI and
+# `uvx` surface these as links, so a wrong owner is worse than no link.
+[project.urls]
+Homepage = "https://github.com/Dh-atomheart/lingxi-agent"
+Repository = "https://github.com/Dh-atomheart/lingxi-agent"
+Issues = "https://github.com/Dh-atomheart/lingxi-agent/issues"
+
 [project.optional-dependencies]
 # Eval pillar: LLM-as-judge (deterministic evals need only pytest)
 eval = [
@@ -131,16 +138,14 @@ notion = [
 mcp = [
     "mcp>=2.1",
 ]
-# Hosted lingxi (hosted/): the gateway, the metering proxy and the spawner.
-# The CODE is not on PyPI -- hosted/ ships in neither the wheel nor the sdist,
-# and comes from a git checkout (hosted/README.md). That is now a LICENSING
-# fact as well as a packaging one: hosted/ is Elastic License 2.0
-# (hosted/LICENSE) and everything this project publishes is MIT, so the
-# `license` expression above stays true precisely because hosted/ never ships.
-# test_hosted_and_lab_never_ship_in_the_wheel_or_sdist is what keeps it true. This extra exists so that
-# a checkout can install the two libraries those services need, and so CI can
-# run their evals. `pip install lingxi-agent[hosted]` from PyPI therefore
-# installs these two libraries and nothing else; that is accepted.
+# Hosted lingxi: the gateway, the metering proxy and the spawner. That code
+# lives in a separate private checkout -- it ships in neither the wheel nor the
+# sdist, and nothing in this repository imports it. It is a LICENSING fact as
+# well as a packaging one: that checkout is Elastic License 2.0 and everything
+# this project publishes is MIT, so the `license` expression above stays true
+# precisely because it never ships. The extra stays so that checkout can
+# install the two libraries its services need; CI here does not use it (the
+# public repo has no services to run).
 hosted = [
     "aiohttp>=3.9",
     "PyJWT[crypto]>=2.8",

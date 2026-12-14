@@ -75,6 +75,10 @@ Everything else in the rulebook is checked in review. The judge evals in
 `make run` · `make dashboard` (localhost:7777) · `make voice` · `make trace` (Phoenix, 6006)
 `make eval` · `make gate` (deterministic + judge) · `make lint` · tests live in `evals/`, not `tests/`
 
+No `make` (Windows, mostly)? Each target is one command: `python -m pytest -q evals/deterministic`
+for `eval`, `python -m ruff check lingxi evals scripts` for `lint`, `python -m lingxi` for `run`.
+The Makefile uses `.venv/Scripts/python.exe` when it finds one.
+
 ## Maintainers
 
 How maintainers review, merge and release is in

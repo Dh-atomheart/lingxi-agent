@@ -4,9 +4,9 @@
 — a status file that grows is a changelog, and git already is one.
 
 Read this before opening a PR or filing an issue: most of what is already
-known-broken is below, and half of it already has a fix in flight.
+known-broken is below.
 
-**Last updated:** 2026-09-23
+**Last updated:** 2026-12-14
 
 ---
 
@@ -17,16 +17,22 @@ a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
 `lingxi voice`, `lingxi telegram`, `lingxi discord`, `lingxi brief` and
 `lingxi connect google` all start. Plugins install from a marketplace, and
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
-Stop (spec 021). `command` hooks, which run a program on this machine, are
-not built.
+Stop. `command` hooks, which run a program on this machine, are not built.
 
-**950 deterministic evals pass offline**, with no API key; 60 more are live
-evals that skip without one. CI runs the offline tier on every PR along with
-ruff, the skills validator, and a check that `.env.example` still matches the
-integrations registry.
+**1825 deterministic evals are collected, and none of them needs an API key or
+a network.** 1763 pass; 62 skip themselves when the key or the optional binary
+they exercise is absent. The suite passes on Linux and on Windows — the same
+tier on both, no "untested platform" asterisk. (Until this rewrite eleven of
+them failed on a correct Windows checkout: subprocess output decoded with the
+ANSI code page, a `python3` that does not exist on Windows, and a developer's
+HTTP proxy swallowing requests to 127.0.0.1. Each is fixed, and CI now runs
+the suite on `windows-latest` so the next one surfaces in review, not in a
+contributor's first afternoon.)
 
-**0.1.8 is on PyPI and on GitHub Releases.** Pushing a `v*` tag publishes to
-both, so the repo's "Latest" release always matches `pip install lingxi-agent`.
+**The source is version 0.1.11 and nothing is published yet.** There is no tag
+and no PyPI project: `pip install lingxi-agent` returns 404 today, which is why
+the README's quickstart clones. Pushing a `v*` tag runs `release.yml`, which
+publishes to PyPI and opens the matching GitHub Release; that has not happened.
 
 **The dashboard uses the Lingxi Memory design system**, and
 `test_design_system.py` keeps it from drifting. See
@@ -34,14 +40,15 @@ both, so the repo's "Latest" release always matches `pip install lingxi-agent`.
 
 ## Known broken
 
-Nothing here is a surprise. If you hit one of these, the issue exists.
+Each of these was hit for real. The issue tracker starts empty with this
+publication, so they are recorded here until each one has an issue.
 
-| What | Where | Fix in flight |
-|---|---|---|
-| The model picker offers OpenAI models that 404 on use | #137 | #178 |
-| GPT-5.6 tool calls fail on Chat Completions | — | #146 |
-| OpenCode Zen fails with a rate-limit error | #112 | #113 |
-| Google Calendar sign-in has no bundled OAuth client, so `lingxi connect google` needs your own `~/.lingxi-agent/credentials.json` | — | — |
+| What | Where |
+|---|---|
+| The model picker offers OpenAI models that 404 on use | provider registry |
+| GPT-5.6 tool calls fail on Chat Completions | `lingxi/loop/models.py` |
+| OpenCode Zen fails with a rate-limit error | provider registry |
+| Google Calendar sign-in has no bundled OAuth client, so `lingxi connect google` needs your own `~/.lingxi-agent/credentials.json` | `lingxi/tools/calendar.py` |
 
 **Providers are the recurring theme.** Three of the items above are one
 provider or another, and there is no single place that says which providers
@@ -51,20 +58,18 @@ things that *might* work.
 ## What is deliberately not built
 
 Not a framework, not multi-agent, not production — true of `lingxi/`, see
-[architecture.md](architecture.md). `hosted/` runs that same code as a
-deployment instead; spec 001 designs it, and none of it exists in this repo
-yet.
+[architecture.md](architecture.md).
 
 Additionally, and worth stating because people ask:
 
-- **No Windows CI.** The Windows bugs so far (#140, #141, both fixed) were
-  found by contributors, not by us. Every Windows claim in this repo is
-  untested.
 - **The judge evals are not in CI.** `make gate` runs deterministic evals at
   100% plus a judge threshold, and CI runs only the first half. The judge tier
   needs an API key, which CI does not have.
 - **No provider smoke check.** Nothing verifies that a model in the picker
-  resolves, which is why #137 reached a user.
+  resolves, which is why the picker can offer a model that 404s.
+- **No hosted deployment here.** A long-lived, one-container-per-person
+  deployment of this loop exists, but it lives in a separate private checkout;
+  nothing in this repository imports it or ships it.
 
 ## Open questions
 
@@ -72,16 +77,13 @@ Additionally, and worth stating because people ask:
    is local, single-machine, and yours. Lingxi Memory is the same memory across
    several agents, and it is a paid hosted service. Both are true and the
    README does not yet say either plainly, so a reader has to work out the
-   difference alone. Hosted lingxi (`hosted/`, spec 001) adds a third case: a
-   tenant's memory lives on the operator's VM, not the person's own machine,
-   but it is still that one tenant's own directory, not Lingxi Memory. What
-   hosted lingxi keeps there is not written down yet; a later task in spec 001
-   records it once `hosted/` exists.
+   difference alone.
 
 ## Not in the repo
 
 Deliberately absent, so nobody goes looking:
 
+- The hosted deployment (a private checkout that uses this code as a library)
 - Filming and demo notes — production material, not product documentation
 - Session handoffs — this file replaces them
 - Plans and specs — they belong with the work, not in `docs/`

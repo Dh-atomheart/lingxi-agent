@@ -3,6 +3,12 @@
 The `lingxi` command is installed with the package. In a checkout, the `make`
 targets are aliases for the same things, plus the eval and tracing tools.
 
+Git for Windows ships no `make`. Every target is one command, so on a machine
+without it use the command the target runs — `python -m lingxi` for `make run`,
+`python -m pytest -q evals/deterministic` for `make eval`, `python -m ruff
+check lingxi evals scripts` for `make lint` — or install make with
+`winget install ezwinports.make`.
+
 ## lingxi
 
 | Command | Does |

@@ -389,8 +389,9 @@ connected, not signed in or not added, with a Connect button that runs the
 same `/connect treg` in the chat.
 
 A long-lived deployment needs none of this: its container reaches treg
-through the platform's relay, and the calls are charged to its credits
-([hosted/README.md](../hosted/README.md)). To use your own treg account there
+through the platform's relay, and the calls are charged to its credits (the
+hosted deployment lives in its own private checkout, not in this repository).
+To use your own treg account there
 instead, click Configure on the treg card and paste an org-scoped treg key:
 calls then go straight to `https://treg.to/mcp/` and treg bills your account,
 not your credits. Clear the key to go back to the relay.

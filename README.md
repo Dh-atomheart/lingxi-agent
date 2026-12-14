@@ -21,21 +21,20 @@ read: **Harness · Loop · Memory · Eval/LLM-Ops**. No framework hides the inte
 
 ## Quickstart
 
-```bash
-pip install lingxi-agent
-lingxi                       # talk to it in the terminal
-lingxi dashboard             # …or the browser cockpit → localhost:7777
-```
-
-To read the code (the point of this repo) or work on it:
+Lingxi is not on PyPI yet — there is no release to `pip install`. Clone it and
+install the checkout; that is two commands and it is the same code the tests
+run.
 
 ```bash
-git clone <this repo> && cd lingxi-agent
+git clone https://github.com/Dh-atomheart/lingxi-agent && cd lingxi-agent
 uv venv && uv pip install -e .      # create the env + install the `lingxi` command
 cp .env.example .env                # pick a provider, paste ONE key
 uv run lingxi                       # talk to it in the terminal
 uv run lingxi dashboard             # …or the browser cockpit → localhost:7777
 ```
+
+No `uv`? `python -m venv .venv && . .venv/bin/activate` (Windows:
+`.venv\Scripts\activate`) then `pip install -e .` does the same thing.
 
 **Now try it.** *"Remember that Alex prefers morning meetings."* Quit. Restart.
 *"Book a catch-up with Alex on Friday."* → it remembers, and books 9am. Your memory is one

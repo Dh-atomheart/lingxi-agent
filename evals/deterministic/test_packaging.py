@@ -75,13 +75,15 @@ def test_lookup_covers_both_install_shapes():
     assert 'parents[2] / "skills"' in src, "lost the repo-checkout location"
 
 
-@pytest.mark.parametrize("field", ["keywords", "classifiers"])
+@pytest.mark.parametrize("field", ["keywords", "classifiers", "urls"])
 def test_pypi_metadata_is_present(field):
     """A bare PyPI page is a bad first impression for a teaching repo.
 
-    `urls` is deliberately not required: this fork is not published anywhere
-    yet, and a Homepage pointing at a repository that does not exist is worse
-    navigation than none at all. Add it here when the project has one.
+    `urls` used to be exempt, with the reason written here: "a Homepage
+    pointing at a repository that does not exist is worse navigation than none
+    at all. Add it here when the project has one." The repository exists now,
+    and the exemption became the thing that would let every other link rot one
+    file at a time — so it is required like the other two.
     """
     assert _pyproject()["project"].get(field), f"pyproject is missing {field}"
 

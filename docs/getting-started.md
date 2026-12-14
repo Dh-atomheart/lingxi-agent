@@ -6,14 +6,13 @@ own machine.
 
 ## 1. Install
 
-```bash
-pip install lingxi-agent
-```
+Lingxi is not on PyPI yet, so there is no one-line install: clone the
+repository and install the checkout. That is the same code the tests run, and
+the only thing a later `pip install lingxi-agent` would change is where it
+lives.
 
-To read or change the code, clone it instead:
-
 ```bash
-git clone https://github.com/DorianYu/lingxi-agent && cd lingxi-agent
+git clone https://github.com/Dh-atomheart/lingxi-agent && cd lingxi-agent
 uv venv && uv pip install -e .
 ```
 
