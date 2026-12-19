@@ -311,3 +311,92 @@ test("the idempotency key is persisted before the submit POST and reused after a
   assert.equal(h2.ctx.CHAT[1].reply, "original run");
   assert.equal(h2.store.has("lingxi-active-run"), false);
 });
+
+test("submit-window Stop when cancel finds the run already done still reads the real reply", async () => {
+  const calls = [];
+  let finishPost;
+  const gate = new Promise((r) => { finishPost = r; });
+  const h = harness(async (url) => {
+    calls.push(url);
+    if (url === "/api/v1/runs") {
+      await gate;
+      return reply(201, { ok: true, run: { id: "run_6666666666666666", status: "queued" } });
+    }
+    if (url.endsWith("/cancel")) {
+      return reply(200, { ok: true, run: { id: "run_6666666666666666", status: "done", terminal: true } });
+    }
+    if (url.includes("/events")) {
+      return reply(200, {
+        ok: true, run: { id: "run_6666666666666666", status: "done", terminal: true },
+        events: [{ seq: 1, kind: "done", reply: "finished before cancel arrived" }], last_seq: 1,
+      });
+    }
+    throw new Error("unexpected " + url);
+  });
+  const signal = { aborted: false };
+  const pending = { pending: false, stream: "", reply: "Cancellation requested.", started: 1 };
+  const running = h.ctx.runStartTurn("finished fast", pending, signal);
+  signal.aborted = true;
+  finishPost();
+  assert.equal(await running, true);
+  assert.equal(pending.reply, "finished before cancel arrived");
+  assert.equal(pending.pending, false);
+  assert.deepEqual(calls.map((u) => u.split("?")[0]), [
+    "/api/v1/runs", "/api/v1/runs/run_6666666666666666/cancel", "/api/v1/runs/run_6666666666666666/events",
+  ]);
+  assert.equal(h.store.has("lingxi-active-run"), false);
+});
+
+test("history reconciliation never hides an error run just because an old success has the same prompt", async () => {
+  const h = harness(async (url) => {
+    if (url === "/api/v1/runs/run_7777777777777777") {
+      return reply(200, { ok: true, run: { id: "run_7777777777777777", status: "error", terminal: true, error: "provider failed" } });
+    }
+    if (url.includes("/events")) {
+      return reply(200, {
+        ok: true, run: { id: "run_7777777777777777", status: "error", terminal: true, error: "provider failed" },
+        events: [{ seq: 1, kind: "run_error", error: "provider failed" }], last_seq: 1,
+      });
+    }
+    throw new Error("unexpected " + url);
+  });
+  h.ctx.lingxiDaemonMode = true;
+  h.ctx.CHAT.push({ role: "user", text: "repeat me" }, { role: "lingxi", reply: "old success" });
+  h.store.set("lingxi-active-run", JSON.stringify({ id: "run_7777777777777777", key: "k", text: "repeat me", started: 1 }));
+  await h.ctx.resumeDaemonRun();
+  assert.equal(h.ctx.CHAT.length, 4, "the failed new attempt must be shown, not hidden behind old history");
+  assert.match(h.ctx.CHAT[3].reply, /provider failed/);
+  assert.equal(h.store.has("lingxi-active-run"), false);
+});
+
+test("an explicit submit rejection clears the hint and is never executed later on reload", async () => {
+  const h = harness(async (url) => {
+    if (url === "/api/v1/runs") return reply(429, { error: "too_many_runs", message: "too many active runs" });
+    throw new Error("unexpected " + url);
+  });
+  await assert.rejects(
+    () => h.ctx.runStartTurn("not accepted", { pending: true, stream: "", started: 1 }, undefined),
+    /too many active runs/,
+  );
+  assert.equal(h.store.has("lingxi-active-run"), false, "a rejected submit must not leave a retry hint");
+  h.ctx.lingxiDaemonMode = true;
+  await h.ctx.resumeDaemonRun();
+  assert.equal(h.ctx.CHAT.length, 0);
+});
+
+test("a pending-key hint from another session does zero network work on reload", async () => {
+  let calls = 0;
+  const h = harness(async () => {
+    calls += 1;
+    throw new Error("must not be called");
+  });
+  h.ctx.lingxiDaemonMode = true;
+  h.ctx.D = { current_session: "session-B" };
+  h.store.set("lingxi-active-run", JSON.stringify({
+    id: null, key: "key-A", text: "message from session A", started: 1, session: "session-A",
+  }));
+  await h.ctx.resumeDaemonRun();
+  assert.equal(calls, 0, "session mismatch is checked before any POST/GET");
+  assert.equal(h.ctx.CHAT.length, 0);
+  assert.equal(h.store.has("lingxi-active-run"), true, "session A's hint stays for session A");
+});

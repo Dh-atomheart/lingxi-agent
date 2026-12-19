@@ -46,7 +46,12 @@ async function runSubmit(text, idemKey){
   });
   let body = {};
   try { body = await res.json(); } catch(e){}
-  if (!res.ok) throw new Error((body && (body.message || body.error)) || ("HTTP " + res.status));
+  if (!res.ok){
+    const error = new Error((body && (body.message || body.error)) || ("HTTP " + res.status));
+    error.rejected = true;
+    error.httpStatus = res.status;
+    throw error;
+  }
   return body.run;
 }
 
@@ -90,7 +95,9 @@ async function runStartTurn(text, pending, signal){
   try {
     run = await runSubmit(text, key);
   } catch(e) {
-    // Keep the pending key/text so the next reload can retry idempotently.
+    // Explicit 4xx/5xx rejection means no run was created: clear the hint.
+    // Only an uncertain network/timeout outcome keeps it for idempotent retry.
+    if (e && e.rejected) forgetDaemonRun(null, key);
     throw e;
   }
   daemonRunId = run.id;
@@ -98,10 +105,16 @@ async function runStartTurn(text, pending, signal){
   let consumeSignal = signal;
   if (signal && signal.aborted){
     const state = await runCancel(run.id);
-    if (state && state.terminal){
+    if (state && state.terminal && state.status === "cancelled"){
       forgetDaemonRun(run.id, key);
       daemonRunId = null;
       return false;
+    }
+    // The run may have finished before cancel arrived or been only flagged:
+    // restore the live card and read real terminal events to completion.
+    if (pending){
+      pending.pending = true;
+      if (pending.reply === "Cancellation requested." || pending.reply === "（已请求取消）") pending.reply = "";
     }
     // Cancel was only flagged (or failed): keep reading to the terminal event.
     consumeSignal = undefined;
@@ -157,6 +170,8 @@ async function resumeDaemonRun(){
   if (!window.lingxiDaemonMode || typeof applyStreamEvent !== "function") return;
   const saved = savedDaemonRun();
   if (!saved) return;
+  // Never re-submit or fetch another session's run in the current chat.
+  if (saved.session && typeof D !== "undefined" && D && D.current_session && saved.session !== D.current_session) return;
   if (!saved.id && saved.key && saved.text){
     // The POST response was lost before a run id was recorded. Re-submitting
     // with the SAME persisted key is idempotent: it yields the original run.
@@ -164,10 +179,12 @@ async function resumeDaemonRun(){
       const recovered = await runSubmit(saved.text, saved.key);
       saved.id = recovered.id;
       rememberDaemonRun(recovered.id, saved.text, saved.started, saved.session, saved.key);
-    } catch(e){ return; }
+    } catch(e){
+      if (e && e.rejected) forgetDaemonRun(null, saved.key);
+      return;
+    }
   }
   if (!saved.id) return;
-  if (saved.session && typeof D !== "undefined" && D && D.current_session && saved.session !== D.current_session) return;
   let run = null;
   try { run = await runGet(saved.id); } catch(e){ return; }
   if (!run){ forgetDaemonRun(saved.id); return; }
@@ -188,7 +205,7 @@ async function resumeDaemonRun(){
       const end = await runConsume(saved.id, pending, turnAbort ? turnAbort.signal : undefined);
       terminal = !!(end && end.terminal);
     } catch(e){
-      if (!isAbort(e)) Object.assign(pending, {pending: false, reply: "Error: " + e});
+      if (!isAbort(e)) Object.assign(pending, {pending: false, reply: "Error: " + ((e && e.message) || String(e))});
     }
     pending.pending = false;
     daemonRunId = null;
@@ -216,9 +233,21 @@ async function resumeDaemonRun(){
         }
       }
     }
-    if (alreadyInHistory){
+    if (alreadyInHistory && run.status === "done"){
       forgetDaemonRun(saved.id, saved.key);
       return;
+    }
+    if (alreadyInHistory && run.status === "cancelled"){
+      // Running cancel after the turn answered did persist its exchange; a
+      // queued cancel or an older identical prompt did not. Only skip replay
+      // when this run's own events contain a done reply.
+      try {
+        const probe = await runPollEvents(saved.id, 0, 0);
+        if ((probe.events || []).some(ev => ev.kind === "done" && ev.reply)) {
+          forgetDaemonRun(saved.id, saved.key);
+          return;
+        }
+      } catch(e){ /* fall through and replay the terminal events */ }
     }
     if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
       CHAT.push({role: "user", text: text});
@@ -244,7 +273,7 @@ async function resumeDaemonRun(){
         }
       }
       if (pending.pending) applyStreamEvent(pending, {kind: "done", error: run.error || "run " + run.status});
-    } catch(e){ Object.assign(pending, {pending: false, reply: "Error: " + e}); }
+    } catch(e){ Object.assign(pending, {pending: false, reply: "Error: " + ((e && e.message) || String(e))}); }
     pending.pending = false;
     forgetDaemonRun(saved.id);
     syncChatLogs();

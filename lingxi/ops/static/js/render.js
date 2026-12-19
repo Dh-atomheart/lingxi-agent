@@ -352,7 +352,7 @@ const streamingCard = m => uiCard(`
   ${m.gate&&m.gate.reason?`<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${esc(m.gate.reason)}</div>`:""}
   ${(m.tools||[]).map(toolRow).join("")}
   ${reportCard(m.report)}
-  ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${langZh() ? "正在取消：本回合将在模型返回后结束，期间工具与记忆仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
+  ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${langZh() ? "正在取消：本回合将在模型返回后结束，期间工具、记忆与计费仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
   ${m.stream
      ? `<div class="r" style="margin-top:var(--space-2)">${renderMarkdown(m.stream)}<span class="caret"></span></div>`
      : `<div class="meta" style="margin:0">thinking&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}s`:""}${
@@ -567,7 +567,7 @@ function stopTurn(){
       runCancel(daemonRunId);
       if (pending) pending.cancelling = true;
       toast(typeof langZh === "function" && langZh()
-        ? "已请求取消：本回合会在模型返回后结束，期间工具/记忆仍可能完成"
+        ? "已请求取消：本回合会在模型返回后结束，期间工具、记忆与计费仍可能完成"
         : "Cancellation requested: this turn finishes first; tools and memory may still complete.");
       syncChatLogs();
       return;
