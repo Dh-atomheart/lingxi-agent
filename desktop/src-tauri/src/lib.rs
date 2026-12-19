@@ -180,7 +180,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Lingxi", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &login, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
-    TrayIconBuilder::with_id("lingxi-tray")
+    let tray = TrayIconBuilder::with_id("lingxi-tray")
         .icon(icon)
         .tooltip("Lingxi — your local assistant")
         .menu(&menu)
@@ -194,6 +194,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 if let Err(error) = changed {
                     eprintln!("lingxi: could not change login start: {error}");
                 }
+                // Native menus may flip a check mark before the handler runs.
+                // Resync it to the actual per-user startup registration.
+                let actual = launch.is_enabled().unwrap_or(false);
+                let _ = app.state::<TrayItems>().login.set_checked(actual);
             }
             "quit" => app.exit(0),
             _ => {}
@@ -209,7 +213,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    // Retain the handle with the menu item and ask the OS to show it
+    // explicitly (fresh Windows 11 profiles can leave icons passive/hidden).
+    tray.set_visible(true)?;
+    app.manage(TrayItems { _tray: tray, login });
     Ok(())
+}
+
+struct TrayItems {
+    _tray: tauri::tray::TrayIcon<tauri::Wry>,
+    login: CheckMenuItem<tauri::Wry>,
 }
 
 pub fn run() {
