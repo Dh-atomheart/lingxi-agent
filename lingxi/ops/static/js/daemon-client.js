@@ -29,6 +29,7 @@
   }
   if (meta) meta.remove();
   if (!token) return;
+  window.lingxiDaemonMode = true;
   try {
     const here = new URL(window.location.href);
     let dirty = false;

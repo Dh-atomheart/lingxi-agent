@@ -126,9 +126,12 @@ Make the Python process the product boundary and the desktop window a client.
   launch restores/focuses the existing `Lingxi` window and exits with no spawn.
   Remaining: retire the SQL console exposure in daemon mode; embed
   compatibility. Single-instance shell landed in Round 2 (Windows named mutex;
-  macOS/Linux still need their own implementation). Remaining: automatic UI reconnect to `/api/v1/runs` (the legacy SSE
-  bridge is compatible but does not yet surface run IDs in the page);
-  cooperative mid-turn cancellation at tool boundaries.
+  macOS/Linux still need their own implementation). Round 3 adds the dashboard
+  run client (`js/runs.js`): daemon-mode sends use `POST /api/v1/runs`, read
+  persisted events by cursor, and `resumeDaemonRun()` restores an in-flight or
+  just-finished run after a reload via a local `lingxi-active-run` hint.
+  Remaining: cooperative mid-turn cancellation at tool boundaries, run history
+  panel, tray/hotkeys/notifications, packaging and CSP.
 - Phase 1: Tauri 2 shell launched from discovery; tray, single instance, native
   notifications, signed updates; PyInstaller onedir Python sidecar.
 - Phase 2: run-flow and context-growth views driven by recorded turn events,

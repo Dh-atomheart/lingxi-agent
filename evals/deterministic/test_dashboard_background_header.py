@@ -301,6 +301,12 @@ NETWORK_CALLERS = {
     ("models.js", "loadModalModels"): "user",
     ("models.js", "submitProviderModal"): "user",
     ("render.js", "sendChat"): "user",
+    # daemon durable runs: explicit user send/cancel plus reading that run's
+    # persisted events. Never timer-driven and never tagged as background.
+    ("runs.js", "runSubmit"): "user",
+    ("runs.js", "runGet"): "user",
+    ("runs.js", "runPollEvents"): "user",
+    ("runs.js", "runCancel"): "user",
     ("util.js", "revealFile"): "user",
     ("util.js", "postJSON"): "primitive",
     ("views.js", "runQuery"): "user",
@@ -511,6 +517,7 @@ def test_the_auth_transport_is_single_and_still_bound_by_transport_rules():
     assert "headers.set(HEADER, token);" in src
     assert "const nativeFetch = window.fetch.bind(window);" in src
     assert 'window.fetch = function daemonFetch(input, init)' in src
+    assert "window.lingxiDaemonMode = true;" in src
     for name in FORBIDDEN_TRANSPORTS:
         assert name not in src
     for timer in ("setInterval", "setTimeout", "requestAnimationFrame"):

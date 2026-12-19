@@ -1,0 +1,254 @@
+// lingxi dashboard — daemon run client (durable turns).
+//
+// In daemon mode sends go through POST /api/v1/runs and the page reads the
+// run's persisted events by cursor. A reload resumes an in-flight run and
+// replays a finished one; the plain browser cockpit never loads this path and
+// keeps using /api/chat/stream directly. All fetch calls live in functions
+// declared as "user" in test_dashboard_background_header.py NETWORK_CALLERS.
+
+const DAEMON_ACTIVE_RUN_KEY = "lingxi-active-run";
+let daemonRunId = null;
+
+function daemonRunIdemKey(){
+  try { if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID(); } catch(e){}
+  return "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+}
+
+function rememberDaemonRun(runId, text, started, sessionId, key){
+  try {
+    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, JSON.stringify({
+      id: runId, key: key || null, text: text, started: started || Date.now(), session: sessionId || null,
+    }));
+  } catch(e){}
+}
+function rememberDaemonPending(key, text, started, sessionId){
+  try {
+    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, JSON.stringify({
+      id: null, key: key, text: text, started: started || Date.now(), session: sessionId || null,
+    }));
+  } catch(e){}
+}
+function forgetDaemonRun(runId, key){
+  try {
+    const saved = JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null");
+    if (!saved || (runId && saved.id === runId) || (key && saved.key === key)) localStorage.removeItem(DAEMON_ACTIVE_RUN_KEY);
+  } catch(e){}
+}
+function savedDaemonRun(){
+  try { return JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null"); } catch(e){ return null; }
+}
+
+async function runSubmit(text, idemKey){
+  const res = await fetch("/api/v1/runs", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "Idempotency-Key": idemKey},
+    body: JSON.stringify({message: text, idempotency_key: idemKey, source: "dashboard"}),
+  });
+  let body = {};
+  try { body = await res.json(); } catch(e){}
+  if (!res.ok) throw new Error((body && (body.message || body.error)) || ("HTTP " + res.status));
+  return body.run;
+}
+
+async function runGet(runId){
+  const res = await fetch("/api/v1/runs/" + encodeURIComponent(runId));
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const body = await res.json().catch(() => null);
+  return body && body.run || null;
+}
+
+async function runPollEvents(runId, after, timeoutSeconds, signal){
+  const url = "/api/v1/runs/" + encodeURIComponent(runId) + "/events?after=" + after
+    + "&wait=1&timeout=" + timeoutSeconds;
+  const res = await fetch(url, {signal});
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body) throw new Error((body && (body.message || body.error)) || ("HTTP " + res.status));
+  return body;
+}
+
+async function runCancel(runId){
+  try {
+    const res = await fetch("/api/v1/runs/" + encodeURIComponent(runId) + "/cancel", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: "{}",
+    });
+    const body = await res.json().catch(() => null);
+    return res.ok && body ? body.run : null;
+  } catch(e) { return null; }
+}
+
+// Start one durable turn from a user send. If Stop is pressed while the POST
+// is still in flight, the run id is not known yet; once it comes back we
+// immediately request cancellation so it cannot keep working invisibly.
+async function runStartTurn(text, pending, signal){
+  const key = daemonRunIdemKey();
+  const sessionId = (typeof D !== "undefined" && D) ? D.current_session : null;
+  // Persist the idempotency key BEFORE the POST: a lost response/reload can
+  // safely repeat the same submit and get the original run, never a duplicate.
+  rememberDaemonPending(key, text, pending && pending.started, sessionId);
+  let run;
+  try {
+    run = await runSubmit(text, key);
+  } catch(e) {
+    // Keep the pending key/text so the next reload can retry idempotently.
+    throw e;
+  }
+  daemonRunId = run.id;
+  rememberDaemonRun(run.id, text, pending && pending.started, sessionId, key);
+  let consumeSignal = signal;
+  if (signal && signal.aborted){
+    const state = await runCancel(run.id);
+    if (state && state.terminal){
+      forgetDaemonRun(run.id, key);
+      daemonRunId = null;
+      return false;
+    }
+    // Cancel was only flagged (or failed): keep reading to the terminal event.
+    consumeSignal = undefined;
+  }
+  let terminal = false;
+  try {
+    const end = await runConsume(run.id, pending, consumeSignal);
+    terminal = !!(end && end.terminal);
+  } finally {
+    // A dropped poll is not a finished run: keep the local hint so a reload
+    // can resume it instead of forgetting it silently.
+    if (terminal) forgetDaemonRun(run.id, key);
+    daemonRunId = null;
+  }
+  return true;
+}
+
+// Read one durable run from cursor 0 to its terminal state, feeding the same
+// applyStreamEvent the legacy SSE path uses. Reconnect is just calling this
+// again with a later cursor; every event carries its monotonically increasing seq.
+async function runConsume(runId, pending, signal){
+  let after = 0;
+  let sawDone = false;
+  for (;;){
+    const batch = await runPollEvents(runId, after, 20, signal);
+    if (signal && signal.aborted) return null;
+    for (const ev of batch.events || []){
+      if (typeof ev.seq === "number") after = Math.max(after, ev.seq);
+      if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
+        if (!sawDone){
+          if (ev.kind === "run_cancelled"){
+            applyStreamEvent(pending, {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."});
+          } else {
+            applyStreamEvent(pending, {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)});
+          }
+          sawDone = true;
+        }
+        continue;
+      }
+      if (ev.kind === "done") sawDone = true;
+      applyStreamEvent(pending, ev);
+      if (typeof tellWatchers === "function") tellWatchers(ev);
+      syncChatLogs();
+    }
+    if (batch.run && batch.run.terminal){
+      if (!sawDone) applyStreamEvent(pending, {kind: "done", error: batch.run.error || batch.run.status});
+      return batch.run;
+    }
+  }
+}
+
+async function resumeDaemonRun(){
+  if (!window.lingxiDaemonMode || typeof applyStreamEvent !== "function") return;
+  const saved = savedDaemonRun();
+  if (!saved) return;
+  if (!saved.id && saved.key && saved.text){
+    // The POST response was lost before a run id was recorded. Re-submitting
+    // with the SAME persisted key is idempotent: it yields the original run.
+    try {
+      const recovered = await runSubmit(saved.text, saved.key);
+      saved.id = recovered.id;
+      rememberDaemonRun(recovered.id, saved.text, saved.started, saved.session, saved.key);
+    } catch(e){ return; }
+  }
+  if (!saved.id) return;
+  if (saved.session && typeof D !== "undefined" && D && D.current_session && saved.session !== D.current_session) return;
+  let run = null;
+  try { run = await runGet(saved.id); } catch(e){ return; }
+  if (!run){ forgetDaemonRun(saved.id); return; }
+  if (CHAT.some(m => m.pending)) return;
+  if (run.status === "queued" || run.status === "running"){
+    const text = saved.text || "";
+    if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
+      CHAT.push({role: "user", text: text});
+    }
+    const pending = {role: "lingxi", pending: true, stream: "", started: saved.started || Date.now()};
+    CHAT.push(pending);
+    syncChatLogs();
+    daemonRunId = saved.id;
+    setStreaming(pending);
+    turnAbort = typeof AbortController === "function" ? new AbortController() : null;
+    let terminal = false;
+    try {
+      const end = await runConsume(saved.id, pending, turnAbort ? turnAbort.signal : undefined);
+      terminal = !!(end && end.terminal);
+    } catch(e){
+      if (!isAbort(e)) Object.assign(pending, {pending: false, reply: "Error: " + e});
+    }
+    pending.pending = false;
+    daemonRunId = null;
+    turnAbort = null;
+    setStreaming(null);
+    // Transient poll failure: keep the saved hint so the next reload retries.
+    if (terminal) forgetDaemonRun(saved.id);
+    syncChatLogs();
+    return;
+  }
+  // Finished while the page was closed: replay the stored reply once, then forget.
+  if (saved.text || run.status === "done"){
+    const text = saved.text || "";
+    // Normal completion persists the user+assistant exchange into chat history.
+    // If restoreDock already restored that exchange, replaying would duplicate
+    // it; only forget the hint.
+    let alreadyInHistory = false;
+    if (text){
+      for (let i = CHAT.length - 1; i >= 0; i--){
+        if (CHAT[i].role === "user" && CHAT[i].text === text){
+          for (let j = i + 1; j < CHAT.length; j++){
+            if (CHAT[j].role === "lingxi" && !CHAT[j].pending && (CHAT[j].reply || "").trim()) alreadyInHistory = true;
+          }
+          break;
+        }
+      }
+    }
+    if (alreadyInHistory){
+      forgetDaemonRun(saved.id, saved.key);
+      return;
+    }
+    if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
+      CHAT.push({role: "user", text: text});
+    }
+    const pending = {role: "lingxi", pending: true, stream: "", started: saved.started || Date.now()};
+    CHAT.push(pending);
+    try {
+      const batch = await runPollEvents(saved.id, 0, 0);
+      let sawDone = false;
+      for (const ev of batch.events || []){
+        if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
+          if (!sawDone){
+            if (ev.kind === "run_cancelled"){
+              applyStreamEvent(pending, {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."});
+            } else {
+              applyStreamEvent(pending, {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)});
+            }
+            sawDone = true;
+          }
+        } else {
+          if (ev.kind === "done") sawDone = true;
+          applyStreamEvent(pending, ev);
+        }
+      }
+      if (pending.pending) applyStreamEvent(pending, {kind: "done", error: run.error || "run " + run.status});
+    } catch(e){ Object.assign(pending, {pending: false, reply: "Error: " + e}); }
+    pending.pending = false;
+    forgetDaemonRun(saved.id);
+    syncChatLogs();
+  } else {
+    forgetDaemonRun(saved.id);
+  }
+}

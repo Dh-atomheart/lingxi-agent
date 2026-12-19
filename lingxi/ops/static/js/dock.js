@@ -20,7 +20,11 @@ function newChat(){
     let r = null, why = "";
     try { r = await postJSON("/api/session", {action:"new"}); }
     catch(e){ why = String(e); }
-    if (r && r.session_id){ SESSION = r.session_id; return; }
+    if (r && r.session_id){
+      SESSION = r.session_id;
+      if (typeof D !== "undefined" && D) D.current_session = r.session_id;
+      return;
+    }
     SESSION = before.session; liveView = before.liveView;
     const failed = {role:"lingxi", reply:"Error: could not start a new chat. "
       + ((r && r.error) || why || "The server did not answer.")};

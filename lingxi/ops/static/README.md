@@ -29,6 +29,7 @@ runs the bootstrap and must load last**.
 | `models.js`  | `applyModel` (the one `/api/settings` writer), model picker / catalog / pins |
 | `blocks.js`  | a research report's five fenced blocks (`lingxi-metrics`, `-chart`, `-compare`, `-timeline`, `-sources`) drawn as UI, with no label of their own (the report's heading names them) and a Copy for the raw JSON; `renderMarkdown` calls `reportBlock`, and anything it cannot read stays a code block. The bodies are model output: everything through `esc`, links only to http(s) |
 | `render.js`  | formatters + chat card renderers (`stagesRow`/`teleFooter`, the turn receipt `receiptBlock`/`toggleReceipt`) + chatlog + streaming + `sendChat` |
+| `runs.js`    | Daemon mode only: idempotent `POST /api/v1/runs`, read persisted events by cursor (`runConsume`), cancel request, and `resumeDaemonRun()` to restore/replay an in-flight or just-finished run after reload. Keeps the legacy SSE path for the plain browser dashboard |
 | `diagram.js` | `archSVG` (the architecture chart) **and** its live animation (`STAGE`/`hot`/`pollEvents`) |
 | `graph.js`   | graph workflows: data-driven topology chart (`graphSVG` from `d.graph.workflows`), the Overview panel (`graphPanel`), and `animateGraphStage` for `graph_*`/`route` events |
 | `views.js`   | subtab/db helpers, SQL console, Memory/Tools sub-views, the `VIEWS` router object |

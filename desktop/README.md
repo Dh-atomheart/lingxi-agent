@@ -65,6 +65,14 @@ stopping returns 503 `unavailable`. Malformed legacy `/api/chat/stream` bodies
 return 400 JSON before any SSE headers; an empty message returns the old SSE
 `done` error.
 
+In daemon mode the dashboard now uses this API directly (`js/runs.js`):
+each send is idempotent, the page reads events by cursor, and an
+`lingxi-active-run` record in `localStorage` lets a reload or reopened window
+resume the live reply or replay a run that finished while the page was closed.
+The normal browser dashboard without the daemon keeps using the legacy SSE
+endpoint. `Stop` sends a cancel request; a running turn is flagged and ends
+cleanly after its current model step rather than being killed mid-request.
+
 ## Tests and checks
 
 ```bash

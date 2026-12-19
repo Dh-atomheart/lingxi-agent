@@ -182,7 +182,7 @@ async function refresh(background = false){
     syncModelChip();  // keep the dock's model pill in sync with the active brain
     applyTele();      // reflect the stats on/off choice (default on)
     syncLiveView(background);   // live-update an opened conversation (e.g. new phone messages)
-    if (!dockRestored) restoreDock(background);
+    if (!dockRestored) await restoreDock(background);
     // Self-heal the Compare scoreboard: it otherwise only loads on tab-open and
     // after a race, so a slow/interrupted race (or a server blip) can leave it
     // showing a partial set. Re-pull the server totals while viewing the tab —
@@ -341,6 +341,7 @@ applyTheme(currentTheme());
 watchSlots();
 watchI18n();   // 中文: translate the shell now and every node that appears later
 wireDock(); wireChrome(); wireMic();
-refresh(); pollEvents();   // initial load: a real user action, no header
+refresh().then(() => { if (window.lingxiDaemonMode && typeof resumeDaemonRun === "function") resumeDaemonRun(); });
+pollEvents();   // initial load: a real user action, no header
 setInterval(tickLive, 1000);   // status text only, no fetch of its own
 startTimers();

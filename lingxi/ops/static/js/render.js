@@ -352,6 +352,7 @@ const streamingCard = m => uiCard(`
   ${m.gate&&m.gate.reason?`<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${esc(m.gate.reason)}</div>`:""}
   ${(m.tools||[]).map(toolRow).join("")}
   ${reportCard(m.report)}
+  ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${langZh() ? "正在取消：本回合将在模型返回后结束，期间工具与记忆仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
   ${m.stream
      ? `<div class="r" style="margin-top:var(--space-2)">${renderMarkdown(m.stream)}<span class="caret"></span></div>`
      : `<div class="meta" style="margin:0">thinking&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}s`:""}${
@@ -456,6 +457,9 @@ async function sendChat(fromInput){
   const input = fromInput || document.getElementById("msg") || document.getElementById("dmsg");
   const text = (input && input.value || "").trim();
   if (!text) return;
+  // One turn at a time: a second send while a reply is pending would fight
+  // over the single active-run slot and the Stop button.
+  if (CHAT.some(m => m.pending)) return;
   input.value = "";
   autogrow(input);          // an emptied box must shrink back to one row
   CHAT.push({role:"user", text});
@@ -471,6 +475,24 @@ async function sendChat(fromInput){
   setStreaming(pending);
   try {
     if (sessionChange) await sessionChange;   // a new chat is still opening
+    if (window.lingxiDaemonMode && typeof runSubmit === "function"){
+      // Daemon mode: the run is durable and owned by the server. We only read
+      // its persisted events; closing or reloading this page does not stop it
+      // and resumeDaemonRun() continues from the saved cursor/run id.
+      const signal = turnSignal();
+      const started = pending.started;
+      if (typeof runStartTurn === "function"){
+        await runStartTurn(text, pending, signal);
+      } else {
+        const run = await runSubmit(text, daemonRunIdemKey());
+        daemonRunId = run.id;
+        rememberDaemonRun(run.id, text, started);
+        await runConsume(run.id, pending, signal);
+        forgetDaemonRun(run.id);
+        daemonRunId = null;
+      }
+      noteStatus(200);
+    } else {
     const res = await fetch("/api/chat/stream", {method:"POST", signal: turnSignal(),
       headers:{"Content-Type":"application/json"}, body:JSON.stringify({message:text})});
     noteStatus(res.status);
@@ -500,11 +522,13 @@ async function sendChat(fromInput){
         syncChatLogs();
       }
     }
+    }
   } catch(e){
     Object.assign(pending, {pending:false, reply: isAbort(e) ? "（已停止）" : "Error: " + e});
   }
   clearInterval(ticker);
   if (pending.pending) pending.pending = false;   // stream ended without a 'done'
+  daemonRunId = null;
   turnAbort = null;
   setStreaming(null);
   syncChatLogs();
@@ -534,10 +558,39 @@ function setStreaming(pending){
   stop.onclick = pending ? stopTurn : null;
 }
 function stopTurn(){
+  const pending = CHAT.find(m => m.pending);
+  if (window.lingxiDaemonMode){
+    if (daemonRunId && typeof runCancel === "function"){
+      // Durable run: ask the daemon to cancel. A queued run ends immediately;
+      // a running one is flagged and ends after its current model step, so we
+      // stay honest and keep reading until the terminal event.
+      runCancel(daemonRunId);
+      if (pending) pending.cancelling = true;
+      toast(typeof langZh === "function" && langZh()
+        ? "已请求取消：本回合会在模型返回后结束，期间工具/记忆仍可能完成"
+        : "Cancellation requested: this turn finishes first; tools and memory may still complete.");
+      syncChatLogs();
+      return;
+    }
+    // The submit POST is still in flight. Stop the reader intent; runStartTurn
+    // requests cancellation as soon as the run id comes back.
+    if (turnAbort){ try { turnAbort.abort(); } catch(e){ /* already gone */ } }
+    turnAbort = null;
+    if (pending){
+      pending.pending = false;
+      pending.reply = (typeof langZh === "function" && langZh()) ? "（已请求取消）" : "Cancellation requested.";
+    }
+    setStreaming(null);
+    syncChatLogs();
+    return;
+  }
+  daemonRunId = null;
   if (turnAbort){ try { turnAbort.abort(); } catch(e){ /* already gone */ } }
   turnAbort = null;
-  const pending = CHAT.find(m => m.pending);
-  if (pending){ pending.pending = false; pending.reply = "（已停止）"; }
+  if (pending){
+    pending.pending = false;
+    pending.reply = "（已停止）";
+  }
   setStreaming(null);
   syncChatLogs();
 }
@@ -614,4 +667,3 @@ function wireDock(){
   setClosed(saved === null ? window.innerWidth < 1180 : saved === "1");
   syncChatLogs();
 }
-
