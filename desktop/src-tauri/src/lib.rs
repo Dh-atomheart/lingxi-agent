@@ -164,9 +164,10 @@ fn focus_composer(app: &AppHandle) {
     show_main_window(app);
     if let Some(window) = app.get_webview_window("main") {
         // Quick ask: reveal the window and put the caret in the existing
-        // dashboard composer; no hidden API route or extra surface.
+        // visible dashboard composer (the hidden shell may still contain an
+        // off-screen #msg when the current view uses #dmsg).
         let _ = window.eval(
-            "setTimeout(function(){var e=document.getElementById('msg')||document.getElementById('dmsg');if(e)e.focus();},80)",
+            "setTimeout(function(){var es=[document.getElementById('msg'),document.getElementById('dmsg')];for(var i=0;i<es.length;i++){var e=es[i];if(e&&!e.disabled&&e.getClientRects().length){e.focus();break;}}},80)",
         );
     }
 }

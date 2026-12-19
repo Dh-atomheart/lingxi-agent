@@ -29,7 +29,9 @@ shutdown path; use it when you want to end Lingxi rather than minimize it.
 
 Global quick-ask shortcut: **Ctrl+Shift+L** (registered through Tauri's
 global-shortcut plugin) restores the window from hidden/minimized and focuses
-the dashboard composer. If the OS refuses registration because another app
+the visible dashboard composer (`#msg` or `#dmsg`, choosing the one that
+actually has layout rects, because the inactive view can still contain a
+hidden textarea with the other id). If the OS refuses registration because another app
 already owns that chord, the shell logs `global shortcut unavailable` on
 stderr and otherwise runs normally; closing the window still keeps Lingxi in
 the tray. The shortcut is an accelerator into the existing dashboard input,
