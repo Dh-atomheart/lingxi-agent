@@ -26,6 +26,14 @@ the tray icon or choosing "Open Lingxi" restores the window, and launching the
 exe again also restores/focuses the existing hidden window. The tray menu's
 "Quit Lingxi" calls `app.exit(0)`, which goes through the same owned-daemon
 shutdown path; use it when you want to end Lingxi rather than minimize it.
+
+Global quick-ask shortcut: **Ctrl+Shift+L** (registered through Tauri's
+global-shortcut plugin) restores the window from hidden/minimized and focuses
+the dashboard composer. If the OS refuses registration because another app
+already owns that chord, the shell logs `global shortcut unavailable` on
+stderr and otherwise runs normally; closing the window still keeps Lingxi in
+the tray. The shortcut is an accelerator into the existing dashboard input,
+not a separate hidden window or unauthenticated command path.
 - `src-tauri/tauri.conf.json` — version and identifier; no remote capabilities,
   no global Tauri API. The page is the daemon-served localhost dashboard with
   its own token bootstrap (`lingxi/ops/static/js/daemon-client.js`).

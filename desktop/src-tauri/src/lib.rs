@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// One desktop window per user session. A second launch restores/focuses the
 /// existing window and exits before touching discovery or spawning anything.
@@ -159,6 +160,17 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn focus_composer(app: &AppHandle) {
+    show_main_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        // Quick ask: reveal the window and put the caret in the existing
+        // dashboard composer; no hidden API route or extra surface.
+        let _ = window.eval(
+            "setTimeout(function(){var e=document.getElementById('msg')||document.getElementById('dmsg');if(e)e.focus();},80)",
+        );
+    }
+}
+
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Lingxi", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lingxi", true, None::<&str>)?;
@@ -204,6 +216,15 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        focus_composer(app);
+                    }
+                })
+                .build(),
+        )
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Closing the window keeps Lingxi resident: the tray reopens it,
@@ -278,6 +299,9 @@ pub fn run() {
                 }
             }
             build_tray(app)?;
+            if let Err(error) = app.global_shortcut().register("CommandOrControl+Shift+L") {
+                eprintln!("lingxi: global shortcut unavailable: {error}");
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
