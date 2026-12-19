@@ -4,7 +4,9 @@ pub mod link;
 
 use std::process::Child;
 use std::sync::Mutex;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 /// One desktop window per user session. A second launch restores/focuses the
 /// existing window and exits before touching discovery or spawning anything.
@@ -149,6 +151,43 @@ impl OwnedDaemon {
     }
 }
 
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Open Lingxi", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Lingxi", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    TrayIconBuilder::with_id("lingxi-tray")
+        .icon(icon)
+        .tooltip("Lingxi — your local assistant")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
 pub fn run() {
     let _single_instance = match acquire_single_instance() {
         Some(guard) => guard,
@@ -165,6 +204,15 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Closing the window keeps Lingxi resident: the tray reopens it,
+                // and an active durable run keeps going. Quit from the tray menu
+                // exits the shell, which then cleanly stops an owned daemon.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
             let repo = link::repo_root();
             let home = link::lingxi_home(&repo);
@@ -229,6 +277,7 @@ pub fn run() {
                     app.manage(OwnedDaemon(Mutex::new(owned)));
                 }
             }
+            build_tray(app)?;
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -19,6 +19,13 @@ and orderly shutdown of a daemon it started.
   its discovery then. Never signals a daemon it attached to. A Windows
   named-mutex guard allows one window per session; a second launch restores
   and focuses `Lingxi` and exits without spawning.
+
+The shell now lives in the system tray. Closing the window hides it and keeps
+the shell and an owned daemon alive (active durable runs continue); clicking
+the tray icon or choosing "Open Lingxi" restores the window, and launching the
+exe again also restores/focuses the existing hidden window. The tray menu's
+"Quit Lingxi" calls `app.exit(0)`, which goes through the same owned-daemon
+shutdown path; use it when you want to end Lingxi rather than minimize it.
 - `src-tauri/tauri.conf.json` — version and identifier; no remote capabilities,
   no global Tauri API. The page is the daemon-served localhost dashboard with
   its own token bootstrap (`lingxi/ops/static/js/daemon-client.js`).
@@ -42,9 +49,10 @@ Without `LINGXI_WEBVIEW_DATA_DIR` the profile lives at
 job that cannot create files there, point the variable at a writable folder.
 The shell starts `.venv/Scripts/python.exe -m lingxi daemon` when no healthy
 daemon is advertised. `lingxi daemon --help` prints its usage. Closing the
-window normally stops an idle daemon the shell started (after an authenticated
-graceful shutdown, up to 2 s); with an active run it detaches instead (above).
-A daemon started by hand keeps running.
+window is hidden rather than closing; quitting from the tray stops an idle
+daemon the shell started (after an authenticated graceful shutdown, up to 2 s).
+If the shell exits with an active run it leaves that daemon to finish and
+self-exit (above). A daemon started by hand keeps running.
 
 ## Durable runs (Round 2)
 
