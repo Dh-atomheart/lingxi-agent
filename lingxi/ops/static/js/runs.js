@@ -146,9 +146,13 @@ async function runConsume(runId, pending, signal){
       if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
         if (!sawDone){
           if (ev.kind === "run_cancelled"){
-            applyStreamEvent(pending, {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."});
+            const doneEv = {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."};
+            applyStreamEvent(pending, doneEv);
+            if (typeof tellWatchers === "function") tellWatchers(doneEv);
           } else {
-            applyStreamEvent(pending, {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)});
+            const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)};
+            applyStreamEvent(pending, doneEv);
+            if (typeof tellWatchers === "function") tellWatchers(doneEv);
           }
           sawDone = true;
         }
@@ -160,7 +164,11 @@ async function runConsume(runId, pending, signal){
       syncChatLogs();
     }
     if (batch.run && batch.run.terminal){
-      if (!sawDone) applyStreamEvent(pending, {kind: "done", error: batch.run.error || batch.run.status});
+      if (!sawDone){
+        const doneEv = {kind: "done", error: batch.run.error || batch.run.status};
+        applyStreamEvent(pending, doneEv);
+        if (typeof tellWatchers === "function") tellWatchers(doneEv);
+      }
       return batch.run;
     }
   }
@@ -191,6 +199,7 @@ async function resumeDaemonRun(){
   if (CHAT.some(m => m.pending)) return;
   if (run.status === "queued" || run.status === "running"){
     const text = saved.text || "";
+    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon");
     if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
       CHAT.push({role: "user", text: text});
     }
@@ -205,7 +214,11 @@ async function resumeDaemonRun(){
       const end = await runConsume(saved.id, pending, turnAbort ? turnAbort.signal : undefined);
       terminal = !!(end && end.terminal);
     } catch(e){
-      if (!isAbort(e)) Object.assign(pending, {pending: false, reply: "Error: " + ((e && e.message) || String(e))});
+      if (!isAbort(e)){
+        const why = "Error: " + ((e && e.message) || String(e));
+        Object.assign(pending, {pending: false, reply: why});
+        if (typeof runFlowEnd === "function") runFlowEnd({error: why});
+      }
     }
     pending.pending = false;
     daemonRunId = null;
@@ -249,6 +262,7 @@ async function resumeDaemonRun(){
         }
       } catch(e){ /* fall through and replay the terminal events */ }
     }
+    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon");
     if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
       CHAT.push({role: "user", text: text});
     }
@@ -261,19 +275,32 @@ async function resumeDaemonRun(){
         if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
           if (!sawDone){
             if (ev.kind === "run_cancelled"){
-              applyStreamEvent(pending, {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."});
+              const doneEv = {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."};
+              applyStreamEvent(pending, doneEv);
+              if (typeof tellWatchers === "function") tellWatchers(doneEv);
             } else {
-              applyStreamEvent(pending, {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)});
+              const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)};
+              applyStreamEvent(pending, doneEv);
+              if (typeof tellWatchers === "function") tellWatchers(doneEv);
             }
             sawDone = true;
           }
         } else {
           if (ev.kind === "done") sawDone = true;
           applyStreamEvent(pending, ev);
+          if (typeof tellWatchers === "function") tellWatchers(ev);
         }
       }
-      if (pending.pending) applyStreamEvent(pending, {kind: "done", error: run.error || "run " + run.status});
-    } catch(e){ Object.assign(pending, {pending: false, reply: "Error: " + ((e && e.message) || String(e))}); }
+      if (pending.pending){
+        const doneEv = {kind: "done", error: run.error || "run " + run.status};
+        applyStreamEvent(pending, doneEv);
+        if (typeof tellWatchers === "function") tellWatchers(doneEv);
+      }
+    } catch(e){
+      const why = "Error: " + ((e && e.message) || String(e));
+      Object.assign(pending, {pending: false, reply: why});
+      if (typeof runFlowEnd === "function") runFlowEnd({error: why});
+    }
     pending.pending = false;
     forgetDaemonRun(saved.id);
     syncChatLogs();

@@ -132,6 +132,19 @@ Make the Python process the product boundary and the desktop window a client.
   just-finished run after a reload via a local `lingxi-active-run` hint.
   Remaining: cooperative mid-turn cancellation at tool boundaries, run history
   panel, tray/hotkeys/notifications, packaging and CSP.
+- Phase 2 research preview (Round 4): `lingxi/ops/static/js/runflow.js` adds
+  an Overview card driven only by observer events (`gate/route/triage/text/
+  tool/llm/done`): Gateway → LLM ⇄ Tools → Provider/model, call/tool counts
+  and durations, done model/latency/reply, and an input-token sparkline per
+  LLM call from provider-reported `usage.in`. No window percentage is
+  fabricated when the window size is unknown; missing usage prints an explicit
+  unknown note. It listens through `turnWatchers`, which legacy SSE and daemon
+  `runConsume` both feed. CSS uses only existing design tokens (rules instead
+  of shadows, chart/accent ink, reduced-motion, one column under 760px); no
+  default dependency or network call was added. Research preview limits: it
+  shows the logged LLM/tool flow, not provider fallback attempts (the loop
+  records no per-attempt data); context categories/compaction await backend
+  trace enrichment.
 - Phase 1: Tauri 2 shell launched from discovery; tray, single instance, native
   notifications, signed updates; PyInstaller onedir Python sidecar.
 - Phase 2: run-flow and context-growth views driven by recorded turn events,

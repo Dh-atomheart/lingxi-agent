@@ -473,6 +473,7 @@ async function sendChat(fromInput){
   // the reader throws, and the card is marked stopped -- which is what "Stop"
   // has to mean from the only side the browser controls.
   setStreaming(pending);
+  if (typeof runFlowBegin === "function") runFlowBegin(text, window.lingxiDaemonMode ? "daemon" : "dashboard");
   try {
     if (sessionChange) await sessionChange;   // a new chat is still opening
     if (window.lingxiDaemonMode && typeof runSubmit === "function"){
@@ -528,6 +529,14 @@ async function sendChat(fromInput){
   }
   clearInterval(ticker);
   if (pending.pending) pending.pending = false;   // stream ended without a 'done'
+  // A daemon run's terminal event already ended the flow card. Legacy abort /
+  // thrown error / EOF without a done event must not leave it "running".
+  if (typeof runFlowEnd === "function"){
+    const why = pending.reply && /^Error:/.test(pending.reply) ? pending.reply
+      : (pending.reply === "（已停止）" || pending.reply === "Cancellation requested." || pending.reply === "（已请求取消）" || pending.reply === "（正在取消…）" ? "stopped"
+      : (!pending.reply ? "stream ended without a reply" : undefined));
+    runFlowEnd(why ? {error: why} : {reply: pending.reply || ""});
+  }
   daemonRunId = null;
   turnAbort = null;
   setStreaming(null);

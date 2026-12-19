@@ -600,6 +600,7 @@ const VIEWS = {
     <h2>Retrieval gate — the hero decision</h2>${gateSplit(s)}
     <h2 style="margin-top:var(--space-6)">Architecture — click any box <span class="arch-status"></span></h2>
     ${archSVG(d)}
+    ${runFlowCard()}
     <h2>Graph workflows — when a turn needs shape</h2>
     ${graphPanel(d)}
     <h2>Latest turn</h2>${d.turns.length?turnCard(d.turns[0]):uiCard('<span class="empty">no turns yet — talk to Lingxi first</span>')}`;
