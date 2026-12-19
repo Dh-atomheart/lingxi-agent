@@ -35,6 +35,7 @@ from lingxi.daemon.protocol import (
 from lingxi.ops import dashboard
 
 _LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+RUNS_PATH = "/api/v1/runs"
 
 
 def _now_iso() -> str:
@@ -69,6 +70,9 @@ class DaemonHTTPServer(dashboard.ThreadingHTTPServer):
         self._bootstrap_lock = threading.Lock()
         self._bootstrap_nonce: str | None = None
         self._bootstrap_expires = 0.0
+        self.run_manager = None
+        self._shutdown_lock = threading.Lock()
+        self._idle_watch_started = False
         self.info = DaemonInfo(
             pid=os.getpid(),
             port=self.port,
@@ -144,6 +148,20 @@ class DaemonHandler(dashboard.Handler):
 
     def _reject(self, status: int, code: str, message: str) -> None:
         self._send_json(status, {"ok": False, "error": code, "message": message})
+
+    def _read_json(self, max_bytes: int = 262_144) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            return None
+        if length < 0 or length > max_bytes:
+            return None
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            return None
+        return payload if isinstance(payload, dict) else None
 
     def _authorized(self, method: str) -> bool:
         try:
@@ -238,7 +256,63 @@ class DaemonHandler(dashboard.Handler):
                 },
             )
             return
+        if path_only == RUNS_PATH or path_only.startswith(RUNS_PATH + "/"):
+            self._serve_runs_get(path_only)
+            return
         super().do_GET()
+
+    def _serve_runs_get(self, path_only: str) -> None:
+        manager = getattr(self.server, "run_manager", None)
+        if manager is None:
+            self._reject(503, "unavailable", "Run service is not available")
+            return
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        try:
+            params = dict(parse_qsl(query, keep_blank_values=True))
+        except Exception:
+            self._reject(400, "bad_request", "Malformed query")
+            return
+        tail = path_only[len(RUNS_PATH):].strip("/")
+        if not tail:
+            try:
+                limit = int(params.get("limit", "20"))
+            except ValueError:
+                self._reject(400, "bad_request", "limit must be an integer")
+                return
+            status = params.get("status") or None
+            self._send_json(200, {"ok": True, "runs": manager.list(limit=limit, status=status)})
+            return
+        parts = tail.split("/")
+        run_id = parts[0]
+        if len(parts) == 1:
+            run = manager.get(run_id)
+            if run is None:
+                self._reject(404, "not_found", "No such run")
+                return
+            self._send_json(200, {"ok": True, "run": run})
+            return
+        if len(parts) == 2 and parts[1] == "events":
+            try:
+                after = max(0, int(params.get("after", "0")))
+            except ValueError:
+                self._reject(400, "bad_request", "after must be an integer")
+                return
+            wait_seconds = 0.0
+            if params.get("wait") == "1":
+                try:
+                    wait_seconds = float(params.get("timeout", "25"))
+                except ValueError:
+                    self._reject(400, "bad_request", "timeout must be a number")
+                    return
+                wait_seconds = max(0.0, min(wait_seconds, 25.0))
+            run, events = manager.wait_events(run_id, after=after, wait_seconds=wait_seconds)
+            if run is None:
+                self._reject(404, "not_found", "No such run")
+                return
+            last_seq = events[-1]["seq"] if events else after
+            self._send_json(200, {"ok": True, "run": run, "events": events, "last_seq": last_seq})
+            return
+        self._reject(404, "not_found", "No such run route")
 
     def do_POST(self) -> None:  # noqa: N802 -- http.server naming
         if not self._authorized("POST"):
@@ -256,6 +330,35 @@ class DaemonHandler(dashboard.Handler):
                 return
             if length:
                 self.rfile.read(length)
+            manager = getattr(self.server, "run_manager", None)
+            if manager is not None:
+                manager.stop_accepting()
+            if manager is not None and manager.count_active() > 0:
+                # A turn is still owned by this daemon: let an owned-window
+                # close detach instead of killing it. Finish active runs, then
+                # shut down without accepting new work.
+                active = manager.count_active()
+                self._send_json(
+                    202,
+                    {"ok": True, "stopping": False, "deferred": True, "active_runs": active},
+                )
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
+
+                with self.server._shutdown_lock:
+                    start_watcher = not self.server._idle_watch_started
+                    self.server._idle_watch_started = True
+                if start_watcher:
+                    def _stop_when_idle() -> None:
+                        try:
+                            manager.wait_for_idle()
+                        finally:
+                            self.server.shutdown()
+
+                    threading.Thread(target=_stop_when_idle, daemon=True, name="lingxi-idle-shutdown").start()
+                return
             self._send_json(200, {"ok": True, "stopping": True})
             try:
                 self.wfile.flush()
@@ -278,13 +381,139 @@ class DaemonHandler(dashboard.Handler):
                 {"ok": True, "nonce": self.server.issue_bootstrap_nonce(), "expires_in": 90},
             )
             return
+        path_only = self.path.split("?", 1)[0]
+        if path_only == RUNS_PATH or path_only.startswith(RUNS_PATH + "/"):
+            self._serve_runs_post(path_only)
+            return
+        if path_only == "/api/chat/stream":
+            manager = getattr(self.server, "run_manager", None)
+            if manager is not None:
+                self._serve_legacy_chat_stream(manager)
+                return
         super().do_POST()
+
+    def _serve_legacy_chat_stream(self, manager: Any) -> None:
+        """Keep the existing dashboard contract while executing as a durable run.
+
+        The SSE connection is only a reader: if the window disappears the run
+        worker keeps going and its complete event log stays in SQLite. A retry
+        with the same Idempotency-Key returns the original run.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0 or length > 1_000_000:
+            self._reject(400, "bad_request", "Malformed request body")
+            return
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict) or (
+            "message" in payload and not isinstance(payload.get("message"), str)
+        ):
+            self._reject(400, "bad_request", "message must be a string")
+            return
+        message = (payload.get("message") or "").strip()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
+        def write(kind: str, ev: dict[str, Any]) -> bool:
+            try:
+                self.wfile.write(
+                    f"data: {json.dumps({'kind': kind, **ev}, default=str)}\n\n".encode()
+                )
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
+
+        if not message:
+            write("done", {"error": "empty message"})
+            return
+        key = (self.headers.get("Idempotency-Key") or "").strip()
+        if not key or len(key) > 128:
+            key = "legacy-" + secrets.token_hex(12)
+        from lingxi.daemon.runs import RunError
+
+        try:
+            run, _created = manager.submit(message, key, "dashboard")
+        except RunError as exc:
+            write("done", {"error": exc.message})
+            return
+        run_id = run["id"]
+        after = 0
+        saw_done = False
+        while True:
+            current, events = manager.wait_events(run_id, after=after, wait_seconds=25.0)
+            if current is None:
+                write("done", {"error": "run disappeared"})
+                return
+            for event in events:
+                after = int(event.get("seq", after))
+                kind = str(event.pop("kind", "token"))
+                event.pop("seq", None)
+                if kind == "done":
+                    saw_done = True
+                    if not write("done", event):
+                        return
+                elif kind in ("run_error", "run_cancelled", "run_interrupted"):
+                    if not saw_done and not write("done", {"error": event.get("error") or kind}):
+                        return
+                    saw_done = True
+                elif not write(kind, event):
+                    return
+            if current["terminal"] and after >= manager.last_seq(run_id):
+                if not saw_done:
+                    write("done", {"error": current.get("error") or "run ended"})
+                return
+
+    def _serve_runs_post(self, path_only: str) -> None:
+        manager = getattr(self.server, "run_manager", None)
+        if manager is None:
+            self._reject(503, "unavailable", "Run service is not available")
+            return
+        payload = self._read_json(max_bytes=1_000_000)
+        if payload is None:
+            self._reject(400, "bad_request", "Expected a JSON object body")
+            return
+        if path_only == RUNS_PATH:
+            from lingxi.daemon.runs import RunError
+
+            try:
+                run, created = manager.submit(
+                    payload.get("message"), payload.get("idempotency_key"), payload.get("source", "dashboard")
+                )
+            except RunError as exc:
+                code = {400: "bad_request", 409: "conflict", 429: "too_many_runs", 503: "unavailable"}.get(
+                    exc.status, "bad_request"
+                )
+                self._reject(exc.status, code, exc.message)
+                return
+            status = 201 if created else 200
+            self._send_json(status, {"ok": True, "created": created, "run": run})
+            return
+        tail = path_only[len(RUNS_PATH):].strip("/")
+        parts = tail.split("/")
+        if len(parts) == 2 and parts[1] == "cancel":
+            run = manager.cancel(parts[0])
+            if run is None:
+                self._reject(404, "not_found", "No such run")
+                return
+            self._send_json(200, {"ok": True, "run": run})
+            return
+        self._reject(404, "not_found", "No such run route")
 
 
 def make_server(
     token: str | None = None,
     port: int = 0,
     host: str = "127.0.0.1",
+    run_manager: Any = None,
 ) -> tuple[DaemonHTTPServer, DaemonInfo]:
     """Bind a loopback daemon server and return it with its discovery info."""
     if host not in _LOOPBACK_BIND_HOSTS:
@@ -294,6 +523,7 @@ def make_server(
     if not isinstance(token, str) or not token:
         raise ValueError("daemon token must be a non-empty string")
     server = DaemonHTTPServer((host, int(port)), DaemonHandler, token=token)
+    server.run_manager = run_manager
     return server, server.info
 
 

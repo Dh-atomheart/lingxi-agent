@@ -13,7 +13,12 @@ and orderly shutdown of a daemon it started.
 - `src-tauri/src/lib.rs` — prepares/validates the WebView data directory
   **before** spawning anything, attaches or spawns the daemon, opens the page,
   and on exit (or setup error) asks the owned daemon to shut down cleanly,
-  killing only that child as a last resort. Never signals a daemon it attached to.
+  killing only that child as a last resort. If the daemon answers **202
+  deferred** (a turn is active), the shell exits without killing that daemon;
+  the daemon finishes its active run, shuts itself down once idle, and removes
+  its discovery then. Never signals a daemon it attached to. A Windows
+  named-mutex guard allows one window per session; a second launch restores
+  and focuses `Lingxi` and exits without spawning.
 - `src-tauri/tauri.conf.json` — version and identifier; no remote capabilities,
   no global Tauri API. The page is the daemon-served localhost dashboard with
   its own token bootstrap (`lingxi/ops/static/js/daemon-client.js`).
@@ -37,8 +42,28 @@ Without `LINGXI_WEBVIEW_DATA_DIR` the profile lives at
 job that cannot create files there, point the variable at a writable folder.
 The shell starts `.venv/Scripts/python.exe -m lingxi daemon` when no healthy
 daemon is advertised. `lingxi daemon --help` prints its usage. Closing the
-window stops a daemon the shell started (after an authenticated graceful
-shutdown, up to 2 s); a daemon started by hand keeps running.
+window normally stops an idle daemon the shell started (after an authenticated
+graceful shutdown, up to 2 s); with an active run it detaches instead (above).
+A daemon started by hand keeps running.
+
+## Durable runs (Round 2)
+
+The daemon owns a single-worker run queue in `<home>/daemon_runs.db` (SQLite
+WAL) with append-only events. `POST /api/v1/runs` is idempotent by key,
+`GET /api/v1/runs/<id>/events?after=<seq>&wait=1` long-polls for reconnect,
+`POST .../cancel` cancels queued work and flags running work. The legacy
+`POST /api/chat/stream` tails the same run and keeps its SSE wire shape, so a
+closed window no longer aborts the turn. On daemon restart unfinished runs are
+marked `interrupted` with an event and never retried automatically. User
+message text is not stored in the `runs` table (only a SHA-256 hash for
+idempotency checks); assistant replies, tool output and events are persisted
+in `run_events`/`final_json` for reconnect and are protected by a private
+DACL (Windows) / mode 0600 (POSIX) on the DB, WAL and SHM files. Requests are
+capped at 1,000,000 body bytes and 100,000 message characters; above 16
+queued/running runs a new submit returns 429 `too_many_runs`; a daemon that is
+stopping returns 503 `unavailable`. Malformed legacy `/api/chat/stream` bodies
+return 400 JSON before any SSE headers; an empty message returns the old SSE
+`done` error.
 
 ## Tests and checks
 
@@ -51,8 +76,9 @@ node --test desktop/tests/daemon-client.test.mjs
 ## Deliberate limits at Round 1
 
 - Source-checkout launch only; no PyInstaller sidecar or signed installer yet
-  (Phase 1). The shell does not yet enforce single instance/tray/hotkeys; see
-  `desktop-research/swarm/BACKLOG.md`.
+  (Phase 1). Tray, close-to-tray, global hotkeys and native notifications are
+  next; a closed window still ends the shell (an active daemon finishes its
+  run and exits afterwards). See `desktop-research/swarm/BACKLOG.md`.
 - The token is obtained by the shell via an authenticated nonce endpoint and
   never placed in a URL. Only the one-time, 90-second, single-use nonce is in
   the initial URL/history; after load the page keeps the token in

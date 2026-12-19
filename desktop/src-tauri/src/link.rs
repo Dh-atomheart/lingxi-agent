@@ -243,13 +243,22 @@ pub fn find_ready(home: &Path, probe: impl Fn(u16, &str) -> bool) -> Option<Disc
     }
 }
 
+/// Outcome of asking a daemon to stop. Deferred means a turn is still active:
+/// the shell should leave the daemon alive; it exits by itself once idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownReply {
+    Accepted,
+    Deferred,
+    Refused,
+}
+
 /// Ask a daemon this shell started to exit cleanly so its Python `finally`
 /// blocks remove discovery and stop background workers. Only loopback, only
-/// with the process token, and only a 200 counts as accepted.
-pub fn request_shutdown(port: u16, token: &str) -> bool {
+/// with the process token. 200 = stopping now; 202 = stop after active runs.
+pub fn request_shutdown(port: u16, token: &str) -> ShutdownReply {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, PROBE_CONNECT) else {
-        return false;
+        return ShutdownReply::Refused;
     };
     let _ = stream.set_read_timeout(Some(PROBE_IO));
     let _ = stream.set_write_timeout(Some(PROBE_IO));
@@ -257,7 +266,7 @@ pub fn request_shutdown(port: u16, token: &str) -> bool {
         "POST /api/v1/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Lingxi-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(request.as_bytes()).is_err() {
-        return false;
+        return ShutdownReply::Refused;
     }
     let mut response = Vec::with_capacity(128);
     let mut buf = [0_u8; 256];
@@ -267,11 +276,17 @@ pub fn request_shutdown(port: u16, token: &str) -> bool {
             Ok(n) => response.extend_from_slice(&buf[..n]),
         }
     }
-    String::from_utf8_lossy(&response)
-        .lines()
-        .next()
-        .map(|line| line.contains(" 200 "))
-        .unwrap_or(false)
+    let text = String::from_utf8_lossy(&response);
+    let Some(status) = text.lines().next() else {
+        return ShutdownReply::Refused;
+    };
+    let mut parts = status.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    match (parts.next().unwrap_or(""), version.starts_with("HTTP/")) {
+        ("200", true) => ShutdownReply::Accepted,
+        ("202", true) => ShutdownReply::Deferred,
+        _ => ShutdownReply::Refused,
+    }
 }
 
 pub fn python_command(repo: &Path) -> PathBuf {
@@ -494,9 +509,29 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"ok\":true,\"stopping\":true}")
                 .unwrap();
         });
-        assert!(request_shutdown(port, "owner-secret"));
+        assert_eq!(request_shutdown(port, "owner-secret"), ShutdownReply::Accepted);
         server.join().unwrap();
-        assert!(!request_shutdown(port, "owner-secret"), "a closed port is not accepted");
+        assert_eq!(
+            request_shutdown(port, "owner-secret"),
+            ShutdownReply::Refused,
+            "a closed port is not accepted"
+        );
+    }
+
+    #[test]
+    fn shutdown_reply_202_means_leave_the_active_daemon_running() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = [0_u8; 512];
+            let _ = stream.read(&mut seen).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+        });
+        assert_eq!(request_shutdown(port, "owner-secret"), ShutdownReply::Deferred);
+        server.join().unwrap();
     }
 
     #[test]

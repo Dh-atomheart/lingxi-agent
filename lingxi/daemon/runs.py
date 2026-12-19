@@ -1,0 +1,462 @@
+"""Durable daemon-owned runs: queue, SQLite event log, idempotency, recovery.
+
+HTTP request threads only submit and observe. One worker owns execution, so a
+closed window or dropped SSE stream cannot cancel a turn. A daemon restart
+never re-executes an interrupted run (no duplicate model calls or side
+effects); it records the truth as ``interrupted`` for the user to inspect or
+submit again with a new idempotency key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+TERMINAL_STATES = frozenset({"done", "error", "cancelled", "interrupted"})
+_ID = re.compile(r"^run_[0-9a-f]{16,32}$")
+MAX_MESSAGE_CHARS = 100_000
+MAX_IDEMPOTENCY_KEY = 128
+MAX_ACTIVE_RUNS = 16
+
+
+class RunError(Exception):
+    """A caller-facing validation/conflict error with an HTTP status."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _message_hash(message: str) -> str:
+    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
+class RunManager:
+    """One worker, one SQLite file, long-pollable append-only events."""
+
+    def __init__(
+        self,
+        home: str | Path,
+        runner: Callable[[str, Callable[[str, dict[str, Any]], None]], None] | None = None,
+        *,
+        db_path: str | Path | None = None,
+    ) -> None:
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.db_path = Path(db_path) if db_path is not None else self.home / "daemon_runs.db"
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._db = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=10.0)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.execute("PRAGMA busy_timeout=10000")
+        self._init_schema()
+        self._secure_db_files()
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._messages: dict[str, str] = {}
+        self._stopping = False
+        self._started = False
+        self._accepting = True
+        self._closed = False
+        self._deferred_close = False
+        self._worker: threading.Thread | None = None
+        self.runner = runner or self._default_runner()
+        self._recover_on_open()
+
+    def _secure_db_files(self) -> None:
+        """Run history can contain conversation text; keep its files private."""
+        paths = [self.db_path, Path(str(self.db_path) + "-wal"), Path(str(self.db_path) + "-shm")]
+        for path in paths:
+            if not path.exists():
+                continue
+            if os.name == "nt":
+                from lingxi.daemon.discovery import _harden_windows_acl
+
+                _harden_windows_acl(path)
+            else:
+                os.chmod(path, 0o600)
+
+    @staticmethod
+    def _default_runner() -> Callable[[str, Callable[[str, dict[str, Any]], None]], None]:
+        from lingxi.ops import dashboard
+
+        return dashboard.chat_stream
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    message_hash TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    cancel_requested INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    final_json TEXT
+                );
+                CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC);
+                CREATE TABLE IF NOT EXISTS run_events (
+                    run_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, seq)
+                );
+                """
+            )
+            self._db.commit()
+
+    def _recover_on_open(self) -> None:
+        """Truthful crash recovery: anything not terminal is interrupted."""
+        with self._lock:
+            now = _utc()
+            rows = self._db.execute(
+                "SELECT id FROM runs WHERE status IN ('queued','running')"
+            ).fetchall()
+            for row in rows:
+                self._append_event_locked(row["id"], "run_interrupted",
+                                          {"error": "daemon restarted before this run finished; it was not retried"})
+                self._db.execute(
+                    "UPDATE runs SET status='interrupted', finished_at=?, error=? WHERE id=?",
+                    (now, "daemon restarted before run finished; not retried", row["id"]),
+                )
+            self._db.commit()
+
+    # -- worker lifecycle -------------------------------------------------
+    def start(self) -> RunManager:
+        with self._lock:
+            if self._started and self._worker is not None and self._worker.is_alive():
+                return self
+            self._stopping = False
+            self._accepting = True
+            self._started = True
+            self._worker = threading.Thread(target=self._work, name="lingxi-run-worker", daemon=True)
+            self._worker.start()
+        return self
+
+    def stop(self, timeout: float = 5.0) -> None:
+        with self._lock:
+            self._stopping = True
+            self._accepting = False
+            worker = self._worker
+        if worker is not None and worker.is_alive():
+            self._queue.put(None)
+            worker.join(timeout=timeout)
+        with self._lock:
+            if worker is not None and worker.is_alive():
+                # A synchronous turn is still running. Keep SQLite open; the
+                # worker writes its terminal events and closes it on exit.
+                self._deferred_close = True
+                return
+            self._worker = None
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._db.close()
+            except sqlite3.Error:
+                pass
+
+    def stop_accepting(self) -> None:
+        with self._lock:
+            self._accepting = False
+
+    def _work(self) -> None:
+        try:
+            while True:
+                run_id = self._queue.get()
+                if run_id is None:
+                    return
+                with self._lock:
+                    row = self._run_row(run_id)
+                    if row is None or row["status"] != "queued" or row["cancel_requested"]:
+                        continue
+                    if self._stopping:
+                        # Never start queued work after a stop was requested;
+                        # the user can resubmit deliberately after restart.
+                        self._messages.pop(run_id, None)
+                        self._append_event_locked(
+                            run_id, "run_interrupted",
+                            {"error": "daemon stopping before this run started; not retried"},
+                        )
+                        self._finish_locked(
+                            run_id, "interrupted",
+                            error="daemon stopping before run started; not retried",
+                        )
+                        continue
+                    message = self._messages.pop(run_id, None)
+                    if message is None:
+                        self._finish_locked(run_id, "interrupted", error="run payload no longer available in memory")
+                        continue
+                    self._db.execute(
+                        "UPDATE runs SET status='running', started_at=? WHERE id=?",
+                        (_utc(), run_id),
+                    )
+                    self._db.commit()
+                    self._cond.notify_all()
+                self._execute(run_id, message)
+        finally:
+            with self._lock:
+                if self._deferred_close and not self._closed:
+                    self._deferred_close = False
+                    self._closed = True
+                    try:
+                        self._db.close()
+                    except sqlite3.Error:
+                        pass
+
+    def _execute(self, run_id: str, message: str) -> None:
+        done_payload: dict[str, Any] | None = None
+
+        def emit(kind: str, ev: dict[str, Any]) -> None:
+            nonlocal done_payload
+            payload = dict(ev) if isinstance(ev, dict) else {"value": ev}
+            event_kind = str(kind)
+            with self._lock:
+                self._append_event_locked(run_id, event_kind, payload)
+                self._db.commit()
+                self._cond.notify_all()
+            if event_kind == "done":
+                done_payload = payload
+
+        try:
+            self.runner(message, emit)
+            with self._lock:
+                row = self._run_row(run_id)
+                if row is None:
+                    return
+                if row["cancel_requested"]:
+                    self._append_event_locked(run_id, "run_cancelled",
+                                              {"note": "cancel requested; turn had already finished executing"})
+                    self._finish_locked(run_id, "cancelled")
+                elif done_payload is not None and done_payload.get("error") and "reply" not in done_payload:
+                    self._finish_locked(run_id, "error", error=str(done_payload.get("error")), final=done_payload)
+                elif done_payload is not None:
+                    self._finish_locked(run_id, "done", final=done_payload)
+                else:
+                    self._finish_locked(run_id, "error", error="runner ended without a done event")
+        except BaseException as exc:  # noqa: BLE001 - persist the failure, never kill the worker
+            with self._lock:
+                row = self._run_row(run_id)
+                if row is not None and row["status"] not in TERMINAL_STATES:
+                    text = f"{type(exc).__name__}: {exc}"
+                    self._append_event_locked(run_id, "run_error", {"error": text})
+                    self._finish_locked(run_id, "error", error=text)
+
+    # -- public API -------------------------------------------------------
+    def submit(self, message: object, idempotency_key: object, source: object = "dashboard") -> tuple[dict[str, Any], bool]:
+        if not isinstance(message, str) or not message.strip():
+            raise RunError(400, "message must be a non-empty string")
+        if len(message) > MAX_MESSAGE_CHARS:
+            raise RunError(400, f"message is longer than {MAX_MESSAGE_CHARS} characters")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > MAX_IDEMPOTENCY_KEY:
+            raise RunError(400, f"idempotency_key must be a non-empty string of at most {MAX_IDEMPOTENCY_KEY} characters")
+        key = idempotency_key.strip()
+        if not isinstance(source, str) or not source.strip():
+            source = "dashboard"
+        source = source.strip()[:32]
+        digest = _message_hash(message)
+        with self._lock:
+            if self._closed or not self._accepting:
+                raise RunError(503, "run service is stopping")
+            existing = self._db.execute("SELECT * FROM runs WHERE idempotency_key=?", (key,)).fetchone()
+            if existing is not None:
+                if existing["message_hash"] != digest:
+                    raise RunError(409, "idempotency_key was already used for a different message")
+                return self._public_run(existing), False
+            if self.count_active() >= MAX_ACTIVE_RUNS:
+                raise RunError(429, "too many active runs; wait for one to finish")
+            run_id = "run_" + secrets.token_hex(10)
+            now = _utc()
+            self._db.execute(
+                "INSERT INTO runs(id,idempotency_key,message_hash,source,status,created_at) VALUES(?,?,?,?,?,?)",
+                (run_id, key, digest, source, "queued", now),
+            )
+            self._messages[run_id] = message
+            self._db.commit()
+            self._cond.notify_all()
+            row = self._run_row(run_id)
+            if self._started and not self._stopping:
+                self._queue.put(run_id)
+            return self._public_run(row), True
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        if not isinstance(run_id, str) or not _ID.match(run_id):
+            return None
+        with self._lock:
+            row = self._run_row(run_id)
+            return self._public_run(row) if row is not None else None
+
+    def list(self, limit: int = 20, status: str | None = None) -> list[dict[str, Any]]:
+        limit = min(max(int(limit), 1), 100)
+        with self._lock:
+            if status:
+                rows = self._db.execute(
+                    "SELECT * FROM runs WHERE status=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+                ).fetchall()
+            return [self._public_run(r) for r in rows]
+
+    def cancel(self, run_id: str) -> dict[str, Any] | None:
+        if not isinstance(run_id, str) or not _ID.match(run_id):
+            return None
+        with self._lock:
+            row = self._run_row(run_id)
+            if row is None:
+                return None
+            if row["status"] in TERMINAL_STATES:
+                return self._public_run(row)
+            self._db.execute("UPDATE runs SET cancel_requested=1 WHERE id=?", (run_id,))
+            self._db.commit()
+            row = self._run_row(run_id)
+            if row["status"] == "queued":
+                # Never started: it is safe to finish immediately. The worker
+                # will skip it when it reaches the queue head.
+                self._messages.pop(run_id, None)
+                self._append_event_locked(run_id, "run_cancelled", {"note": "cancelled before start"})
+                self._finish_locked(run_id, "cancelled")
+            self._cond.notify_all()
+            return self._public_run(self._run_row(run_id))
+
+    def count_active(self) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM runs WHERE status IN ('queued','running')"
+            ).fetchone()
+            return int(row["n"])
+
+    def last_seq(self, run_id: str) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS n FROM run_events WHERE run_id=?", (run_id,)
+            ).fetchone()
+            return int(row["n"])
+
+    def wait_for_idle(self, timeout: float | None = None) -> bool:
+        """Block until no queued/running rows remain; False on timeout."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._cond:
+            while True:
+                row = self._db.execute(
+                    "SELECT COUNT(*) AS n FROM runs WHERE status IN ('queued','running')"
+                ).fetchone()
+                if int(row["n"]) == 0:
+                    return True
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self._cond.wait(timeout=min(remaining, 1.0))
+                else:
+                    self._cond.wait(timeout=1.0)
+
+    def events_after(self, run_id: str, after: int = 0) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        with self._lock:
+            run = self.get(run_id)
+            if run is None:
+                return None, []
+            rows = self._db.execute(
+                "SELECT seq, kind, payload FROM run_events WHERE run_id=? AND seq>? ORDER BY seq",
+                (run_id, max(0, int(after))),
+            ).fetchall()
+            events = []
+            for row in rows:
+                try:
+                    ev = json.loads(row["payload"])
+                    if not isinstance(ev, dict):
+                        ev = {"value": ev}
+                except (TypeError, ValueError):
+                    ev = {"raw": row["payload"]}
+                ev["kind"] = row["kind"]
+                ev["seq"] = row["seq"]
+                events.append(ev)
+            return run, events
+
+    def wait_events(
+        self, run_id: str, after: int = 0, wait_seconds: float = 0.0
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        deadline = time.monotonic() + max(0.0, min(float(wait_seconds), 25.0))
+        with self._cond:
+            run, events = self.events_after(run_id, after)
+            if run is None:
+                return None, []
+            while not events and run["status"] not in TERMINAL_STATES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=min(remaining, 1.0))
+                run, events = self.events_after(run_id, after)
+                if run is None:
+                    return None, []
+            return run, events
+
+    # -- storage helpers --------------------------------------------------
+    def _run_row(self, run_id: str) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+
+    def _append_event_locked(self, run_id: str, kind: str, payload: dict[str, Any]) -> int:
+        row = self._db.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS n FROM run_events WHERE run_id=?", (run_id,)
+        ).fetchone()
+        seq = int(row["n"]) + 1
+        self._db.execute(
+            "INSERT INTO run_events(run_id, seq, kind, payload, created_at) VALUES(?,?,?,?,?)",
+            (run_id, seq, kind, json.dumps(payload, ensure_ascii=False, default=str), _utc()),
+        )
+        return seq
+
+    def _finish_locked(
+        self, run_id: str, status: str, *, error: str | None = None,
+        final: dict[str, Any] | None = None,
+    ) -> None:
+        self._db.execute(
+            "UPDATE runs SET status=?, finished_at=?, error=?, final_json=? WHERE id=?",
+            (status, _utc(), error, json.dumps(final, ensure_ascii=False, default=str) if final is not None else None, run_id),
+        )
+        self._db.commit()
+        self._cond.notify_all()
+
+    def _public_run(self, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            final = json.loads(item.pop("final_json")) if item.get("final_json") else None
+        except (TypeError, ValueError):
+            final = None
+        item["cancel_requested"] = bool(item.get("cancel_requested"))
+        return {
+            "id": item["id"], "status": item["status"], "source": item["source"],
+            "created_at": item["created_at"], "started_at": item["started_at"],
+            "finished_at": item["finished_at"], "cancel_requested": item["cancel_requested"],
+            "error": item["error"], "final": final,
+            "terminal": item["status"] in TERMINAL_STATES,
+        }

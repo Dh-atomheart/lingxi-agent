@@ -187,6 +187,7 @@ def run_daemon(
     server = None
     info = None
     services = None
+    runs = None
     token = new_token()
     actual_token = token
     previous_sigterm = None
@@ -194,6 +195,11 @@ def run_daemon(
     try:
         factory = server_factory or make_server
         server, info = factory(token=token, port=0, host="127.0.0.1")
+        from lingxi.daemon.runs import RunManager
+
+        runs = RunManager(home_path)
+        runs.start()
+        server.run_manager = runs
         _set_info_home(info, home_path)
         actual_token = _info_value(info, "token", token)
         port = _info_value(info, "port", None)
@@ -221,22 +227,26 @@ def run_daemon(
             pass
     finally:
         try:
-            _stop_background(services)
+            if runs is not None:
+                runs.stop(timeout=1.0)
         finally:
             try:
-                if server is not None:
-                    server.server_close()
+                _stop_background(services)
             finally:
                 try:
-                    if info is not None:
-                        remove_discovery(discovery_file, token=actual_token)
+                    if server is not None:
+                        server.server_close()
                 finally:
                     try:
-                        if sigterm_installed and previous_sigterm is not None:
-                            signal.signal(signal.SIGTERM, previous_sigterm)
-                    except (ValueError, OSError):
-                        pass
-                    lock.release()
+                        if info is not None:
+                            remove_discovery(discovery_file, token=actual_token)
+                    finally:
+                        try:
+                            if sigterm_installed and previous_sigterm is not None:
+                                signal.signal(signal.SIGTERM, previous_sigterm)
+                        except (ValueError, OSError):
+                            pass
+                        lock.release()
     return 0
 
 

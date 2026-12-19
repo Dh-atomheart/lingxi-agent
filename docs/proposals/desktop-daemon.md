@@ -105,10 +105,30 @@ Make the Python process the product boundary and the desktop window a client.
 - Phase 0a (this change): package, auth, discovery, lock, `lingxi daemon`,
   one-time-nonce bootstrap and header auth, authenticated shutdown, offline tests. `lingxi
   dashboard` behaviour is unchanged.
-- Phase 0b: extract run ownership from request threads; add `run_id`, idempotent
-  submit/cancel, reconnect by event cursor and crash recovery; retire the SQL
-  console exposure in daemon mode; single-instance shell; embed compatibility
-  decision.
+- Phase 0b: daemon-owned persistent runs. `lingxi/daemon/runs.py` owns a single
+  worker, a separate `daemon_runs.db` (SQLite WAL) and an append-only event
+  log (`seq`, `kind`, JSON payload). `POST /api/v1/runs` requires an
+  idempotency key (same key + same message returns the same run; same key +
+  different message is 409); `GET /api/v1/runs[/<id>[/events?after=&wait=1]]`
+  lists or long-polls; `POST .../cancel` cancels queued runs immediately and
+  flags a running run (it is marked `cancelled` after the current turn returns;
+  no unsafe mid-turn interruption). Message text is never written to
+  `daemon_runs.db` — only a SHA-256 payload hash for idempotency conflicts;
+  the run's existing trace remains the content record. On daemon startup any
+  queued/running rows become `interrupted` with a `run_interrupted` event and
+  are never retried automatically (no duplicate model calls or side effects).
+  The legacy `/api/chat/stream` now tails a daemon run and writes the same SSE
+  shape: a closed browser stream no longer stops execution. Authenticated
+  `POST /api/v1/shutdown` returns **202 deferred** while a run is active; the
+  desktop shell then leaves that daemon running (dropping its child handle),
+  and the daemon shuts itself down once the run queue becomes idle. The shell
+  enforces one window per user session with a Windows named mutex; a second
+  launch restores/focuses the existing `Lingxi` window and exits with no spawn.
+  Remaining: retire the SQL console exposure in daemon mode; embed
+  compatibility. Single-instance shell landed in Round 2 (Windows named mutex;
+  macOS/Linux still need their own implementation). Remaining: automatic UI reconnect to `/api/v1/runs` (the legacy SSE
+  bridge is compatible but does not yet surface run IDs in the page);
+  cooperative mid-turn cancellation at tool boundaries.
 - Phase 1: Tauri 2 shell launched from discovery; tray, single instance, native
   notifications, signed updates; PyInstaller onedir Python sidecar.
 - Phase 2: run-flow and context-growth views driven by recorded turn events,

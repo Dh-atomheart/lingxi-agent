@@ -6,6 +6,80 @@ use std::process::Child;
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+/// One desktop window per user session. A second launch restores/focuses the
+/// existing window and exits before touching discovery or spawning anything.
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+
+    type Handle = *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: *mut c_void, owner: i32, name: *const u16) -> Handle;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+        fn ShowWindow(handle: *mut c_void, command: i32) -> i32;
+        fn SetForegroundWindow(handle: *mut c_void) -> i32;
+    }
+
+    pub struct SingleInstance(Handle);
+
+    impl Drop for SingleInstance {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(value).encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn acquire() -> Option<SingleInstance> {
+        let name = wide("Local\\LingxiDesktopSingleInstance");
+        let handle = unsafe { CreateMutexW(null_mut(), 1, name.as_ptr()) };
+        if handle.is_null() {
+            return Some(SingleInstance(handle));
+        }
+        let already_exists = unsafe { GetLastError() } == 183; // ERROR_ALREADY_EXISTS
+        if !already_exists {
+            return Some(SingleInstance(handle));
+        }
+        unsafe { CloseHandle(handle) };
+        let title = wide("Lingxi");
+        let existing = unsafe { FindWindowW(null_mut(), title.as_ptr()) };
+        if !existing.is_null() {
+            unsafe {
+                ShowWindow(existing, 9); // SW_RESTORE
+                SetForegroundWindow(existing);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(not(windows))]
+struct SingleInstance;
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> Option<SingleInstance> {
+    Some(SingleInstance)
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<single_instance::SingleInstance> {
+    single_instance::acquire()
+}
+
 /// Keep the browser profile under the user's local app data, not next to the
 /// executable (the default when no directory is given on Windows can fail in
 /// read-only or non-interactive launch locations).
@@ -45,8 +119,17 @@ fn stop_owned(owned: Option<OwnedChild>) {
     let Some(mut owned) = owned else {
         return;
     };
-    if owned.port != 0 {
-        let _ = link::request_shutdown(owned.port, &owned.token);
+    let reply = if owned.port != 0 {
+        link::request_shutdown(owned.port, &owned.token)
+    } else {
+        link::ShutdownReply::Refused
+    };
+    if reply == link::ShutdownReply::Deferred {
+        // An active turn owns the daemon now. Leave it running; it shuts
+        // itself down when the run queue becomes idle. Dropping Child does
+        // not kill it (only an explicit kill does).
+        drop(owned);
+        return;
     }
     for _ in 0..20 {
         match owned.child.try_wait() {
@@ -67,6 +150,10 @@ impl OwnedDaemon {
 }
 
 pub fn run() {
+    let _single_instance = match acquire_single_instance() {
+        Some(guard) => guard,
+        None => return, // another Lingxi window was restored and focused
+    };
     // Validate/create the WebView profile before any daemon can be spawned, so
     // a bad profile directory fails cleanly with zero orphan processes.
     let data_dir = match webview_data_dir() {
