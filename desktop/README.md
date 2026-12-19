@@ -26,6 +26,10 @@ the tray icon or choosing "Open Lingxi" restores the window, and launching the
 exe again also restores/focuses the existing hidden window. The tray menu's
 "Quit Lingxi" calls `app.exit(0)`, which goes through the same owned-daemon
 shutdown path; use it when you want to end Lingxi rather than minimize it.
+The tray menu also has a checked **Start Lingxi at login** item backed by
+Tauri's autostart plugin: it reflects the per-user startup registration and
+toggles it on click (a failure to change it is logged to stderr and does not
+stop the app). Nothing is added to startup unless the user checks that item.
 
 Global quick-ask shortcut: **Ctrl+Shift+L** (registered through Tauri's
 global-shortcut plugin) restores the window from hidden/minimized and focuses

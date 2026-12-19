@@ -4,10 +4,11 @@ pub mod link;
 
 use std::process::Child;
 use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 /// One desktop window per user session. A second launch restores/focuses the
 /// existing window and exits before touching discovery or spawning anything.
@@ -174,8 +175,10 @@ fn focus_composer(app: &AppHandle) {
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Lingxi", true, None::<&str>)?;
+    let login_on = app.autolaunch().is_enabled().unwrap_or(false);
+    let login = CheckMenuItem::with_id(app, "login", "Start Lingxi at login", true, login_on, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lingxi", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &login, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     TrayIconBuilder::with_id("lingxi-tray")
         .icon(icon)
@@ -184,6 +187,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
+            "login" => {
+                let launch = app.autolaunch();
+                let enabled = launch.is_enabled().unwrap_or(false);
+                let changed = if enabled { launch.disable() } else { launch.enable() };
+                if let Err(error) = changed {
+                    eprintln!("lingxi: could not change login start: {error}");
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -217,6 +228,7 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
