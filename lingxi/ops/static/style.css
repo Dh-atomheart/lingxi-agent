@@ -1264,6 +1264,7 @@ html[data-lang="zh"] .bubble{max-width:85%}
 .rf-ctx-label{font-size:var(--text-sm);color:var(--text-muted);font-variant-numeric:tabular-nums}
 .rf-stream{border-top:var(--rule-width) solid var(--rule);padding-top:var(--space-2);display:flex;flex-direction:column;gap:var(--space-2)}
 .rf-stream .r{overflow-wrap:anywhere}
+.rf-stream-body{white-space:pre-wrap}
 .rf-foot{border-top:var(--rule-width) solid var(--rule);padding-top:var(--space-2)}
 @media(max-width:760px){
   .rf-grid{grid-template-columns:1fr}

@@ -36,10 +36,6 @@ function runFlowEnd(ev){
 }
 
 let rfFrame = 0;
-function runFlowPatch(){
-  const el = document.getElementById("runflow");
-  if (el) el.innerHTML = runFlowInner();
-}
 
 function runFlowOnEvent(ev){
   if (!ev || typeof ev !== "object") return;
@@ -111,7 +107,7 @@ function rfContextSvg(){
   <span class="rf-ctx-label">${rfEsc(label)}</span>`;
 }
 
-function runFlowInner(){
+function rfFields(){
   const lastLl = RUNFLOW.llms[RUNFLOW.llms.length - 1];
   const lastTool = RUNFLOW.tools[RUNFLOW.tools.length - 1];
   const status = RUNFLOW.active ? "running" : (RUNFLOW.error ? "error" : (RUNFLOW.ended ? "done" : "idle"));
@@ -120,45 +116,97 @@ function runFlowInner(){
     done: rfZh() ? "已完成" : "done", idle: rfZh() ? "空闲" : "idle",
   }[status];
   const gateLine = RUNFLOW.gate
-    ? `${rfZh() ? "记忆闸门" : "Memory gate"} · ${rfEsc(RUNFLOW.gate.decision || "?")}`
+    ? `${rfZh() ? "记忆闸门" : "Memory gate"} · ${RUNFLOW.gate.decision || "?"}`
     : (rfZh() ? "等待闸门决定" : "waiting for gate decision");
   const failedTools = RUNFLOW.tools.filter(t => t.status === "denied" || t.status === "error").length;
   const toolLine = RUNFLOW.tools.length
-    ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + rfEsc(lastTool.duration_ms) + "ms" : ""}`
+    ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
     : (rfZh() ? "尚未调用工具" : "no tool call yet");
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
   const latency = RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "";
   const llmLine = RUNFLOW.llms.length
-    ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + rfEsc(lastLl.stop_reason) : ""}`
+    ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + lastLl.stop_reason : ""}`
     : (rfZh() ? "等待首次模型调用" : "waiting for first LLM call");
-  const context = `${rfContextSvg()}`;
-  const stream = RUNFLOW.active && RUNFLOW.stream ? `<div class="rf-stream"><span class="meta">${rfZh() ? "回复流" : "reply stream"}</span><div class="r">${renderMarkdown(RUNFLOW.stream)}</div></div>` : "";
-  const final = !RUNFLOW.active && RUNFLOW.reply ? `<div class="rf-stream"><span class="meta">${rfZh() ? "最终回复" : "final reply"}</span><div class="r">${renderMarkdown(RUNFLOW.reply)}</div></div>` : "";
-  const errLine = !RUNFLOW.active && RUNFLOW.error ? `<div class="meta rf-error">${rfEsc(RUNFLOW.error)}</div>` : "";
-  const prompt = RUNFLOW.prompt ? `<div class="meta rf-prompt">${rfZh() ? "输入" : "prompt"}: ${rfEsc(RUNFLOW.prompt.slice(0, 180))}${RUNFLOW.prompt.length > 180 ? "…" : ""}</div>` : "";
+  return {status, statusText, gateLine, toolLine, model, latency, llmLine};
+}
+
+function runFlowInner(){
+  const f = rfFields();
+  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
+  const streamOn = !!(RUNFLOW.active && RUNFLOW.stream);
+  const finalOn = !!(!RUNFLOW.active && RUNFLOW.reply);
+  const errOn = !!(!RUNFLOW.active && RUNFLOW.error);
   return `<div class="rf-head"><b>${rfZh() ? "实时运行链路" : "Live run flow"}</b>
-      <span class="rf-status rf-${status}" role="status">${statusText}</span>
-      <span class="meta">${rfEsc(RUNFLOW.gateway)}${latency}</span></div>
-    ${prompt}
+      <span class="rf-status rf-${f.status}" id="rf-status" role="status">${f.statusText}</span>
+      <span class="meta" id="rf-headmeta">${rfEsc(RUNFLOW.gateway + f.latency)}</span></div>
+    <div class="meta rf-prompt" id="rf-prompt"${promptText ? "" : " hidden"}>${rfEsc(promptText)}</div>
     <div class="rf-grid">
-      <div class="rf-node" data-rf="gateway"><span class="meta">${rfZh() ? "入口" : "Gateway"}</span><b>${rfEsc(RUNFLOW.gateway)}</b><small>${gateLine}</small></div>
-      <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" aria-hidden="true"><i></i></div>
+      <div class="rf-node" data-rf="gateway"><span class="meta">${rfZh() ? "入口" : "Gateway"}</span><b id="rf-gateway-b">${rfEsc(RUNFLOW.gateway)}</b><small id="rf-gate">${rfEsc(f.gateLine)}</small></div>
+      <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" id="rf-arrow-1" aria-hidden="true"><i></i></div>
       <div class="rf-loop">
-        <div class="rf-node" data-rf="llm"><span class="meta">${rfZh() ? "思考" : "Reason"}</span><b>LLM</b><small>${llmLine}</small></div>
+        <div class="rf-node" data-rf="llm"><span class="meta">${rfZh() ? "思考" : "Reason"}</span><b>LLM</b><small id="rf-llm">${rfEsc(f.llmLine)}</small></div>
         <div class="rf-swap" aria-hidden="true">⇄</div>
-        <div class="rf-node" data-rf="tools"><span class="meta">${rfZh() ? "行动" : "Act"}</span><b>${rfZh() ? "工具" : "Tools"}</b><small>${toolLine}</small></div>
+        <div class="rf-node" data-rf="tools"><span class="meta">${rfZh() ? "行动" : "Act"}</span><b>${rfZh() ? "工具" : "Tools"}</b><small id="rf-tool">${rfEsc(f.toolLine)}</small></div>
       </div>
-      <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" aria-hidden="true"><i></i></div>
-      <div class="rf-node" data-rf="provider"><span class="meta">${rfZh() ? "供应商 / 模型" : "Provider / model"}</span><b>${rfEsc(model)}</b><small>${rfZh() ? "来自事件回报，不猜测回退" : "from event records, no guessed fallback"}</small></div>
+      <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" id="rf-arrow-2" aria-hidden="true"><i></i></div>
+      <div class="rf-node" data-rf="provider"><span class="meta">${rfZh() ? "供应商 / 模型" : "Provider / model"}</span><b id="rf-model-b">${rfEsc(f.model)}</b><small>${rfZh() ? "来自事件回报，不猜测回退" : "from event records, no guessed fallback"}</small></div>
     </div>
-    <div class="rf-context" data-rf="context">${context}</div>
+    <div class="rf-context" id="rf-context" data-rf="context">${rfContextSvg()}</div>
     <div class="meta rf-foot">${rfZh() ? "每个数字来自本次运行的事件记录；窗口大小未知时不显示百分比。" : "Every number comes from this run's recorded events; no window percentage when the window size is unknown."}</div>
-    ${errLine}${stream}${final}`;
+    <div class="meta rf-error" id="rf-error"${errOn ? "" : " hidden"}>${errOn ? rfEsc(RUNFLOW.error) : ""}</div>
+    <div class="rf-stream" id="rf-stream"${streamOn ? "" : " hidden"}><span class="meta">${rfZh() ? "回复流" : "reply stream"}</span><div class="r rf-stream-body" id="rf-stream-body">${streamOn ? renderMarkdown(RUNFLOW.stream) : ""}</div></div>
+    <div class="rf-stream" id="rf-final"${finalOn ? "" : " hidden"}><span class="meta">${rfZh() ? "最终回复" : "final reply"}</span><div class="r" id="rf-final-body">${finalOn ? renderMarkdown(RUNFLOW.reply) : ""}</div></div>`;
 }
 
 function runFlowCard(){
   return `<h2 style="margin-top:var(--space-6)">${rfZh() ? "实时运行链路（研究预览）" : "Live run flow (research preview)"}</h2>
     <section class="runflow" id="runflow" aria-label="${rfZh() ? "实时运行链路" : "Live run flow"}">${runFlowInner()}</section>`;
+}
+
+function runFlowPatch(){
+  const el = document.getElementById("runflow");
+  if (!el) return;
+  if (typeof el.querySelector !== "function"){ el.innerHTML = runFlowInner(); return; }
+  const q = (id) => el.querySelector("#" + id);
+  const text = (id, value) => { const n = q(id); if (n && n.textContent !== value) n.textContent = value; };
+  const f = rfFields();
+  const st = q("rf-status");
+  if (st){ const cls = "rf-status rf-" + f.status; if (st.className !== cls) st.className = cls; if (st.textContent !== f.statusText) st.textContent = f.statusText; }
+  text("rf-headmeta", RUNFLOW.gateway + f.latency);
+  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
+  const pr = q("rf-prompt"); if (pr){ pr.hidden = !promptText; if (promptText) text("rf-prompt", promptText); }
+  text("rf-gateway-b", RUNFLOW.gateway);
+  text("rf-gate", f.gateLine);
+  text("rf-llm", f.llmLine);
+  text("rf-tool", f.toolLine);
+  text("rf-model-b", f.model);
+  ["rf-arrow-1", "rf-arrow-2"].forEach((id) => { const a = q(id); if (a) a.classList.toggle("rf-live", RUNFLOW.active); });
+  const ctx = q("rf-context");
+  const ctxSig = (rfZh() ? "zh" : "en") + "|" + RUNFLOW.llms.map(l => l.in == null ? "n" : l.in).join(",");
+  if (ctx && el._rfCtxSig !== ctxSig){ el._rfCtxSig = ctxSig; ctx.innerHTML = rfContextSvg(); }
+  const errText = (!RUNFLOW.active && RUNFLOW.error) ? String(RUNFLOW.error) : "";
+  const err = q("rf-error"); if (err){ err.hidden = !errText; if (errText) text("rf-error", errText); }
+  const stream = RUNFLOW.active ? (RUNFLOW.stream || "") : "";
+  const sw = q("rf-stream"), sb = q("rf-stream-body");
+  if (sw && sb){
+    sw.hidden = !stream;
+    if (!stream){ if (el._rfStream !== ""){ sb.textContent = ""; el._rfStream = ""; } }
+    else if (el._rfStream === undefined){ el._rfStream = stream; sb.textContent = stream; }
+    else if (stream !== el._rfStream){
+      const old = el._rfStream;
+      if (stream.startsWith(old) && typeof document.createTextNode === "function"){
+        if (stream.length > old.length) sb.appendChild(document.createTextNode(stream.slice(old.length)));
+      } else sb.textContent = stream;
+      el._rfStream = stream;
+    }
+  }
+  const final = (!RUNFLOW.active && RUNFLOW.reply) ? String(RUNFLOW.reply) : "";
+  const fw = q("rf-final"), fb = q("rf-final-body");
+  if (fw && fb){
+    fw.hidden = !final;
+    if (!final){ if (el._rfFinal){ fb.textContent = ""; el._rfFinal = ""; } }
+    else if (el._rfFinal !== final){ fb.innerHTML = renderMarkdown(final); el._rfFinal = final; }
+  }
 }
 
 function runFlowRefresh(){

@@ -123,7 +123,7 @@ test("a draft before a tool is discarded, and one final reply is shown after don
   const html = h.ctx.runFlowCard();
   assert.equal((html.match(/Final answer\./g) || []).length, 1);
   assert.doesNotMatch(html, /Let me look\./);
-  assert.doesNotMatch(html, /reply stream/);
+  assert.match(html, /id="rf-stream" hidden/, "the streaming region is hidden once done");
   assert.equal(h.ctx.__runflow.stream, "");
 });
 
