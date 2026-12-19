@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Lingxi — daemon not reachable</title>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; background: #1c1c1a; color: #f4efe5;
+           font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 34rem; padding: 2rem; }
+    .mark { width: 44px; height: 44px; border-radius: 11px; background: #e1ae05;
+            display: grid; place-items: center; color: #1c1c1a; font-weight: 700; }
+    h1 { font-size: 1.35rem; font-weight: 600; margin: 1.2rem 0 .5rem; }
+    p { color: #bdb7aa; margin: .5rem 0; }
+    code { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #f4efe5; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="mark" aria-hidden="true">L</div>
+    <h1>Lingxi could not reach its local daemon</h1>
+    <p>The desktop shell starts <code>python -m lingxi daemon</code> when no
+       running instance is found. It did not answer on the loopback address
+       within 15 seconds.</p>
+    <p>Start it once from the repository root with
+       <code>.venv/Scripts/python -m lingxi daemon</code> (Windows) or
+       <code>.venv/bin/python -m lingxi daemon</code>, then reopen this window.
+       Terminal logs show the reason without any secret token.</p>
+  </main>
+</body>
+</html>

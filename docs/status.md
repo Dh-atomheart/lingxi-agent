@@ -6,7 +6,7 @@
 Read this before opening a PR or filing an issue: most of what is already
 known-broken is below.
 
-**Last updated:** 2026-12-14
+**Last updated:** 2026-12-20
 
 ---
 
@@ -14,12 +14,12 @@ known-broken is below.
 
 The four pillars run: the loop, memory (semantic + episodic + procedural with
 a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
-`lingxi voice`, `lingxi telegram`, `lingxi discord`, `lingxi brief` and
+`lingxi daemon`, `lingxi voice`, `lingxi telegram`, `lingxi discord`, `lingxi brief` and
 `lingxi connect google` all start. Plugins install from a marketplace, and
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
-**1825 deterministic evals are collected, and none of them needs an API key or
+**1926 deterministic evals are collected, and none of them needs an API key or
 a network.** The suite passes on Linux and on Windows; the pass/skip split
 differs by a couple of tests per platform, because a few dozen evals skip
 themselves when the key, the optional extra or the platform binary they

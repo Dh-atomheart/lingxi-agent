@@ -233,6 +233,19 @@ def _enclosing(ranges: list[tuple[int, int, str]], pos: int) -> str:
 
 NETWORK_TOKENS = ("fetch", "postJSON")
 
+# The one deliberate transport adapter: the desktop shell opens `lingxi daemon`
+# with a one-time bootstrap nonce; the daemon consumes it and injects a token
+# meta tag once. This classic script moves that token into sessionStorage,
+# strips the nonce from the URL, and wraps the page's own `fetch` once so every
+# same-origin /api/ call carries X-Lingxi-Token. It is
+# not a poll and has no background parameter to condition on; its whole job is
+# the auth header. It must never use a forbidden transport, and its behaviour
+# is exercised directly by `node --test desktop/tests/daemon-client.test.mjs`
+# (source `lingxi/ops/static/js/daemon-client.js`). No other file is exempt:
+# keeping this a single named adapter is why the scans below can still say
+# every timer-driven request is classified.
+AUTH_TRANSPORTS = {"daemon-client.js"}
+
 # EVERY network call site in js/, classified. The walk below finds every
 # `fetch(` and `postJSON(` occurrence in the directory and denies any that is
 # not in this table, so adding a request to the dashboard means adding a line
@@ -392,9 +405,12 @@ def _network_sites() -> dict[tuple[str, str], set[str]]:
     """(file, enclosing function) -> which network tokens appear there, for
     every `fetch(`/`postJSON(` occurrence under js/. A token that is the name
     in its own `function name(...)` definition is the definition, not a call
-    site, and is skipped."""
+    site, and is skipped. The declared auth transport is skipped here and is
+    checked as its own closed case below."""
     sites: dict[tuple[str, str], set[str]] = {}
     for path in sorted(JS_DIR.glob("*.js")):
+        if path.name in AUTH_TRANSPORTS:
+            continue
         src = path.read_text(encoding="utf-8")
         ranges = _function_ranges(src)
         defs = {m.start(1) for m in FUNC_DEF_RE.finditer(src)}
@@ -460,6 +476,8 @@ def test_a_network_function_is_always_called_never_passed_around():
     walk's view of the file honest."""
     failures = []
     for path in sorted(JS_DIR.glob("*.js")):
+        if path.name in AUTH_TRANSPORTS:
+            continue
         src = path.read_text(encoding="utf-8")
         for pattern, why in FETCH_ALIAS_SHAPES.items():
             for m in re.finditer(pattern, src):
@@ -469,6 +487,34 @@ def test_a_network_function_is_always_called_never_passed_around():
                     f"postJSON() at the site that needs it, so NETWORK_CALLERS "
                     f"can classify it")
     assert not failures, "\n".join(failures)
+
+
+def test_the_auth_transport_is_single_and_still_bound_by_transport_rules():
+    """The exemption in the two scans above is one named file, never a class
+    of file. The adapter may call fetch and wrap it; it may not reach for a
+    forbidden transport, add a timer, or grow another job. Its request
+    condition is pinned here; the behavioural test lives beside the desktop
+    tests (`node --test desktop/tests/daemon-client.test.mjs`) because this
+    repository has no JS runner in CI."""
+    exempt = sorted(p.name for p in JS_DIR.glob("*.js") if p.name in AUTH_TRANSPORTS)
+    assert exempt == ["daemon-client.js"], f"unexpected auth transport set: {exempt}"
+    src = (JS_DIR / "daemon-client.js").read_text(encoding="utf-8")
+    assert 'const KEY = "lingxi-daemon-token";' in src
+    assert "const meta = document.querySelector('meta[name=\"lingxi-daemon-token\"]');" in src
+    assert "if (fromMeta) {" in src
+    assert "window.sessionStorage.setItem(KEY, token);" in src
+    assert "window.sessionStorage.getItem(KEY)" in src
+    assert "if (meta) meta.remove();" in src
+    assert 'window.history.replaceState(null, "", here.pathname + here.search + here.hash)' in src
+    assert "if (target.origin !== window.location.origin || !target.pathname.startsWith(\"/api/\"))" in src
+    assert 'const HEADER = "X-Lingxi-Token";' in src
+    assert "headers.set(HEADER, token);" in src
+    assert "const nativeFetch = window.fetch.bind(window);" in src
+    assert 'window.fetch = function daemonFetch(input, init)' in src
+    for name in FORBIDDEN_TRANSPORTS:
+        assert name not in src
+    for timer in ("setInterval", "setTimeout", "requestAnimationFrame"):
+        assert timer not in src
 
 
 def test_the_two_tables_agree_on_which_functions_are_background_aware():

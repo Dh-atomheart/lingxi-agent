@@ -1,0 +1,151 @@
+# Proposal: a desktop daemon for Lingxi
+
+Status: proposed for implementation, 2026-12-20. This is the short design
+record for the new top-level `lingxi/daemon/` package required by
+[conventions §2](../context/conventions.md). Research notes live outside the
+tracked tree in the ignored `desktop-research/` checkout.
+
+## Problem
+
+`lingxi dashboard` is a browser page served by a stdlib HTTP server. It also
+starts the scheduler and messaging gateways, and it runs a chat turn inside the
+request thread. That was enough for a cockpit on one machine. It is not enough
+for a desktop app: a closed window must not kill a turn, every local API must be
+authenticated, and the shell must be able to find one running brain instead of
+starting a second one.
+
+## Decision
+
+Make the Python process the product boundary and the desktop window a client.
+
+- `lingxi/daemon/` owns one authenticated loopback listener per home. It
+  reuses the existing `dashboard.Handler` and static UI, so the current browser
+  cockpit keeps working during the transition.
+- The listener binds `127.0.0.1` on an ephemeral port. It accepts only the
+  three loopback `Host` values for that port, checks `Origin` when a browser
+  sends one, and requires a per-process 256-bit token on every `/api/*` route.
+  `GET /api/health` is the sole unauthenticated API. Static assets and the
+  static dashboard shell at `GET /` are public and byte-identical to the
+  files on disk, with no token, no cache and no referrer, **except** for one
+  document request: the shell obtains a short-lived single-use bootstrap nonce
+  via authenticated `POST /api/v1/bootstrap/nonce`, then opens the window at
+  `/?bootstrap=<nonce>`. The daemon consumes that nonce atomically on the
+  document GET and injects the token into one meta tag. `daemon-client.js`
+  moves it into that window's `sessionStorage`, removes the meta tag and the
+  spent nonce from the visible URL (also dropping legacy token params) with
+  `history.replaceState`, then adds `X-Lingxi-Token` only to same-origin
+  `/api/` fetches. Reloads use the stored token and receive the plain public
+  shell. The URL, WebView history, Referer and logs therefore hold at most a
+  spent one-time nonce, never the long-lived bearer. The token lives in
+  `daemon.json` and in WebView profile storage while that window session is
+  alive, not in HTTP request targets or logs.
+- The shell health-checks with an authenticated `GET /api/v1/meta` carrying
+  the advertised token and strictly validates the JSON (`app`, `protocol`,
+  `pid`, `version`, `started_at`). An ordinary local service that inherits the
+  old port cannot pass; a same-user malicious process that knows this exact
+  schema can still fake it (and would receive the probe header), so the
+  threat model excludes a hostile process running as the same user. Future
+  hardening can bind the advertised port to the discovery pid. Before any
+  daemon is spawned the shell validates/creates its WebView data directory;
+  if window setup still fails after a spawn it stops the owned child on that
+  error path. On exit the shell calls authenticated
+  `POST /api/v1/shutdown` on a daemon it owns, waits up to two seconds for the
+  Python `finally` path to remove discovery and stop workers, then kills only
+  its own child as a last resort. An attached daemon it did not start is never
+  signalled.
+- A private `daemon.json` under the Lingxi home advertises pid, port, protocol
+  and token. POSIX uses mode 0600; Windows explicitly replaces inherited ACEs
+  with a protected DACL for the current user, SYSTEM and Administrators (and
+  fails closed if it cannot). A non-blocking file lock makes a second
+  `lingxi daemon` exit without touching the first. Exit removes discovery only
+  if the token still belongs to this process.
+- The existing routes stay the source of truth for now. Desktop-only metadata
+  starts at `GET /api/v1/meta`. Run identity, resumable events and persistent
+  run state are the next change; this one first closes the exposure window.
+
+## Alternatives considered
+
+| Option | Why not now |
+|---|---|
+| Ship the dashboard as-is inside Tauri/Electron | The page has a SQL console, memory and trace reads, and no token. A native window around it would advertise localhost as if it were a boundary. |
+| Rewrite the backend in Rust/Go | Duplicates the loop and memory owners. Alma and Magpie show that the durable boundary is the local service and its protocol, not the shell language. |
+| Bind a Unix domain socket/named pipe only | Strong local isolation, but WebView2 and the current browser front end need a URL; a socket bridge can follow later without changing the auth model. |
+| OAuth or accounts | Contradicts local-first. One install has one user and one brain. |
+
+## Security invariants
+
+1. No state-changing, data-returning or model-calling route runs before auth.
+2. Host is checked before token so a DNS-rebinding page cannot become a trusted
+   host; a wrong host is 403 even with a valid token. Public routes are checked
+   too.
+3. Unknown token comparisons are constant time; a missing token is not an
+   implicit allow. Only SP/HTAB are stripped as HTTP whitespace; other control
+   characters reject a credential. Failures are closed and do not echo the
+   expected token.
+4. The token is not placed in access logs, request targets or browser history.
+   Only a single-use, expiring bootstrap nonce appears in the initial URL;
+   the daemon consumes it to inject the token meta once. Browser JS sends the
+   token only on same-origin `/api/` requests; static files do not receive it.
+   The public shell carries `Cache-Control: no-store`, `Referrer-Policy:
+   no-referrer` and `X-Content-Type-Options: nosniff`. Tauri does not expose
+   app IPC to the remote loopback origin (remote pages are outside local
+   capability execution context); keep it that way and do not add remote
+   capabilities.
+5. Daemon mode refuses off-loopback bind configuration. Remote access stays a
+   separate, deliberate feature (relay/tunnel with its own pairing design).
+6. Only a child the shell started may be shut down; an attached daemon belongs
+   to the user or another client.
+7. Same-user local processes are inside the trust boundary: they can read
+   `daemon.json` and the WebView profile storage. The token and ACL protect
+   against other local users, browsers on other origins, and network peers;
+   they are not a sandbox against malware already running as this user.
+
+## Rollout
+
+- Phase 0a (this change): package, auth, discovery, lock, `lingxi daemon`,
+  one-time-nonce bootstrap and header auth, authenticated shutdown, offline tests. `lingxi
+  dashboard` behaviour is unchanged.
+- Phase 0b: extract run ownership from request threads; add `run_id`, idempotent
+  submit/cancel, reconnect by event cursor and crash recovery; retire the SQL
+  console exposure in daemon mode; single-instance shell; embed compatibility
+  decision.
+- Phase 1: Tauri 2 shell launched from discovery; tray, single instance, native
+  notifications, signed updates; PyInstaller onedir Python sidecar.
+- Phase 2: run-flow and context-growth views driven by recorded turn events,
+  plus desktop-only quick ask, push-to-talk and brief notifications.
+
+## Known limits at Phase 0a
+
+- `lingxi daemon` starts configured gateways, push delivery and the scheduler
+  in the background just as `lingxi dashboard` did. Its stdout/stderr are
+  hidden when the GUI spawns it; deliberate terminal launches show logs.
+- The shell does not yet enforce one window/instance per user; that is a
+  Phase 0b/1 item (`tauri-plugin-single-instance` or equivalent). The daemon
+  itself is already single-instance.
+- `/embed/chat` still requires a token in daemon mode and does not load the
+  fragment/bootstrap client; embedding is unsupported in daemon mode until a
+  deliberate pairing/bootstrap design exists.
+- Full CSP for the dashboard is deferred: the current static page uses inline
+  handlers/scripts. The daemon sends no-store/no-referrer/nosniff today.
+
+## Evaluation
+
+Deterministic evals in `evals/deterministic/test_daemon_*.py` cover token
+generation and comparison, control-character handling in headers, Host/Origin
+allow-lists, path bypass attempts, atomic discovery, Windows DACL, ownership-safe
+removal, the instance lock, authenticated shutdown, and a real ephemeral HTTP
+server: unauthenticated GET/POST refused without running handlers, health and
+authenticated metadata allowed, public shell identical to disk with no token
+or meta and hardened response headers, static assets public, error bodies free
+of details. `desktop/tests/daemon-client.test.mjs` (Node's built-in runner)
+covers meta-token bootstrap, `sessionStorage` reload recovery, URL cleanup,
+malformed input, and static/cross-origin non-disclosure. Rust tests in
+`desktop/src-tauri/src/link.rs` cover discovery parsing/redaction, home
+resolution parity, authenticated readiness probing (including spoofed 200
+JSON), URL construction, shutdown handshake and attach-without-spawn. The
+dashboard route pins stay untouched until Phase 0b adds or changes a route in
+`dashboard.py`.
+
+All are offline and need no API key. Real E2E evidence for the assembled
+Windows shell lives in the ignored research checkout (`desktop-research/swarm/
+e2e/`), not in CI.

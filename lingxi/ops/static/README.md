@@ -22,6 +22,7 @@ runs the bootstrap and must load last**.
 
 | file | what lives here |
 |------|-----------------|
+| `daemon-client.js` | Loaded first in `<head>`. On `lingxi daemon` the desktop opens `/?bootstrap=<one-time nonce>`; the daemon consumes the nonce and injects a token meta tag once. This file moves that token into the window's `sessionStorage` (so reloads keep working), removes the meta and the spent nonce from the visible URL, and wraps `window.fetch` to add `X-Lingxi-Token` only to same-origin `/api/` calls. A plain `lingxi dashboard` page has no such meta or stored token and is left untouched |
 | `util.js`    | `esc`, markdown renderer, core globals (`D`, `editing`), `postJSON`, `reveal`, `stampSlots` |
 | `theme.js`   | the system / light / dark toggle (`cycleTheme`), stored as `lingxi-theme` like the Memory console |
 | `memory.js`  | inline Memory / SOUL / skill editing actions |

@@ -52,3 +52,6 @@ lab/**/*.excalidraw
 # `git add -A` stages two files called deploy.pem and deploy.key into a public
 # repository, and nobody reads that diff twice.
 lingxi/_c1_context_probe/
+
+# Local desktop research knowledge base (teardown, notes, evidence) — ignored on purpose
+/desktop-research/

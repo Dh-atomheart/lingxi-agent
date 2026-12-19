@@ -2,6 +2,7 @@
 
   lingxi                       chat in the terminal (default)
   lingxi dashboard             the browser cockpit → localhost:7777 (+ Telegram if configured)
+  lingxi daemon                one authenticated loopback daemon for the desktop shell (starts gateways/scheduler)
   lingxi connections           list configured integrations and their health
   lingxi connect google        sign in to Google Calendar (opens your browser)
   lingxi connect lingxi-memory   one memory shared with your other agents (opens your browser)
@@ -32,6 +33,7 @@ HELP_ZH = """lingxi — 一个跑在你自己电脑上的本地优先智能体
 
   lingxi                       在终端里对话（默认）
   lingxi dashboard             浏览器控制台 → localhost:7777
+  lingxi daemon                供桌面壳连接的本地守护进程（带鉴权，启动消息渠道与调度）
   lingxi connections           查看已配置的集成及其状态
   lingxi connect google        登录 Google 日历（会打开浏览器）
   lingxi connect lingxi-memory   与你的其他智能体共用一份记忆（会打开浏览器）
@@ -79,6 +81,16 @@ def main() -> None:
         from lingxi.ops.dashboard import main as dash_main
 
         dash_main()
+    elif args[0] == "daemon":
+        if len(args) > 1:
+            if args[1] in ("-h", "--help", "help"):
+                print("usage: lingxi daemon\n\nRuns one authenticated loopback daemon for the Lingxi desktop shell.\nIt locks this home, advertises a loopback port in <home>/daemon.json and starts\nconfigured gateways, push delivery and the scheduler.")
+                sys.exit(0)
+            print("lingxi daemon: unexpected argument", file=sys.stderr)
+            sys.exit(2)
+        from lingxi.daemon.cli import main as daemon_main
+
+        sys.exit(daemon_main())
     elif args[0] == "connections":
         from lingxi.integrations import cli_main
 

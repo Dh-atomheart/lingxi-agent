@@ -15,6 +15,7 @@ check lingxi evals scripts` for `make lint` — or install make with
 |---|---|
 | `lingxi` | chat in the terminal |
 | `lingxi dashboard` | the live cockpit at localhost:7777 (+ Telegram if `TELEGRAM_BOT_TOKEN` is set) |
+| `lingxi daemon` | the authenticated loopback daemon the desktop shell attaches to or spawns; it also starts configured gateways and the scheduler (one per home; discovery in `<home>/daemon.json`) |
 | `lingxi voice` | talk to it — the "lingxi lingxi" wake word, or push-to-talk (needs the `[voice]` extra) |
 | `lingxi telegram` | message it from your phone (needs `TELEGRAM_BOT_TOKEN`) |
 | `lingxi discord` | answer in a Discord server (needs `DISCORD_BOT_TOKEN`) |
