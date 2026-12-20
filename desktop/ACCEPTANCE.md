@@ -210,3 +210,10 @@ Save one record per acceptance run under
 Decision B is satisfied for 1.0 when every release-gated section is `pass`
 or has an explicitly accepted risk recorded by the human owner. The
 experimental frozen sidecar rows stay outside this release gate.
+
+
+## Round 79 follow-up: AUMID shortcut Toast probe
+
+- Created temporary Start Menu shortcut `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Lingxi.lnk` targeting the staged release exe and set `System.AppUserModel.ID=ai.lingxi.desktop` via IPropertyStore.
+- Relaunched Medium staged app (stderr 0 B), invoked notification plugin: IPC resolved, but UIA matches remained 0 and quick screenshot at ~1.2s showed no Toast banner. Removed the temporary shortcut and shut down the test shell/daemon; discovery removed.
+- Conclusion: AUMID shortcut alone did not make Toast visible on this host; Toast visual remains unverified/blocked (not a pass). Other Round 79 tray/autostart/Overview items remain passed.
