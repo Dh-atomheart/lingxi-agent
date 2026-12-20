@@ -26,6 +26,7 @@ function runFlowBegin(text, gateway){
     active: true, gateway: gateway || "dashboard", started: Date.now(), ended: 0,
     gate: null, route: null, llms: [], tools: [], stream: "", reply: "", error: null,
     latency_ms: null, model: "", prompt: text || "", daemon: !!window.lingxiDaemonMode,
+    iterations: 0,
   });
   runFlowRefresh();
 }
@@ -141,7 +142,8 @@ function rfFields(){
     ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${lastTool && lastTool.tool ? " · " + lastTool.tool : ""}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
     : (rfZh() ? "尚未调用工具" : "no tool call yet");
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
-  const latency = RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "";
+  const latency = (RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "")
+    + (!RUNFLOW.active && RUNFLOW.iterations ? ` · ${RUNFLOW.iterations} ${rfZh() ? "轮" : "iter"}` : "");
   const llmLine = RUNFLOW.llms.length
     ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + lastLl.stop_reason : ""}${lastLl && lastLl.duration_ms != null ? " · " + lastLl.duration_ms + "ms" + (lastLl.ttft_ms != null ? (rfZh() ? " · 首字 " : " · first token ") + lastLl.ttft_ms + "ms" : "") : ""}`
     : (rfZh() ? "等待首次模型调用" : "waiting for first LLM call");

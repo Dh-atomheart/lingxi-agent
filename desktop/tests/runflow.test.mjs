@@ -56,6 +56,7 @@ test("runflow starts per turn and renders only values carried by events", () => 
   assert.match(html, /rf-done/);
   assert.match(html, /claude-test/);
   assert.match(html, /1\.5s/);
+  assert.match(html, /dashboard · 1\.5s · 2 iter/);
   assert.match(html, /input tokens by LLM call: 120 → 340 \(2 calls\)/);
   assert.match(html, /You have 2 meetings\./);
   assert.match(html, /Memory gate · retrieve/);
@@ -73,6 +74,7 @@ test("a new turn resets prior flow; errors are shown without pretending success"
 
   h.ctx.runFlowBegin("second", "daemon");
   assert.equal(h.ctx.__runflow.llms.length, 0);
+  assert.equal(h.ctx.__runflow.iterations, 0, "iteration count must not leak from previous turn");
   assert.equal(h.ctx.__runflow.reply, "");
   assert.equal(h.ctx.__runflow.active, true);
   on({ kind: "done", error: "provider timed out" });
