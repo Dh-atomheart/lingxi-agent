@@ -124,7 +124,8 @@ Make the Python process the product boundary and the desktop window a client.
   and the daemon shuts itself down once the run queue becomes idle. The shell
   enforces one window per user session with a Windows named mutex; a second
   launch restores/focuses the existing `Lingxi` window and exits with no spawn.
-  Remaining: retire the SQL console exposure in daemon mode; embed
+  SQL console exposure is retired in daemon mode (POST /api/query returns 403
+  sql_console_disabled and the desktop UI hides the console tab). Remaining: embed
   compatibility. Single-instance shell landed in Round 2 (Windows named mutex;
   macOS/Linux still need their own implementation). Round 3 adds the dashboard
   run client (`js/runs.js`): daemon-mode sends use `POST /api/v1/runs`, read

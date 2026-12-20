@@ -170,6 +170,27 @@ def test_post_settings_without_token_has_no_side_effect(daemon, monkeypatch):
     assert calls == [{"model": "should-not-apply"}]
 
 
+def test_sql_console_is_disabled_in_daemon_mode(daemon, monkeypatch):
+    port, _server, _info = daemon
+    calls: list[dict] = []
+
+    def fake_query(payload):
+        calls.append(payload)
+        return {"columns": [], "rows": []}
+
+    monkeypatch.setattr(dashboard, "run_query", fake_query)
+    body = json.dumps({"sql": "SELECT * FROM facts"}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"}
+    status, _headers, _data = _request(port, "POST", "/api/query", body=body, headers=headers)
+    assert status == 401
+    status, _headers, payload = _json_request(
+        port, "POST", "/api/query", body=body, headers={**headers, "X-Lingxi-Token": TOKEN},
+    )
+    assert status == 403
+    assert payload["error"] == "sql_console_disabled"
+    assert calls == []
+
+
 def test_malicious_host_and_origin_are_rejected_even_with_token(daemon, monkeypatch):
     port, _server, _info = daemon
     calls: list[dict] = []

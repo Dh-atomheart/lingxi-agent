@@ -95,6 +95,11 @@ The normal browser dashboard without the daemon keeps using the legacy SSE
 endpoint. `Stop` sends a cancel request; a running turn is flagged and ends
 cleanly after its current model step rather than being killed mid-request.
 
+Daemon security boundary: the browser dashboard's read-only SQL console is
+not exposed on the desktop daemon (`POST /api/query` returns 403
+`sql_console_disabled` after auth; unauthenticated requests remain 401), and
+the desktop UI hides that tab.
+
 Overview also carries the Round 4 research-preview run-flow card
 (`lingxi/ops/static/js/runflow.js`): Gateway → LLM ⇄ Tools → Provider/model
 plus an input-token sparkline per LLM call, built only from the observer

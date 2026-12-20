@@ -745,9 +745,13 @@ const VIEWS = {
     sub = sub || "overview";
     const tabs = [["overview","Overview"],
       ...tables.map(t => [t.name, t.name, t.count]),
-      ["query","SQL console"]];
+      ...(window.lingxiDaemonMode ? [] : [["query","SQL console"]])];
     let h = subtabBar("database", tabs, sub);
-    if (sub === "query") return h + dbQueryView();
+    if (sub === "query"){
+      return h + (window.lingxiDaemonMode
+        ? uiCard(`<span class="empty">SQL console is disabled in the desktop daemon; open state.db locally if you need raw queries.</span>`)
+        : dbQueryView());
+    }
     if (sub !== "overview"){
       const t = tables.find(x => x.name === sub);
       if (!t) return h + uiCard(`<span class="empty">no such table</span>`);

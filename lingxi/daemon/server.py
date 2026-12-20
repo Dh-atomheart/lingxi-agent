@@ -382,6 +382,12 @@ class DaemonHandler(dashboard.Handler):
             )
             return
         path_only = self.path.split("?", 1)[0]
+        if path_only == "/api/query":
+            # The browser dashboard exposes a read-only SQL console; the
+            # daemon's desktop surface does not need arbitrary schema queries.
+            # Keep this route fail-closed here (never reaches the parent).
+            self._reject(403, "sql_console_disabled", "SQL console is disabled in daemon mode")
+            return
         if path_only == RUNS_PATH or path_only.startswith(RUNS_PATH + "/"):
             self._serve_runs_post(path_only)
             return
