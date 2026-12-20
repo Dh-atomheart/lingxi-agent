@@ -164,3 +164,18 @@ test("a done event carrying both error and reply shows only the error state", ()
   assert.doesNotMatch(html, /partial stale draft/);
   assert.match(html, /id="rf-final" hidden/);
 });
+
+test("unknown token calls break the sparkline instead of connecting across a fake zero", () => {
+  const h = harness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("gaps", "dashboard");
+  on({ kind: "llm", iteration: 1, stop_reason: "tool_use", usage: { in: 120, out: 3 } });
+  on({ kind: "llm", iteration: 2, stop_reason: "tool_use", usage: { in: 150, out: 4 } });
+  on({ kind: "llm", iteration: 3, stop_reason: "tool_use", usage: {} });
+  on({ kind: "llm", iteration: 4, stop_reason: "end_turn", usage: { in: 240, out: 5 } });
+  on({ kind: "done", reply: "ok" });
+  const html = h.ctx.runFlowCard();
+  assert.equal((html.match(/<circle /g) || []).length, 3, "unknown call gets no point");
+  assert.equal((html.match(/<polyline /g) || []).length, 1, "only the two adjacent known calls are joined");
+  assert.match(html, /input tokens by LLM call: 120 → 150 → \? → 240, 1 unknown \(4 calls\)/);
+});

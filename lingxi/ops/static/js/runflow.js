@@ -86,11 +86,24 @@ function rfContextSvg(){
   const max = Math.max(1, ...knownValues);
   const w = 340, h = 46, pad = 4;
   const xAt = (i) => values.length === 1 ? w / 2 : pad + (i * (w - 2 * pad)) / (values.length - 1);
-  const pts = known.map(({ v, i }) => {
+  const point = ({ v, i }) => {
     const x = xAt(i);
     const y = h - pad - (Math.max(0, v) / max) * (h - 2 * pad);
     return x.toFixed(1) + "," + y.toFixed(1);
-  }).join(" ");
+  };
+  // Break the line at unknown calls instead of drawing through a fabricated
+  // zero; a segment needs at least two known adjacent calls to draw a line.
+  const segments = [];
+  let current = [];
+  known.forEach((entry, idx) => {
+    if (idx > 0 && known[idx - 1].i + 1 !== entry.i){
+      segments.push(current); current = [];
+    }
+    current.push(entry);
+  });
+  if (current.length) segments.push(current);
+  const lines = segments.filter(seg => seg.length > 1)
+    .map(seg => `<polyline points="${seg.map(point).join(" ")}" fill="none" stroke="currentColor" stroke-width="1.75" vector-effect="non-scaling-stroke"/>`).join("");
   const shown = values.length <= 6
     ? values.map(v => v == null ? "?" : rfNum(v)).join(" → ")
     : `${rfNum(knownValues[0])} → ${rfNum(knownValues[knownValues.length - 1])}`;
@@ -100,7 +113,7 @@ function rfContextSvg(){
     : `input tokens by LLM call: ${shown}${suffix} (${values.length} calls)`;
   return `<svg class="rf-ctx-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${rfEsc(label)}" preserveAspectRatio="none">
     <title>${rfEsc(label)}</title>
-    <polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.75" vector-effect="non-scaling-stroke"/>
+    ${lines}
     ${known.map(({ v, i }) => {
       const x = xAt(i);
       const y = h - pad - (Math.max(0, v) / max) * (h - 2 * pad);
