@@ -122,3 +122,19 @@ def test_stream_4xx_is_a_decision_not_a_fallback_and_emits_no_llm_event():
 
     with pytest.raises(Exception, match="rate limited"):
         _run(_RejectedClient(), stream=True)
+
+
+def test_final_answer_call_reports_duration_and_unknown_ttft():
+    from lingxi.loop.agent import ToolRegistry, _final_answer
+
+    seen = []
+    answer = _final_answer(
+        _BlockingClient(), "m", "sys", [], ToolRegistry(), 100,
+        lambda kind, ev: seen.append((kind, ev)), None, 3,
+    )
+    assert answer == "final"
+    kind, ev = seen[-1]
+    assert kind == "llm" and ev["kind"] == "final" and ev["final_answer"] is True
+    assert isinstance(ev["duration_ms"], int) and ev["duration_ms"] >= 0
+    assert ev["ttft_ms"] is None
+    assert ev["iteration"] == 3
