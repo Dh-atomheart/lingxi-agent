@@ -140,3 +140,5 @@ def test_final_answer_call_reports_duration_and_unknown_ttft():
     assert isinstance(ev["duration_ms"], int) and ev["duration_ms"] >= 0
     assert ev["ttft_ms"] is None
     assert ev["iteration"] == 3
+    assert ev["context"]["messages"] == 0
+    assert ev["context"]["chars"] > len("sys")

@@ -284,10 +284,13 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     "none" is what stops the model calling one."""
     if trim is not None:
         trim(messages)
+    final_system = f"{system}\n\n{LIMIT_NOTE}"
+    sent_messages = len(messages)
+    sent_chars = len(final_system) + sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
     started = time.perf_counter()
     try:
         response = client.messages.create(
-            model=model, system=f"{system}\n\n{LIMIT_NOTE}", messages=messages,
+            model=model, system=final_system, messages=messages,
             tools=tools.schemas(), tool_choice={"type": "none"}, max_tokens=max_tokens)
     except Exception as exc:
         log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
@@ -298,7 +301,8 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
                    "stop_reason": response.stop_reason,
                    "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
                    "duration_ms": int((time.perf_counter() - started) * 1000),
-                   "ttft_ms": None})
+                   "ttft_ms": None,
+                   "context": {"messages": sent_messages, "chars": sent_chars}})
     text = [b for b in response.content if b.type == "text"]
     if text:
         messages.append({"role": "assistant", "content": text})

@@ -131,7 +131,8 @@ Each `llm` event also carries `context: {messages, chars}` measured from the
 exact system prompt + serialized working-memory messages sent to that call;
 the card shows the last call's message count/character size explicitly marked
 as characters, not a token estimate. Layered token counts still need backend
-context accounting.
+context accounting. The tools-off final answer call after max iterations also
+reports its sent context size.
 
 ## Tests and checks
 
