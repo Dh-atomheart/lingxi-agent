@@ -18,10 +18,10 @@ record it as `pass`.
 |---|---|---|---|
 | Rust, Node and Python deterministic checks | Offline checkout | Yes | Runs here |
 | Launch and lifecycle with source/venv daemon | Windows interactive desktop | Yes | Runs here |
-| Tray click, Open, Quit, close-to-tray, restore | Clean interactive single-Explorer Windows desktop or VM | Yes | Registration and close-to-tray pass after staging the Medium-integrity exe; live clicks/Open/Quit still need manual evidence |
-| Start at login toggle | Same interactive Windows desktop or VM | Yes | Not run; tray menu is now reachable and needs live toggle/registry evidence |
+| Tray click, Open, Quit, close-to-tray, restore | Clean interactive single-Explorer Windows desktop or VM | Yes | **pass (automation host, Round 79)** — Medium staged release exe: real left-click on hidden-icons Lingxi icon restored/focused window; right-click menu Open restored from hidden; Quit exited shell+owned daemon and removed discovery; WM_CLOSE hid with daemon alive |
+| Start at login toggle | Same interactive Windows desktop or VM | Yes | **pass with residue cleanup (Round 79)** — real click checked item (checked False→True→False), wrote/removed HKCU Run Lingxi; StartupApproved Run Lingxi residue was removed manually to restore original none |
 | Windows Toast visual display and AUMID | Same interactive Windows desktop or VM | Yes | Not run; only IPC/component evidence exists |
-| Natural-model Overview E2E | Isolated home plus explicitly injected test key | Yes for the natural-model claim | Real-model backend run passed with the isolated key; Overview UI visual evidence still pending |
+| Natural-model Overview E2E | Isolated home plus explicitly injected test key | Yes for the natural-model claim | **pass (Round 79)** — real model turn sent through dashboard composer: run-flow done, model deepseek-v4.1-flash, 2 LLM calls, 1192 ms, first token 1191 ms, tokens 162→2.7k, last sent 1 msg/2.5k chars, final reply "2"; screenshot overview-runflow-real-r79.png |
 | Frozen sidecar startup, signing and updater | Separate packaging task | No under Decision B | Experimental prototype only |
 
 ## 1. Prepare the test environment

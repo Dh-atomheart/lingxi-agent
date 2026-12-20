@@ -115,3 +115,8 @@ def test_app_js_is_gone():
 
 def test_chat_log_is_a_semantic_log_without_auto_announcing_whole_redraws():
     assert '<div class="chatlog" id="docklog" role="log" aria-label="Conversation" aria-live="off"></div>' in INDEX
+
+
+def test_runflow_hidden_sections_override_flex_display():
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    assert ".rf-stream[hidden]{display:none}" in css

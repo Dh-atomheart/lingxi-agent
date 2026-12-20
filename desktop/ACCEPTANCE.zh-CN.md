@@ -43,6 +43,13 @@ key 时完成一次真实模型的 Overview 端到端检查。
 7. 配置一次性模型 key，测试真实模型 Overview 和 Toast 通知；
 8. 保存截图、填写验收记录并把结果告诉助手。
 
+> Round 79 自动化实测补充：在已暂存到 `%LOCALAPPDATA%\Lingxi\bin` 的
+> Medium-integrity release exe 上，真实鼠标/键盘完成了左键恢复、菜单
+> Open、Start at login 勾选切换（Run 写入并删除，`StartupApproved\Run`
+> 残留由测试清理）、Quit 退出壳与 daemon；真实模型 Overview 已通过 UI
+> 输入框完成并截图。Windows Toast 插件 IPC resolved，但通知中心视觉仍未
+> 确认；请在正常桌面按第 7 步补做 Toast/AUMID 验收。
+
 ---
 
 ## 第 1 步：准备干净的 Windows 桌面
