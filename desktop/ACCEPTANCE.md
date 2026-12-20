@@ -1,5 +1,7 @@
 # Desktop acceptance checklist
 
+中文逐步操作手册：[ACCEPTANCE.zh-CN.md](ACCEPTANCE.zh-CN.md).
+
 This checklist records live evidence for the supported 1.0 desktop runtime
 chosen by Decision B on 2026-12-20: the Tauri shell plus a local source or
 venv Python daemon. The PyInstaller frozen sidecar is an experimental

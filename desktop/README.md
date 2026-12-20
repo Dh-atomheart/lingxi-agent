@@ -15,6 +15,8 @@ source-checkout desktop runtime, not a signed consumer installer.
 The PyInstaller frozen sidecar is an experimental prototype. The shell never
 selects it, and its cold startup time is not a 1.0 release gate. The live
 acceptance checklist and evidence rules are in [ACCEPTANCE.md](ACCEPTANCE.md).
+Chinese step-by-step setup and manual acceptance guide:
+[ACCEPTANCE.zh-CN.md](ACCEPTANCE.zh-CN.md).
 
 ## What is here
 
