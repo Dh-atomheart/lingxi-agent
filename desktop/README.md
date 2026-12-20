@@ -128,12 +128,21 @@ node --test desktop/tests/daemon-client.test.mjs
 .venv/Scripts/python.exe -m pytest -q evals/deterministic
 ```
 
-## Deliberate limits at Round 1
+## Current deliberate limits
 
-- Source-checkout launch only; no PyInstaller sidecar or signed installer yet
-  (Phase 1). Tray, close-to-tray, global hotkeys and native notifications are
-  next; a closed window still ends the shell (an active daemon finishes its
-  run and exits afterwards). See `desktop-research/swarm/BACKLOG.md`.
+- Source-checkout launch is still the supported path. A PyInstaller onedir
+  sidecar prototype exists under `packaging/` and passes frozen health/auth/
+  shutdown tests, but its cold startup (~84–93 s before Python entry) is not
+  release-acceptable; there is no signed installer or updater yet.
+- Closing the window hides the shell to the tray; the owned daemon and active
+  durable runs keep going. Ctrl+Shift+L restores the window and focuses the
+  visible composer. Tray menu click/Quit and the checked Start-at-login toggle
+  are implemented but could not be live-clicked on this host because Windows
+  rejected `NIM_ADD` even from a raw external Win32 probe; verify on a normal
+  single-Explorer desktop. Native completion notifications invoke the Tauri
+  plugin through a loopback-scoped capability; live IPC resolved, but the
+  Windows toast visually still needs OS-level acceptance. See
+  `desktop-research/swarm/BACKLOG.md`.
 - The token is obtained by the shell via an authenticated nonce endpoint and
   never placed in a URL. Only the one-time, 90-second, single-use nonce is in
   the initial URL/history; after load the page keeps the token in
