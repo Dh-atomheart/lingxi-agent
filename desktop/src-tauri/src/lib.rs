@@ -92,7 +92,7 @@ fn webview_data_dir() -> Result<std::path::PathBuf, String> {
     // Explicit override for portable installs and isolated end-to-end runs.
     if let Some(given) = std::env::var_os("LINGXI_WEBVIEW_DATA_DIR") {
         if !given.is_empty() {
-            let dir = std::path::PathBuf::from(given);
+            let dir = link::normalize_launch_path(&given);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create WebView data directory {}: {e}", dir.display()))?;
             return Ok(dir);

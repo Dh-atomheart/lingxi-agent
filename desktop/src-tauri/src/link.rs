@@ -83,11 +83,50 @@ pub fn resolve_home(given: Option<&OsStr>, repo_root: &Path, profile_home: Optio
     }
 }
 
+/// Git Bash and MSYS pass paths such as `/d/repo` to native Windows processes
+/// when callers export `$PWD`. Windows resolves that as `D:\d\repo` on the
+/// current drive, so normalise MSYS drive paths before using launch env vars.
+/// Non-Windows systems and already-native paths pass through unchanged.
+pub fn normalize_launch_path(value: &OsStr) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = value.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("/cygdrive/") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b'/' {
+                return PathBuf::from(format!(
+                    "{}:/{}",
+                    (bytes[0] as char).to_ascii_uppercase(),
+                    &rest[2..]
+                ));
+            }
+        }
+        let bytes = text.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b'/'
+        {
+            return PathBuf::from(format!(
+                "{}:/{}",
+                (bytes[1] as char).to_ascii_uppercase(),
+                &text[3..]
+            ));
+        }
+        if bytes.len() == 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+            return PathBuf::from(format!("{}:/", (bytes[1] as char).to_ascii_uppercase()));
+        }
+    }
+    PathBuf::from(value)
+}
+
 pub fn lingxi_home(repo_root: &Path) -> PathBuf {
     let profile = env::var_os("USERPROFILE")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from);
-    resolve_home(env::var_os("LINGXI_HOME").as_deref(), repo_root, profile)
+    let given = env::var_os("LINGXI_HOME")
+        .map(|value| normalize_launch_path(&value).into_os_string());
+    resolve_home(given.as_deref(), repo_root, profile)
 }
 
 /// The repository root in a source checkout. `LINGXI_REPO_ROOT` overrides it
@@ -97,7 +136,7 @@ pub fn lingxi_home(repo_root: &Path) -> PathBuf {
 pub fn repo_root() -> PathBuf {
     if let Some(given) = env::var_os("LINGXI_REPO_ROOT") {
         if !given.is_empty() {
-            return PathBuf::from(given);
+            return normalize_launch_path(&given);
         }
     }
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -293,7 +332,7 @@ pub fn request_shutdown(port: u16, token: &str) -> ShutdownReply {
 pub fn python_command(repo: &Path) -> PathBuf {
     if let Some(given) = env::var_os("LINGXI_PYTHON") {
         if !given.is_empty() {
-            return PathBuf::from(given);
+            return normalize_launch_path(&given);
         }
     }
     let venv = if cfg!(windows) {
@@ -572,6 +611,34 @@ mod tests {
         fs::write(profile.join(".lingxi-agent").join("state.db"), b"x").unwrap();
         assert_eq!(resolve_home(None, &repo, Some(profile.clone())), profile.join(".lingxi-agent"));
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn launch_paths_are_native_on_windows_and_untouched_elsewhere() {
+        assert_eq!(
+            normalize_launch_path(OsStr::new("relative/path")),
+            PathBuf::from("relative/path")
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_launch_path(OsStr::new("/d/repo/lingxi")),
+                PathBuf::from("D:/repo/lingxi")
+            );
+            assert_eq!(
+                normalize_launch_path(OsStr::new("/cygdrive/c/Users/me")),
+                PathBuf::from("C:/Users/me")
+            );
+            assert_eq!(normalize_launch_path(OsStr::new("/c")), PathBuf::from("C:/"));
+            assert_eq!(
+                normalize_launch_path(OsStr::new("D:/repo")),
+                PathBuf::from("D:/repo")
+            );
+            assert_eq!(
+                normalize_launch_path(OsStr::new("//server/share")),
+                PathBuf::from("//server/share")
+            );
+        }
     }
 
     #[test]

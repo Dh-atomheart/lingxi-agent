@@ -274,8 +274,9 @@ mkdir -p "$LINGXI_HOME" "$LINGXI_WEBVIEW_DATA_DIR"
 ```
 
 `cygpath -m` 会把 Git Bash 的 `/c/Users/...` 形式转换成 Windows 程序能
-直接识别的 `C:/Users/...` 形式。不要直接把 `$PWD` 的斜杠路径交给 Tauri
-程序，否则它可能把 WebView 数据目录解析到错误位置并报“拒绝访问”。
+直接识别的 `C:/Users/...` 形式。当前代码也会转换 MSYS 的 `/d/...` 这类
+盘符路径，但仍建议按上面的写法使用 `REPO_WIN`，避免旧版本或不同启动
+方式把 WebView 数据目录解析到错误位置并报“拒绝访问”。
 
 确认 `LINGXI_HOME` 指向的是项目里的 `desktop-research/...`，不是用户目录
 下的 `.lingxi-agent`：
