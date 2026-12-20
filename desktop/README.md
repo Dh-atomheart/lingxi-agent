@@ -123,10 +123,15 @@ before they can be shown honestly.
 ## Tests and checks
 
 ```bash
-cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml
-node --test desktop/tests/daemon-client.test.mjs
+cargo test --locked --offline --manifest-path desktop/src-tauri/Cargo.toml
+node --test desktop/tests/*.test.mjs
 .venv/Scripts/python.exe -m pytest -q evals/deterministic
 ```
+
+The Node suite covers bootstrap token handling, durable run submit/resume/
+idempotency/cancel, hidden-only native notification gating (generic copy,
+no reply/prompt leakage, cancelled runs suppressed), persistent run-flow DOM
+patches, timing/context/tool/route rendering and error/terminal states.
 
 ## Current deliberate limits
 
