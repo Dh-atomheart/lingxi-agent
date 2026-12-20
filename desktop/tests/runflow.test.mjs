@@ -31,6 +31,7 @@ test("runflow starts per turn and renders only values carried by events", () => 
   assert.equal(h.watchers.length, 1);
   const idle = h.ctx.runFlowCard();
   assert.match(idle, /Live run flow/);
+  assert.match(idle, /id="rf-status" role="status" aria-live="polite" aria-atomic="true"/);
   assert.match(idle, /no LLM call counted yet/);
 
   h.ctx.runFlowBegin("how many meetings tomorrow?", "dashboard");

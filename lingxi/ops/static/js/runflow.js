@@ -137,7 +137,7 @@ function runFlowInner(){
   const finalOn = !!(!RUNFLOW.active && RUNFLOW.reply);
   const errOn = !!(!RUNFLOW.active && RUNFLOW.error);
   return `<div class="rf-head"><b>${rfZh() ? "实时运行链路" : "Live run flow"}</b>
-      <span class="rf-status rf-${f.status}" id="rf-status" role="status">${f.statusText}</span>
+      <span class="rf-status rf-${f.status}" id="rf-status" role="status" aria-live="polite" aria-atomic="true">${f.statusText}</span>
       <span class="meta" id="rf-headmeta">${rfEsc(RUNFLOW.gateway + f.latency)}</span></div>
     <div class="meta rf-prompt" id="rf-prompt"${promptText ? "" : " hidden"}>${rfEsc(promptText)}</div>
     <div class="rf-grid">
