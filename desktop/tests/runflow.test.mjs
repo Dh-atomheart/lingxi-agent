@@ -202,4 +202,5 @@ test("a route event recorded by runflow is visible in the gateway/gate summary",
   on({ kind: "route", target: "full", workflow: "triage", reason: "needs tools" });
   on({ kind: "done", reply: "ok" });
   assert.match(h.ctx.runFlowCard(), /Memory gate · retrieve · route triage/);
+  assert.match(h.ctx.runFlowCard(), /route reason: needs tools/);
 });

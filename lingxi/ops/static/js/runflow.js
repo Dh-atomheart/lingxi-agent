@@ -153,6 +153,8 @@ function rfFields(){
 function runFlowInner(){
   const f = rfFields();
   const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
+  const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
+    : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
   const streamOn = !!(RUNFLOW.active && RUNFLOW.stream);
   const finalOn = !!(!RUNFLOW.active && RUNFLOW.reply);
   const errOn = !!(!RUNFLOW.active && RUNFLOW.error);
@@ -160,6 +162,7 @@ function runFlowInner(){
       <span class="rf-status rf-${f.status}" id="rf-status" role="status" aria-live="polite" aria-atomic="true">${f.statusText}</span>
       <span class="meta" id="rf-headmeta">${rfEsc(RUNFLOW.gateway + f.latency)}</span></div>
     <div class="meta rf-prompt" id="rf-prompt"${promptText ? "" : " hidden"}>${rfEsc(promptText)}</div>
+    <div class="meta rf-prompt" id="rf-reason"${reasonText ? "" : " hidden"}>${reasonText ? rfEsc((rfZh() ? "路由原因：" : "route reason: ") + reasonText.slice(0, 240)) : ""}</div>
     <div class="rf-grid">
       <div class="rf-node" data-rf="gateway"><span class="meta">${rfZh() ? "入口" : "Gateway"}</span><b id="rf-gateway-b">${rfEsc(RUNFLOW.gateway)}</b><small id="rf-gate">${rfEsc(f.gateLine)}</small></div>
       <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" id="rf-arrow-1" aria-hidden="true"><i></i></div>
@@ -195,6 +198,13 @@ function runFlowPatch(){
   text("rf-headmeta", RUNFLOW.gateway + f.latency);
   const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
   const pr = q("rf-prompt"); if (pr){ pr.hidden = !promptText; if (promptText) text("rf-prompt", promptText); }
+  const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
+    : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
+  const rr = q("rf-reason");
+  if (rr){
+    rr.hidden = !reasonText;
+    if (reasonText) text("rf-reason", (rfZh() ? "路由原因：" : "route reason: ") + reasonText.slice(0, 240));
+  }
   text("rf-gateway-b", RUNFLOW.gateway);
   text("rf-gate", f.gateLine);
   text("rf-llm", f.llmLine);
