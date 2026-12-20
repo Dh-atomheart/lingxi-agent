@@ -7,12 +7,23 @@ set "LINGXI_HOME=%REPO_ROOT%\desktop-research\swarm\e2e\desktop-home"
 set "LINGXI_REPO_ROOT=%REPO_ROOT%"
 set "LINGXI_PYTHON=%REPO_ROOT%\.venv\Scripts\python.exe"
 set "LINGXI_WEBVIEW_DATA_DIR=%REPO_ROOT%\desktop-research\swarm\e2e\desktop-webview"
-set "EXE=%REPO_ROOT%\desktop\src-tauri\target\debug\lingxi-desktop.exe"
+set "RELEASE_EXE=%REPO_ROOT%\desktop\src-tauri\target\release\lingxi-desktop.exe"
+set "DEBUG_EXE=%REPO_ROOT%\desktop\src-tauri\target\debug\lingxi-desktop.exe"
+set "STAGE_DIR=%LOCALAPPDATA%\Lingxi\bin"
+set "STAGED_EXE=%STAGE_DIR%\lingxi-desktop.exe"
 
 if not exist "%LINGXI_HOME%" mkdir "%LINGXI_HOME%"
 if not exist "%LINGXI_WEBVIEW_DATA_DIR%" mkdir "%LINGXI_WEBVIEW_DATA_DIR%"
 
-if not exist "%EXE%" (
+if exist "%RELEASE_EXE%" (
+  set "SOURCE_EXE=%RELEASE_EXE%"
+  goto :have_exe
+)
+if exist "%DEBUG_EXE%" (
+  set "SOURCE_EXE=%DEBUG_EXE%"
+  goto :have_exe
+)
+if not exist "%DEBUG_EXE%" (
   where cargo >nul 2>nul
   if errorlevel 1 if exist "%USERPROFILE%\.cargo\bin\cargo.exe" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
   echo Building the desktop shell for the first time...
@@ -22,6 +33,20 @@ if not exist "%EXE%" (
     pause
     exit /b 1
   )
+  set "SOURCE_EXE=%DEBUG_EXE%"
 )
 
-start "" "%EXE%"
+:have_exe
+if not exist "%STAGE_DIR%" mkdir "%STAGE_DIR%"
+copy /Y "%SOURCE_EXE%" "%STAGED_EXE%" >nul 2>nul
+if errorlevel 1 (
+  if exist "%STAGED_EXE%" (
+    start "" "%STAGED_EXE%"
+    exit /b 0
+  )
+  echo Could not stage the desktop executable at "%STAGED_EXE%".
+  pause
+  exit /b 1
+)
+
+start "" "%STAGED_EXE%"

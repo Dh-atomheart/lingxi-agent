@@ -12,6 +12,12 @@ checkout or venv Python daemon. The user needs the repository and a working
 `.venv` (or `LINGXI_PYTHON` pointing at a suitable interpreter). This is a
 source-checkout desktop runtime, not a signed consumer installer.
 
+On Windows, `start-desktop.vbs` (no console window) or `start-desktop.cmd`
+sets the isolated launch environment, stages the executable under
+`%LOCALAPPDATA%\Lingxi\bin` with normal Medium integrity, and starts it. Run
+that launcher rather than a workspace-built exe directly when the checkout
+carries a Low integrity label.
+
 The PyInstaller frozen sidecar is an experimental prototype. The shell never
 selects it, and its cold startup time is not a 1.0 release gate. The live
 acceptance checklist and evidence rules are in [ACCEPTANCE.md](ACCEPTANCE.md).
@@ -174,14 +180,15 @@ patches, timing/context/tool/route rendering and error/terminal states.
 - Closing the window hides the shell to the tray; the owned daemon and active
   durable runs keep going. Ctrl+Shift+L restores the window and focuses the
   visible composer. Tray menu click/Quit and the checked Start-at-login toggle
-  are implemented but could not be live-clicked on this host because Windows
-  rejected `NIM_ADD` even from a raw external Win32 probe; verify on a normal
-  single-Explorer desktop. Native completion notifications invoke the Tauri
-  plugin through a loopback-scoped capability; live IPC resolved, but the
-  Windows toast visually still needs OS-level acceptance. These live checks
-  are release-gated environment checks, not passed cases: follow
-  [ACCEPTANCE.md](ACCEPTANCE.md) on a clean interactive Windows desktop or VM
-  and record the result there.
+  are implemented. On this host, workspace-built executables inherit a Low
+  integrity label and were denied tray registration; the launcher stages the
+  release exe to Medium integrity under `%LOCALAPPDATA%\Lingxi\bin`, after
+  which tray registration and close-to-tray pass. Live tray clicks/Quit,
+  Start at login and the Windows Toast/AUMID visual still need manual
+  acceptance on a normal single-Explorer desktop. Native completion
+  notifications invoke the Tauri plugin through a loopback-scoped capability;
+  live IPC resolved, but the toast still needs OS-level acceptance. Follow
+  [ACCEPTANCE.md](ACCEPTANCE.md) and record the result there.
 
 On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
 if the notification area did not register it, stderr receives an explicit

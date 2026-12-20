@@ -289,12 +289,18 @@ echo "$LINGXI_HOME"
 
 最省事的方式：在文件资源管理器中打开项目根目录（例如
 `C:\Users\你的用户名\lingxi-agent`；当前这台机器是
-`D:\alma-project\lingxi-agent`），双击 `start-desktop.cmd`。这个脚本会
-自动设置隔离目录并启动桌面窗口；如果编译产物不存在，它会先尝试编译。
+`D:\alma-project\lingxi-agent`），双击 `start-desktop.vbs`（不弹出命令行
+窗口）或 `start-desktop.cmd`。脚本会自动设置隔离目录并启动桌面窗口；如果
+编译产物不存在，它会先尝试编译。脚本会优先使用 release 版程序，并把最终
+可执行文件复制到 `%LOCALAPPDATA%\Lingxi\bin\lingxi-desktop.exe` 后启动。
+
+当前这台自动构建机的工作区带有 Windows Low 完整性标签。直接双击或从
+Git Bash 运行工作区里的 `target\debug\lingxi-desktop.exe`，进程会被降为
+Low 完整性，调用托盘注册时 Windows 返回“拒绝访问”。启动脚本把程序复制
+到正常的 `%LOCALAPPDATA%` 目录后再启动，从而以 Medium 完整性运行并正常
+注册托盘。请不要绕过启动脚本直接运行调试版 exe。
 
 如果需要看完整输出或手动控制环境，继续在 Git Bash 中执行：
-
-在同一窗口执行：
 
 ```bash
 cargo run --manifest-path desktop/src-tauri/Cargo.toml

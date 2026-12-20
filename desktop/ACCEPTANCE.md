@@ -18,10 +18,10 @@ record it as `pass`.
 |---|---|---|---|
 | Rust, Node and Python deterministic checks | Offline checkout | Yes | Runs here |
 | Launch and lifecycle with source/venv daemon | Windows interactive desktop | Yes | Runs here |
-| Tray click, Open, Quit, close-to-tray, restore | Clean interactive single-Explorer Windows desktop or VM | Yes | Blocked: Shell rejects `NIM_ADD` even from a raw Win32 probe, so tray clicks are not pass |
-| Start at login toggle | Same interactive Windows desktop or VM | Yes | Blocked with the tray cases because the menu cannot be clicked |
+| Tray click, Open, Quit, close-to-tray, restore | Clean interactive single-Explorer Windows desktop or VM | Yes | Registration and close-to-tray pass after staging the Medium-integrity exe; live clicks/Open/Quit still need manual evidence |
+| Start at login toggle | Same interactive Windows desktop or VM | Yes | Not run; tray menu is now reachable and needs live toggle/registry evidence |
 | Windows Toast visual display and AUMID | Same interactive Windows desktop or VM | Yes | Not run; only IPC/component evidence exists |
-| Natural-model Overview E2E | Isolated home plus explicitly injected test key | Yes for the natural-model claim | Not run without a key; fake-model/component tests stay labeled fake |
+| Natural-model Overview E2E | Isolated home plus explicitly injected test key | Yes for the natural-model claim | Real-model backend run passed with the isolated key; Overview UI visual evidence still pending |
 | Frozen sidecar startup, signing and updater | Separate packaging task | No under Decision B | Experimental prototype only |
 
 ## 1. Prepare the test environment
