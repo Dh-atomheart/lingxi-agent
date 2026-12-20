@@ -63,7 +63,8 @@ function runFlowOnEvent(ev){
     RUNFLOW.active = false;
     RUNFLOW.ended = Date.now();
     RUNFLOW.error = ev.error || null;
-    RUNFLOW.reply = ev.reply || "";
+    // A terminal error wins: never present a stale/partial reply as success.
+    RUNFLOW.reply = ev.error ? "" : (ev.reply || "");
     RUNFLOW.latency_ms = ev.latency_ms != null ? ev.latency_ms : null;
     RUNFLOW.model = ev.model || RUNFLOW.model || "";
     if (ev.iterations) RUNFLOW.iterations = ev.iterations;

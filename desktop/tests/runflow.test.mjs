@@ -152,3 +152,15 @@ test("tool status summary exposes failures and marks duration as last, not total
   const html = h.ctx.runFlowCard();
   assert.match(html, /2 tool call\(s\) · 1 failed\/denied · last 17ms/);
 });
+
+test("a done event carrying both error and reply shows only the error state", () => {
+  const h = harness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("x", "daemon");
+  on({ kind: "done", error: "provider failed", reply: "partial stale draft" });
+  const html = h.ctx.runFlowCard();
+  assert.match(html, /rf-error/);
+  assert.match(html, /provider failed/);
+  assert.doesNotMatch(html, /partial stale draft/);
+  assert.match(html, /id="rf-final" hidden/);
+});
