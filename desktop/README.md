@@ -124,6 +124,35 @@ node --test desktop/tests/daemon-client.test.mjs
   boundary.
 - Tauri config currently keeps CSP `null` for the existing inline-script
   dashboard; daemon responses carry `no-store` / `no-referrer` / `nosniff`.
+
+## Sidecar packaging prototype (Round 13)
+
+`packaging/lingxi_sidecar.py` is the frozen entry point and
+`packaging/lingxi-daemon.spec` is its reproducible onedir spec. Install
+PyInstaller into the development venv (an optional packaging tool, never a
+default runtime dependency) and build from the repository root:
+
+```bash
+uv pip install --python .venv/Scripts/python.exe pyinstaller
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --clean \
+  --distpath desktop-research/swarm/e2e/sidecar-dist \
+  --workpath desktop-research/swarm/e2e/sidecar-work \
+  desktop/packaging/lingxi-daemon.spec
+```
+
+The spec excludes the optional Playwright browser tooling (about 110 MB of
+driver payload); browser tools need a separate packaging extra or the normal
+Python runtime. The frozen daemon was verified in an isolated home: it starts
+with `daemon`, creates discovery, serves `/api/health` 200, enforces bearer
+auth on `/api/v1/runs` (401 without token, 200 with), shuts down cleanly on
+authenticated `POST /api/v1/shutdown` (200, exit 0) and removes discovery.
+
+This is a prototype, not a shippable installer: the directory is about
+73 MB after excluding Playwright, cold startup on this host measured 52–84 s
+versus 3.2 s for the source daemon (needs import/AV/loader optimization),
+it is unsigned, not yet selected automatically by the Tauri shell, and has
+no updater. Keep source-checkout launch as the supported path until those
+are resolved and tested.
   Remote page cannot invoke app IPC because no remote capability is granted;
   do not add one without a security review and a strict CSP.
 - All development runs for this round used isolated homes under the ignored
