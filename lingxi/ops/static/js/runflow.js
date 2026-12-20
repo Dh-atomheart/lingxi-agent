@@ -104,9 +104,9 @@ function rfContextSvg(){
   if (current.length) segments.push(current);
   const lines = segments.filter(seg => seg.length > 1)
     .map(seg => `<polyline points="${seg.map(point).join(" ")}" fill="none" stroke="currentColor" stroke-width="1.75" vector-effect="non-scaling-stroke"/>`).join("");
-  const shown = values.length <= 6
-    ? values.map(v => v == null ? "?" : rfNum(v)).join(" → ")
-    : `${rfNum(knownValues[0])} → ${rfNum(knownValues[knownValues.length - 1])}`;
+  // List every call (including unknown markers) so a peak or drop in the
+  // middle is never hidden by a first→last summary.
+  const shown = values.map(v => v == null ? "?" : rfNum(v)).join(" → ");
   const suffix = unknownCount ? (rfZh() ? `，${unknownCount} 次未回报` : `, ${unknownCount} unknown`) : "";
   const label = rfZh()
     ? `每次 LLM 调用的输入 token：${shown}${suffix}（共 ${values.length} 次）`

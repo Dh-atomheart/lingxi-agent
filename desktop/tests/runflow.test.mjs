@@ -179,3 +179,15 @@ test("unknown token calls break the sparkline instead of connecting across a fak
   assert.equal((html.match(/<polyline /g) || []).length, 1, "only the two adjacent known calls are joined");
   assert.match(html, /input tokens by LLM call: 120 → 150 → \? → 240, 1 unknown \(4 calls\)/);
 });
+
+test("more than six calls still lists every input-token value in the context label", () => {
+  const h = harness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("many", "dashboard");
+  const seq = [100, 200, 150, 900, 300, 310, 320, 330];
+  seq.forEach((v, i) => on({ kind: "llm", iteration: i + 1, stop_reason: "tool_use", usage: { in: v, out: 1 } }));
+  on({ kind: "done", reply: "ok" });
+  const html = h.ctx.runFlowCard();
+  assert.match(html, /input tokens by LLM call: 100 → 200 → 150 → 900 → 300 → 310 → 320 → 330 \(8 calls\)/);
+  assert.match(html, /900/, "middle peak is not hidden by first/last summary");
+});
