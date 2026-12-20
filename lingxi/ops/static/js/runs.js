@@ -215,7 +215,15 @@ async function resumeDaemonRun(){
   if (!saved.id) return;
   let run = null;
   try { run = await runGet(saved.id); } catch(e){ return; }
-  if (!run){ forgetDaemonRun(saved.id); return; }
+  if (!run){
+    forgetDaemonRun(saved.id);
+    if (typeof toast === "function"){
+      const zh = typeof langZh === "function" && langZh();
+      toast(zh ? "该运行已不存在（历史可能已裁剪）；如需重试请重新发送。"
+        : "That run is no longer available (history may have been pruned); send a new request to try again.");
+    }
+    return;
+  }
   if (CHAT.some(m => m.pending)) return;
   if (run.status === "queued" || run.status === "running"){
     const text = saved.text || "";

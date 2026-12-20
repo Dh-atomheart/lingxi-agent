@@ -431,3 +431,16 @@ test("hidden daemon run completion invokes native notification with generic copy
   h.ctx.maybeNotifyRun({ status: "error" });
   assert.equal(calls.length, 2, "plain dashboard never invokes native IPC");
 });
+
+test("resuming a pruned/missing run clears the hint and tells the user", async () => {
+  const toasts = [];
+  const h = harness(async () => reply(404, { error: "not_found" }));
+  h.ctx.lingxiDaemonMode = true;
+  h.ctx.toast = (msg) => toasts.push(msg);
+  h.store.set("lingxi-active-run", JSON.stringify({ id: "run_9999999999999999", key: "k", text: "old", started: 1 }));
+  await h.ctx.resumeDaemonRun();
+  assert.equal(h.store.has("lingxi-active-run"), false);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /no longer available|pruned/);
+  assert.equal(h.ctx.CHAT.length, 0);
+});
