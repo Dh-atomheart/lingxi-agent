@@ -43,6 +43,41 @@ class _BlockingClient:
         return _response("final")
 
 
+class _FallbackClient(_BlockingClient):
+    """Streaming breaks before any delta; loop falls back to messages.create."""
+    def __init__(self):
+        super().__init__()
+        self.messages = self
+
+    def stream(self, **kwargs):
+        class Broken:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+            @property
+            def text_stream(self):
+                return self
+
+            def __iter__(self_inner):
+                raise RuntimeError("stream transport dropped")
+
+        return Broken()
+
+
+class _RejectedClient:
+    def __init__(self):
+        self.messages = self
+
+    def stream(self, **kwargs):
+        class Rejected(RuntimeError):
+            status_code = 429
+
+        raise Rejected("rate limited")
+
+
 def _run(client, stream):
     seen = []
     from lingxi.loop.agent import ToolRegistry
@@ -71,3 +106,19 @@ def test_non_streaming_llm_event_keeps_ttft_unknown_not_zero():
     ev = next(ev for kind, ev in seen if kind == "llm")
     assert isinstance(ev["duration_ms"], int) and ev["duration_ms"] >= 0
     assert ev["ttft_ms"] is None
+
+
+def test_stream_failure_before_first_delta_falls_back_and_keeps_ttft_unknown():
+    result, seen = _run(_FallbackClient(), stream=True)
+    assert result.reply == "final"
+    ev = next(ev for kind, ev in seen if kind == "llm")
+    assert isinstance(ev["duration_ms"], int) and ev["duration_ms"] >= 0
+    assert ev["ttft_ms"] is None
+    assert ev["stop_reason"] == "end_turn"
+
+
+def test_stream_4xx_is_a_decision_not_a_fallback_and_emits_no_llm_event():
+    import pytest
+
+    with pytest.raises(Exception, match="rate limited"):
+        _run(_RejectedClient(), stream=True)
