@@ -111,3 +111,7 @@ def test_app_js_is_gone():
     """The monolith was split; index.html must not load the old single file."""
     assert not (STATIC / "app.js").exists(), "stale app.js still present"
     assert "/static/app.js" not in INDEX, "index.html still references app.js"
+
+
+def test_chat_log_is_a_semantic_log_without_auto_announcing_whole_redraws():
+    assert '<div class="chatlog" id="docklog" role="log" aria-label="Conversation" aria-live="off"></div>' in INDEX
