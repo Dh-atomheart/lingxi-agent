@@ -265,12 +265,17 @@ cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
 
 ```bash
 cd ~/lingxi-agent
-export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/accept-home"
-export LINGXI_REPO_ROOT="$PWD"
-export LINGXI_PYTHON="$PWD/.venv/Scripts/python.exe"
-export LINGXI_WEBVIEW_DATA_DIR="$PWD/desktop-research/swarm/e2e/accept-webview"
+REPO_WIN="$(cygpath -m "$PWD")"
+export LINGXI_HOME="$REPO_WIN/desktop-research/swarm/e2e/accept-home"
+export LINGXI_REPO_ROOT="$REPO_WIN"
+export LINGXI_PYTHON="$REPO_WIN/.venv/Scripts/python.exe"
+export LINGXI_WEBVIEW_DATA_DIR="$REPO_WIN/desktop-research/swarm/e2e/accept-webview"
 mkdir -p "$LINGXI_HOME" "$LINGXI_WEBVIEW_DATA_DIR"
 ```
+
+`cygpath -m` 会把 Git Bash 的 `/c/Users/...` 形式转换成 Windows 程序能
+直接识别的 `C:/Users/...` 形式。不要直接把 `$PWD` 的斜杠路径交给 Tauri
+程序，否则它可能把 WebView 数据目录解析到错误位置并报“拒绝访问”。
 
 确认 `LINGXI_HOME` 指向的是项目里的 `desktop-research/...`，不是用户目录
 下的 `.lingxi-agent`：
@@ -448,10 +453,11 @@ tasklist | grep -i "python" || echo "没有残留 python 进程"
 
 ```bash
 cd ~/lingxi-agent
-export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/model-home-20261220"
-export LINGXI_WEBVIEW_DATA_DIR="$PWD/desktop-research/swarm/e2e/model-webview-20261220"
-export LINGXI_REPO_ROOT="$PWD"
-export LINGXI_PYTHON="$PWD/.venv/Scripts/python.exe"
+REPO_WIN="$(cygpath -m "$PWD")"
+export LINGXI_HOME="$REPO_WIN/desktop-research/swarm/e2e/model-home-20261220"
+export LINGXI_WEBVIEW_DATA_DIR="$REPO_WIN/desktop-research/swarm/e2e/model-webview-20261220"
+export LINGXI_REPO_ROOT="$REPO_WIN"
+export LINGXI_PYTHON="$REPO_WIN/.venv/Scripts/python.exe"
 export LINGXI_PROVIDER="anthropic"
 mkdir -p "$LINGXI_HOME" "$LINGXI_WEBVIEW_DATA_DIR"
 read -rsp "粘贴一次性测试 key（输入时不会显示）: " LINGXI_API_KEY; echo
@@ -724,10 +730,11 @@ cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
 .venv/Scripts/python.exe -m pytest -q -p no:cacheprovider evals/deterministic
 
 # 4. 托盘/Start at login 测试会话
-export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/accept-home"
-export LINGXI_REPO_ROOT="$PWD"
-export LINGXI_PYTHON="$PWD/.venv/Scripts/python.exe"
-export LINGXI_WEBVIEW_DATA_DIR="$PWD/desktop-research/swarm/e2e/accept-webview"
+REPO_WIN="$(cygpath -m "$PWD")"
+export LINGXI_HOME="$REPO_WIN/desktop-research/swarm/e2e/accept-home"
+export LINGXI_REPO_ROOT="$REPO_WIN"
+export LINGXI_PYTHON="$REPO_WIN/.venv/Scripts/python.exe"
+export LINGXI_WEBVIEW_DATA_DIR="$REPO_WIN/desktop-research/swarm/e2e/accept-webview"
 mkdir -p "$LINGXI_HOME" "$LINGXI_WEBVIEW_DATA_DIR"
 cargo run --manifest-path desktop/src-tauri/Cargo.toml
 
@@ -736,10 +743,11 @@ test -f "$LINGXI_HOME/daemon.json" && echo "仍存在" || echo "已清理"
 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
 
 # 6. 真实模型会话（先 Quit 旧应用，开新 Git Bash）
-export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/model-home-20261220"
-export LINGXI_WEBVIEW_DATA_DIR="$PWD/desktop-research/swarm/e2e/model-webview-20261220"
-export LINGXI_REPO_ROOT="$PWD"
-export LINGXI_PYTHON="$PWD/.venv/Scripts/python.exe"
+REPO_WIN="$(cygpath -m "$PWD")"
+export LINGXI_HOME="$REPO_WIN/desktop-research/swarm/e2e/model-home-20261220"
+export LINGXI_WEBVIEW_DATA_DIR="$REPO_WIN/desktop-research/swarm/e2e/model-webview-20261220"
+export LINGXI_REPO_ROOT="$REPO_WIN"
+export LINGXI_PYTHON="$REPO_WIN/.venv/Scripts/python.exe"
 export LINGXI_PROVIDER="anthropic"
 mkdir -p "$LINGXI_HOME" "$LINGXI_WEBVIEW_DATA_DIR"
 read -rsp "粘贴一次性测试 key（不显示）: " LINGXI_API_KEY; echo

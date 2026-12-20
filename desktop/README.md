@@ -70,10 +70,11 @@ not a separate hidden window or unauthenticated command path.
 This is the supported 1.0 runtime.
 
 ```bash
-export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/dev-home"     # use an isolated home while developing
-export LINGXI_PYTHON="$PWD/.venv/Scripts/python.exe"
-export LINGXI_REPO_ROOT="$PWD"
-export LINGXI_WEBVIEW_DATA_DIR="$PWD/desktop-research/swarm/e2e/dev-webview"  # optional: keep the WebView profile with the test
+REPO_WIN="$(cygpath -m "$PWD")"  # native Windows path for the Tauri process
+export LINGXI_HOME="$REPO_WIN/desktop-research/swarm/e2e/dev-home"     # use an isolated home while developing
+export LINGXI_PYTHON="$REPO_WIN/.venv/Scripts/python.exe"
+export LINGXI_REPO_ROOT="$REPO_WIN"
+export LINGXI_WEBVIEW_DATA_DIR="$REPO_WIN/desktop-research/swarm/e2e/dev-webview"  # optional: keep the WebView profile with the test
 cargo run --offline --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
