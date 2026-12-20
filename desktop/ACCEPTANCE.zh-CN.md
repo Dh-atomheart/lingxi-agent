@@ -287,6 +287,13 @@ echo "$LINGXI_HOME"
 
 ### 5.2 启动应用
 
+最省事的方式：在文件资源管理器中打开项目根目录（例如
+`C:\Users\你的用户名\lingxi-agent`；当前这台机器是
+`D:\alma-project\lingxi-agent`），双击 `start-desktop.cmd`。这个脚本会
+自动设置隔离目录并启动桌面窗口；如果编译产物不存在，它会先尝试编译。
+
+如果需要看完整输出或手动控制环境，继续在 Git Bash 中执行：
+
 在同一窗口执行：
 
 ```bash
