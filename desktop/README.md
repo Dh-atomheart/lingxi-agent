@@ -161,7 +161,9 @@ On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
 if the notification area did not register it, stderr receives an explicit
 `tray icon was not registered` diagnostic instead of silently claiming success.
 While the window is merely minimized, Ctrl+Shift+L and relaunching the exe
-still restore it; with failed registration a window close exits cleanly.
+still restore it; with failed registration a window close exits cleanly. If
+the first probe misses, a bounded background recheck (every 2 s, up to 10
+tries) enables hide-to-tray when Explorer registers the icon asynchronously.
 - The token is obtained by the shell via an authenticated nonce endpoint and
   never placed in a URL. Only the one-time, 90-second, single-use nonce is in
   the initial URL/history; after load the page keeps the token in

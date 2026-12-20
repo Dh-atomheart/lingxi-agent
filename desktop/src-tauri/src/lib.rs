@@ -232,9 +232,23 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     match tray.rect() {
         Ok(Some(_)) => { TRAY_REGISTERED.store(true, Ordering::Relaxed); }
         Ok(None) => eprintln!(
-            "lingxi: tray icon was not registered with the system notification area; closing the window will exit Lingxi (use Ctrl+Shift+L while minimized)"
+            "lingxi: tray icon is not registered with the system notification area yet; closing the window will exit Lingxi unless the tray registers (use Ctrl+Shift+L while minimized)"
         ),
         Err(error) => eprintln!("lingxi: could not verify tray icon registration: {error}"),
+    }
+    if !TRAY_REGISTERED.load(Ordering::Relaxed) {
+        let probe = tray.clone();
+        std::thread::spawn(move || {
+            // Explorer may register a new tray icon asynchronously. Recheck a
+            // bounded number of times so a slow shell still gets hide-to-tray.
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if matches!(probe.rect(), Ok(Some(_))) {
+                    TRAY_REGISTERED.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        });
     }
     app.manage(TrayItems { _tray: tray, login });
     Ok(())
