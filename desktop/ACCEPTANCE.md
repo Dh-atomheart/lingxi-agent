@@ -20,9 +20,11 @@ record it as `pass`.
 | Launch and lifecycle with source/venv daemon | Windows interactive desktop | Yes | Runs here |
 | Tray click, Open, Quit, close-to-tray, restore | Clean interactive single-Explorer Windows desktop or VM | Yes | **pass (automation host, Round 79)** — Medium staged release exe: real left-click on hidden-icons Lingxi icon restored/focused window; right-click menu Open restored from hidden; Quit exited shell+owned daemon and removed discovery; WM_CLOSE hid with daemon alive |
 | Start at login toggle | Same interactive Windows desktop or VM | Yes | **pass with residue cleanup (Round 79)** — real click checked item (checked False→True→False), wrote/removed HKCU Run Lingxi; StartupApproved Run Lingxi residue was removed manually to restore original none |
-| Windows Toast visual display and AUMID | Same interactive Windows desktop or VM | Yes | Not run; only IPC/component evidence exists |
+| Windows Toast visual display and AUMID | Same interactive Windows desktop or VM | Yes | **pass (Round 84)** — one-click launcher registers `ai.lingxi.desktop` Start Menu shortcut; with Do Not Disturb off, real Windows Toast banner and notification-center entry both show `Lingxi` / `Lingxi 验收通知` / `这是一条来自 Lingxi 的测试通知。`; screenshots `toast-banner-r84.png`, `dnd-off-r84.png` |
 | Natural-model Overview E2E | Isolated home plus explicitly injected test key | Yes for the natural-model claim | **pass (Round 79)** — real model turn sent through dashboard composer: run-flow done, model deepseek-v4.1-flash, 2 LLM calls, 1192 ms, first token 1191 ms, tokens 162→2.7k, last sent 1 msg/2.5k chars, final reply "2"; screenshot overview-runflow-real-r79.png |
 | Frozen sidecar startup, signing and updater | Separate packaging task | No under Decision B | Experimental prototype only |
+
+**Round 84 result: every release-gated row is pass on the automation host.** Evidence includes real tray clicks/Open/Quit, Start-at-login toggle and residue cleanup, real-model Overview UI, and visible Windows Toast banner + notification-center entry with launcher-registered AUMID. Do Not Disturb must be off for banners; it was restored to its original ON state after testing. See the Round 79/84 sections below and `desktop-research/swarm/e2e/`. 
 
 ## 1. Prepare the test environment
 
@@ -226,3 +228,8 @@ experimental frozen sidecar rows stay outside this release gate.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\ai.lingxi.desktop\LastNotificationAddedTime=134422315746338040`,
   proving the notification reached the Windows notification platform. Visual banner and Win+N notification-center contents were still not observable in this automation desktop (UIA/screenshot no banner; Win+N foreground empty); visual Toast acceptance remains pending on a normal interactive desktop.
 - Removed test shortcut; no lingxi-desktop/daemon remains; Run/StartupApproved Lingxi absent; discovery gone.
+
+
+## Round 85 final regression
+
+- Python deterministic 1893 passed / 63 skipped (1956 collected); Node 36 passed; Rust 14 passed; Ruff clean. Release-gated 1.0 acceptance completed under Decision B; future enhancements are non-gating.

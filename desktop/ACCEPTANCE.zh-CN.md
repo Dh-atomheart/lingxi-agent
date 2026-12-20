@@ -47,8 +47,10 @@ key 时完成一次真实模型的 Overview 端到端检查。
 > Medium-integrity release exe 上，真实鼠标/键盘完成了左键恢复、菜单
 > Open、Start at login 勾选切换（Run 写入并删除，`StartupApproved\Run`
 > 残留由测试清理）、Quit 退出壳与 daemon；真实模型 Overview 已通过 UI
-> 输入框完成并截图。Windows Toast 插件 IPC resolved，但通知中心视觉仍未
-> 确认；请在正常桌面按第 7 步补做 Toast/AUMID 验收。
+> 输入框完成并截图。Round 84 已补齐 Windows Toast/AUMID：一键启动器会
+> 注册 `ai.lingxi.desktop` 开始菜单快捷方式；关闭“请勿打扰”后，真实
+> Toast 横幅和通知中心条目均可见并已截图（`toast-banner-r84.png`、
+> `dnd-off-r84.png`）。本手册保留为干净桌面复验步骤。
 
 ---
 

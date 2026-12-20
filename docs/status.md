@@ -19,7 +19,7 @@ a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
-**1955 deterministic evals are collected, and none of them needs an API key or
+**1956 deterministic evals are collected, and none of them needs an API key or
 a network.** The suite passes on Linux and on Windows; the pass/skip split
 differs by a couple of tests per platform, because a few dozen evals skip
 themselves when the key, the optional extra or the platform binary they
@@ -52,9 +52,11 @@ exe ran at Low integrity and `Shell_NotifyIconW(NIM_ADD)` returned Access
 Denied. `start-desktop.vbs` and `start-desktop.cmd` stage the release exe
 under `%LOCALAPPDATA%\Lingxi\bin` (Medium integrity) before launch; tray icon
 registration and close-to-tray then pass. Real tray clicks/Open/Quit, Start
-at login and Windows Toast/AUMID still need manual acceptance on the desktop;
-the isolated `desktop-home` now has a usable model key and a real-model
-backend run passed, while the Overview UI visual evidence is still pending.
+at login, Windows Toast/AUMID (banner and notification-center entry) and the
+real-model Overview UI were accepted on the desktop in Rounds 79–84; the
+launcher now registers the `ai.lingxi.desktop` Start Menu shortcut required
+for Toast attribution. Do Not Disturb suppresses banners and must be off for
+the visual check. The isolated `desktop-home` has a usable test key.
 Follow [desktop/ACCEPTANCE.md](../desktop/ACCEPTANCE.md) and record evidence.
 
 ## Known broken

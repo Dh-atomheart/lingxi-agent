@@ -49,4 +49,11 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem Register the Start Menu shortcut carrying AppUserModelID ai.lingxi.desktop,
+rem so Windows can attribute native completion Toasts to Lingxi. Best-effort:
+rem a failure here must not prevent the desktop from starting.
+if exist "%REPO_ROOT%\desktop\packaging\register-aumid.ps1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO_ROOT%\desktop\packaging\register-aumid.ps1" -Exe "%STAGED_EXE%" >nul 2>&1
+)
+
 start "" "%STAGED_EXE%"

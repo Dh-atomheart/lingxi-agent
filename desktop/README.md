@@ -140,7 +140,11 @@ filesystem permission is granted. The copy is fixed generic status text
 ("reply ready" / "run needs attention") and never includes prompts, replies,
 tool output or tokens; visible windows do not trigger notifications. Rust
 plugin shows the notification; JS clamps fixed copy to 80/240 characters. OS
-toast delivery is best-effort and still requires visual OS-level acceptance.
+toast delivery is best-effort. `start-desktop.cmd` registers the
+`ai.lingxi.desktop` Start Menu shortcut via
+`packaging/register-aumid.ps1` so Windows attributes Toasts to Lingxi; the
+visible banner and notification-center entry were verified on 2026-12-20
+(Do Not Disturb must be off; it suppresses banners).
 
 Overview also carries the Round 4 research-preview run-flow card
 (`lingxi/ops/static/js/runflow.js`): Gateway → LLM ⇄ Tools → Provider/model
@@ -180,15 +184,15 @@ patches, timing/context/tool/route rendering and error/terminal states.
 - Closing the window hides the shell to the tray; the owned daemon and active
   durable runs keep going. Ctrl+Shift+L restores the window and focuses the
   visible composer. Tray menu click/Quit and the checked Start-at-login toggle
-  are implemented. On this host, workspace-built executables inherit a Low
+  are implemented and were live-accepted with real clicks. On this host, workspace-built executables inherit a Low
   integrity label and were denied tray registration; the launcher stages the
   release exe to Medium integrity under `%LOCALAPPDATA%\Lingxi\bin`, after
   which tray registration and close-to-tray pass. Live tray clicks/Quit,
-  Start at login and the Windows Toast/AUMID visual still need manual
-  acceptance on a normal single-Explorer desktop. Native completion
+  Start at login, real-model Overview UI and the Windows Toast/AUMID visual
+  were accepted on this desktop (Round 79/84). Native completion
   notifications invoke the Tauri plugin through a loopback-scoped capability;
-  live IPC resolved, but the toast still needs OS-level acceptance. Follow
-  [ACCEPTANCE.md](ACCEPTANCE.md) and record the result there.
+  live IPC resolved and the visible Toast was verified. Follow
+  [ACCEPTANCE.md](ACCEPTANCE.md) for evidence and re-acceptance steps.
 
 On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
 if the notification area did not register it, stderr receives an explicit

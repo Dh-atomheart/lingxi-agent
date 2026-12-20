@@ -155,14 +155,16 @@ Make the Python process the product boundary and the desktop window a client.
 - Phase 1: Tauri 2 shell launched from discovery; tray, single instance, native
   notifications, signed updates; PyInstaller onedir Python sidecar.
   Progress: single-instance, close-to-tray, Ctrl+Shift+L quick-ask restore/
-  composer focus, checked "Start Lingxi at login" item and tray menu code are
-  implemented; tray live clicks/autostart toggle remain unverified on this
-  host (Shell rejects NIM_ADD). Native completion notification now uses
+  composer focus, checked "Start Lingxi at login" item, tray menu and real
+  clicks/Open/Quit are verified (Medium staging fixed Low-integrity
+  registration); Start at login real toggle and registry cleanup verified.
+  Native completion notification now uses
   `plugin:notification|notify` through a dedicated capability restricted to
   main-window loopback http://127.0.0.1:* with `notification:default` only;
   hidden terminal daemon runs send fixed generic copy (no reply/prompt/token),
-  cancelled runs never notify. Live IPC resolved; Windows toast visual
-  acceptance and signed updates remain. Under Decision B the PyInstaller
+  cancelled runs never notify. Windows Toast visual banner and notification
+  center entry verified with the launcher-registered AUMID shortcut and
+  Do Not Disturb off; signed updates remain. Under Decision B the PyInstaller
   sidecar (71 MB) is an experimental prototype and not a 1.0 blocker; its
   measured 84–93 s cold startup before Python entry is a separate
   optimization task. The supported launch path is the source/venv Python
