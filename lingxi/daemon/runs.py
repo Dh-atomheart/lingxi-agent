@@ -126,6 +126,13 @@ class RunManager:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (run_id, seq)
                 );
+                CREATE TABLE IF NOT EXISTS idempotency_tombstones (
+                    idempotency_key TEXT PRIMARY KEY,
+                    message_hash TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    pruned_at TEXT NOT NULL
+                );
                 """
             )
             self._db.commit()
@@ -293,6 +300,14 @@ class RunManager:
                 if existing["message_hash"] != digest:
                     raise RunError(409, "idempotency_key was already used for a different message")
                 return self._public_run(existing), False
+            pruned = self._db.execute(
+                "SELECT run_id FROM idempotency_tombstones WHERE idempotency_key=?", (key,)
+            ).fetchone()
+            if pruned is not None:
+                # The original terminal run aged out of retained history. Its
+                # key must never submit again: callers get 409 instead of a
+                # duplicate model/tool execution; use a fresh key to retry.
+                raise RunError(409, "idempotency_key belonged to a pruned run; use a new key to submit again")
             if self.count_active() >= MAX_ACTIVE_RUNS:
                 raise RunError(429, "too many active runs; wait for one to finish")
             run_id = "run_" + secrets.token_hex(10)
@@ -462,6 +477,12 @@ class RunManager:
         for start in range(0, len(stale), 400):
             chunk = stale[start:start + 400]
             marks = ",".join("?" for _ in chunk)
+            self._db.execute(
+                "INSERT OR REPLACE INTO idempotency_tombstones"
+                "(idempotency_key,message_hash,run_id,status,pruned_at) "
+                f"SELECT idempotency_key,message_hash,id,status,? FROM runs WHERE id IN ({marks})",
+                [_utc(), *chunk],
+            )
             self._db.execute(f"DELETE FROM run_events WHERE run_id IN ({marks})", chunk)
             self._db.execute(f"DELETE FROM runs WHERE id IN ({marks})", chunk)
         self._db.commit()

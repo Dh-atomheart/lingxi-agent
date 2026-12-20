@@ -167,6 +167,16 @@ test("a done event carrying both error and reply shows only the error state", ()
   assert.match(html, /id="rf-final" hidden/);
 });
 
+test("explicit null timing is unknown, never rendered as zero milliseconds", () => {
+  const h = harness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("x", "daemon");
+  on({ kind: "llm", iteration: 1, stop_reason: "end_turn", usage: { in: 10, out: 2 }, duration_ms: null, ttft_ms: null });
+  assert.doesNotMatch(h.ctx.runFlowCard(), /0ms/);
+  on({ kind: "done", reply: "ok" });
+  assert.doesNotMatch(h.ctx.runFlowCard(), /0ms/);
+});
+
 test("unknown token calls break the sparkline instead of connecting across a fake zero", () => {
   const h = harness();
   const on = h.watchers[0];

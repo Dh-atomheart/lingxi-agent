@@ -58,7 +58,7 @@ function runFlowOnEvent(ev){
     const inTok = (u.in == null || !Number.isFinite(Number(u.in))) ? null : Number(u.in);
     const outTok = (u.out == null || !Number.isFinite(Number(u.out))) ? null : Number(u.out);
     RUNFLOW.llms.push({iteration: ev.iteration, stop_reason: ev.stop_reason || (ev.final_answer ? "final" : ""), in: inTok, out: outTok,
-      duration_ms: Number.isFinite(Number(ev.duration_ms)) ? Number(ev.duration_ms) : null,
+      duration_ms: ev.duration_ms == null || !Number.isFinite(Number(ev.duration_ms)) ? null : Number(ev.duration_ms),
       ttft_ms: ev.ttft_ms == null || !Number.isFinite(Number(ev.ttft_ms)) ? null : Number(ev.ttft_ms)});
   } else if (kind === "done"){
     RUNFLOW.active = false;

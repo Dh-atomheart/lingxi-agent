@@ -481,6 +481,13 @@ def test_retention_prunes_oldest_terminal_runs_and_their_events(tmp_path, monkey
             run, _ = manager.submit(f"m{index}", f"retention-{index}")
             ids.append(run["id"])
             assert _wait(lambda rid=run["id"]: manager.get(rid)["status"] == "done")
+        with pytest.raises(RunError) as pruned_error:
+            manager.submit("m0", "retention-0")
+        assert pruned_error.value.status == 409
+        with pytest.raises(RunError) as changed_error:
+            manager.submit("different message", "retention-0")
+        assert changed_error.value.status == 409
+        assert calls == ["m0", "m1", "m2", "m3"], "pruned keys must never execute again"
         check = sqlite3.connect(tmp_path / "home" / "daemon_runs.db")
         try:
             kept = [row[0] for row in check.execute("SELECT id FROM runs ORDER BY created_at, id")]
