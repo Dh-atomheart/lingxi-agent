@@ -98,6 +98,8 @@ def test_streaming_llm_event_reports_duration_and_first_token_latency():
     assert isinstance(ev["duration_ms"], int) and ev["duration_ms"] >= 0
     assert isinstance(ev["ttft_ms"], int) and 0 <= ev["ttft_ms"] <= ev["duration_ms"]
     assert ev["usage"] == {"in": 12, "out": 3}
+    assert ev["context"]["messages"] >= 0
+    assert ev["context"]["chars"] >= len("sys")
 
 
 def test_non_streaming_llm_event_keeps_ttft_unknown_not_zero():

@@ -59,7 +59,9 @@ function runFlowOnEvent(ev){
     const outTok = (u.out == null || !Number.isFinite(Number(u.out))) ? null : Number(u.out);
     RUNFLOW.llms.push({iteration: ev.iteration, stop_reason: ev.stop_reason || (ev.final_answer ? "final" : ""), in: inTok, out: outTok,
       duration_ms: ev.duration_ms == null || !Number.isFinite(Number(ev.duration_ms)) ? null : Number(ev.duration_ms),
-      ttft_ms: ev.ttft_ms == null || !Number.isFinite(Number(ev.ttft_ms)) ? null : Number(ev.ttft_ms)});
+      ttft_ms: ev.ttft_ms == null || !Number.isFinite(Number(ev.ttft_ms)) ? null : Number(ev.ttft_ms),
+      context_messages: ev.context && ev.context.messages != null ? Number(ev.context.messages) : null,
+      context_chars: ev.context && ev.context.chars != null ? Number(ev.context.chars) : null});
   } else if (kind === "done"){
     RUNFLOW.active = false;
     RUNFLOW.ended = Date.now();
@@ -78,10 +80,14 @@ function runFlowOnEvent(ev){
 
 function rfContextSvg(){
   const calls = RUNFLOW.llms;
+  const lastCall = calls[calls.length - 1];
+  const sizeSpan = lastCall && lastCall.context_chars != null
+    ? `<span class="rf-ctx-label">${rfZh() ? "最后发送：" : "last sent: "}${lastCall.context_messages != null ? lastCall.context_messages + (rfZh() ? " 条消息 · " : " messages · ") : ""}${rfNum(lastCall.context_chars)} ${rfZh() ? "字符（字符数，非 token 估算）" : "chars (characters, not a token estimate)"}</span>`
+    : "";
   if (!calls.length) return `<span class="meta">${rfZh() ? "尚无模型调用计数" : "no LLM call counted yet"}</span>`;
   const values = calls.map(c => c.in);
   const known = values.map((v, i) => ({ v: v, i: i })).filter(x => x.v != null);
-  if (!known.length) return `<span class="meta">${rfZh() ? "供应商未回报输入 token" : "provider did not report input tokens"}</span>`;
+  if (!known.length) return `<span class="meta">${rfZh() ? "供应商未回报输入 token" : "provider did not report input tokens"}</span>` + sizeSpan;
   const knownValues = known.map(x => x.v);
   const unknownCount = values.length - knownValues.length;
   const max = Math.max(1, ...knownValues);
@@ -121,7 +127,7 @@ function rfContextSvg(){
       return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2" fill="currentColor"/>`;
     }).join("")}
   </svg>
-  <span class="rf-ctx-label">${rfEsc(label)}</span>`;
+  <span class="rf-ctx-label">${rfEsc(label)}</span>${sizeSpan}`;
 }
 
 function rfFields(){
@@ -212,7 +218,9 @@ function runFlowPatch(){
   text("rf-model-b", f.model);
   ["rf-arrow-1", "rf-arrow-2"].forEach((id) => { const a = q(id); if (a) a.classList.toggle("rf-live", RUNFLOW.active); });
   const ctx = q("rf-context");
-  const ctxSig = (rfZh() ? "zh" : "en") + "|" + RUNFLOW.llms.map(l => l.in == null ? "n" : l.in).join(",");
+  const lastLl = RUNFLOW.llms[RUNFLOW.llms.length - 1] || {};
+  const ctxSig = (rfZh() ? "zh" : "en") + "|" + RUNFLOW.llms.map(l => l.in == null ? "n" : l.in).join(",")
+    + "|" + (lastLl.context_messages == null ? "n" : lastLl.context_messages) + "|" + (lastLl.context_chars == null ? "n" : lastLl.context_chars);
   if (ctx && el._rfCtxSig !== ctxSig){ el._rfCtxSig = ctxSig; ctx.innerHTML = rfContextSvg(); }
   const errText = (!RUNFLOW.active && RUNFLOW.error) ? String(RUNFLOW.error) : "";
   const err = q("rf-error"); if (err){ err.hidden = !errText; if (errText) text("rf-error", errText); }

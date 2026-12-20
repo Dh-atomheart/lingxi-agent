@@ -40,10 +40,11 @@ test("runflow starts per turn and renders only values carried by events", () => 
   on({ kind: "llm", iteration: 1, stop_reason: "tool_use", usage: { in: 120, out: 18 } });
   on({ kind: "tool", tool: "list_events", duration_ms: 12, output: "2 events", call_id: "c1" });
   on({ kind: "text", delta: "Checking your calendar" });
-  on({ kind: "llm", iteration: 2, stop_reason: "end_turn", usage: { in: 340, out: 42 }, duration_ms: 820, ttft_ms: 140 });
+  on({ kind: "llm", iteration: 2, stop_reason: "end_turn", usage: { in: 340, out: 42 }, duration_ms: 820, ttft_ms: 140, context: { messages: 2, chars: 2500 } });
   assert.equal(h.ctx.__runflow.active, true);
   assert.match(h.root.innerHTML, /rf-running/);
   assert.match(h.root.innerHTML, /2 call\(s\)/);
+  assert.match(h.root.innerHTML, /last sent: 2 messages · 2\.5k chars \(characters, not a token estimate\)/);
   assert.match(h.root.innerHTML, /2 call\(s\) · end_turn · 820ms · first token 140ms/);
   assert.match(h.root.innerHTML, /1 tool call\(s\) · list_events · last 12ms/);
   on({ kind: "done", reply: "You have 2 meetings.", iterations: 2, latency_ms: 1500, model: "claude-test", usage: { in: 340, out: 42 } });

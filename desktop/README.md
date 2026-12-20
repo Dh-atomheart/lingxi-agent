@@ -127,6 +127,11 @@ events both chat paths already emit. It does not claim a context-window
 percentage the backend cannot measure; richer context layers (system/memory/
 history/tool results) and provider fallback timelines need trace enrichment
 before they can be shown honestly.
+Each `llm` event also carries `context: {messages, chars}` measured from the
+exact system prompt + serialized working-memory messages sent to that call;
+the card shows the last call's message count/character size explicitly marked
+as characters, not a token estimate. Layered token counts still need backend
+context accounting.
 
 ## Tests and checks
 

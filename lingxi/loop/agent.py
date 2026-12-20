@@ -19,6 +19,7 @@ End-loop guardrails (the orange box's exit conditions):
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -188,6 +189,8 @@ def run_loop(
         if trim is not None and iteration > 1:
             trim(messages)
 
+        sent_messages = len(messages)
+        sent_chars = len(system) + sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
         # ---- reason: one LLM call with the current working memory
         response = None
         llm_started = time.perf_counter()
@@ -223,7 +226,8 @@ def run_loop(
         notify("llm", {"iteration": iteration, "stop_reason": response.stop_reason,
                        "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
                        "duration_ms": int((llm_done - llm_started) * 1000),
-                       "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None})
+                       "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
+                       "context": {"messages": sent_messages, "chars": sent_chars}})
 
         # the assistant's turn (text and/or tool requests) joins working memory
         messages.append({"role": "assistant", "content": response.content})
