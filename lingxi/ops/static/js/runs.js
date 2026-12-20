@@ -38,6 +38,22 @@ function savedDaemonRun(){
   try { return JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null"); } catch(e){ return null; }
 }
 
+function maybeNotifyRun(run){
+  if (!run || !window.lingxiDaemonMode || typeof document === "undefined" || !document.hidden) return;
+  const internals = window.__TAURI_INTERNALS__;
+  if (!internals || typeof internals.invoke !== "function") return;
+  const zh = typeof langZh === "function" && langZh();
+  const failed = run.status === "error" || run.status === "interrupted";
+  const title = zh ? (failed ? "Lingxi 运行需要处理" : "Lingxi 回复已就绪")
+    : (failed ? "Lingxi run needs attention" : "Lingxi reply ready");
+  // Fixed generic copy only: no prompt/reply/token ever enters a notification.
+  const body = zh ? (failed ? "打开 Lingxi 查看错误详情。" : "打开 Lingxi 查看回复。")
+    : (failed ? "Open Lingxi to see what went wrong." : "Open Lingxi to read the reply.");
+  try {
+    Promise.resolve(internals.invoke("notify_run", { title: title, body: body })).catch(() => {});
+  } catch(e){ /* notification is best-effort when the OS blocks it */ }
+}
+
 async function runSubmit(text, idemKey){
   const res = await fetch("/api/v1/runs", {
     method: "POST",
@@ -169,6 +185,7 @@ async function runConsume(runId, pending, signal){
         applyStreamEvent(pending, doneEv);
         if (typeof tellWatchers === "function") tellWatchers(doneEv);
       }
+      if (typeof maybeNotifyRun === "function") maybeNotifyRun(batch.run);
       return batch.run;
     }
   }

@@ -400,3 +400,31 @@ test("a pending-key hint from another session does zero network work on reload",
   assert.equal(h.ctx.CHAT.length, 0);
   assert.equal(h.store.has("lingxi-active-run"), true, "session A's hint stays for session A");
 });
+
+test("hidden daemon run completion invokes native notification with generic copy only", async () => {
+  const calls = [];
+  const h = harness(async () => {
+    return reply(200, {
+      ok: true, run: { id: "run_8888888888888888", status: "done", terminal: true },
+      events: [{ seq: 1, kind: "done", reply: "secret reply text" }], last_seq: 1,
+    });
+  });
+  h.ctx.lingxiDaemonMode = true;
+  h.ctx.__TAURI_INTERNALS__ = { invoke: (cmd, args) => { calls.push({ cmd, args }); return Promise.resolve(); } };
+  h.ctx.document = { hidden: false };
+  h.ctx.maybeNotifyRun({ status: "done" });
+  assert.equal(calls.length, 0, "foreground completion must not spam");
+  h.ctx.document.hidden = true;
+  h.ctx.maybeNotifyRun({ status: "done" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, "notify_run");
+  assert.match(calls[0].args.title, /Lingxi/);
+  assert.equal(Object.keys(calls[0].args).sort().join(","), "body,title");
+  assert.doesNotMatch(JSON.stringify(calls[0].args), /secret reply text/);
+  h.ctx.maybeNotifyRun({ status: "error" });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].args.title, /attention/);
+  h.ctx.lingxiDaemonMode = false;
+  h.ctx.maybeNotifyRun({ status: "error" });
+  assert.equal(calls.length, 2, "plain dashboard never invokes native IPC");
+});

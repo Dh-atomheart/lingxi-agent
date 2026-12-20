@@ -100,6 +100,14 @@ not exposed on the desktop daemon (`POST /api/query` returns 403
 `sql_console_disabled` after auth; unauthenticated requests remain 401), and
 the desktop UI hides that tab.
 
+Native completion notifications: when a daemon run reaches a terminal state
+while the page is hidden, `runs.js` calls the local Tauri command
+`notify_run(title, body)` (best-effort). The copy is fixed generic status text
+("reply ready" / "run needs attention") and never includes prompts, replies,
+tool output or tokens; visible windows do not trigger notifications. Rust
+validates title 1-80 and body 1-240 characters. OS toast delivery is
+best-effort and still requires live OS-level acceptance.
+
 Overview also carries the Round 4 research-preview run-flow card
 (`lingxi/ops/static/js/runflow.js`): Gateway → LLM ⇄ Tools → Provider/model
 plus an input-token sparkline per LLM call, built only from the observer
