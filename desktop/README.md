@@ -20,12 +20,16 @@ and orderly shutdown of a daemon it started.
   named-mutex guard allows one window per session; a second launch restores
   and focuses `Lingxi` and exits without spawning.
 
-The shell now lives in the system tray. Closing the window hides it and keeps
-the shell and an owned daemon alive (active durable runs continue); clicking
-the tray icon or choosing "Open Lingxi" restores the window, and launching the
-exe again also restores/focuses the existing hidden window. The tray menu's
-"Quit Lingxi" calls `app.exit(0)`, which goes through the same owned-daemon
-shutdown path; use it when you want to end Lingxi rather than minimize it.
+When the OS registers the tray icon, the shell lives in the system tray.
+Closing the window then hides it and keeps the shell and an owned daemon alive
+(active durable runs continue); clicking the tray icon or choosing "Open
+Lingxi" restores the window, and launching the exe again also restores/focuses
+the existing hidden window. The tray menu's "Quit Lingxi" calls `app.exit(0)`,
+which goes through the same owned-daemon shutdown path; use it when you want
+to end Lingxi rather than minimize it. If registration fails, closing the
+window performs a normal exit instead of hiding with no visible tray entry;
+that exit still gracefully stops an owned daemon (deferred when a run is
+active).
 The tray menu also has a checked **Start Lingxi at login** item backed by
 Tauri's autostart plugin: it reflects the per-user startup registration and
 toggles it on click (a failure to change it is logged to stderr and does not
@@ -156,7 +160,8 @@ patches, timing/context/tool/route rendering and error/terminal states.
 On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
 if the notification area did not register it, stderr receives an explicit
 `tray icon was not registered` diagnostic instead of silently claiming success.
-Ctrl+Shift+L and relaunching the exe still restore the hidden window.
+While the window is merely minimized, Ctrl+Shift+L and relaunching the exe
+still restore it; with failed registration a window close exits cleanly.
 - The token is obtained by the shell via an authenticated nonce endpoint and
   never placed in a URL. Only the one-time, 90-second, single-use nonce is in
   the initial URL/history; after load the page keeps the token in

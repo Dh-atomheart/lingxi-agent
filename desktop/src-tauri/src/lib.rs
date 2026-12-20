@@ -3,6 +3,7 @@
 pub mod link;
 
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -161,6 +162,10 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+static TRAY_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+fn should_hide_on_close(tray_registered: bool) -> bool { tray_registered }
+
 fn allowed_navigation(target: &tauri::Url, daemon_port: u16) -> bool {
     // Only navigate inside this window's own daemon origin. Other loopback
     // ports are different origins and must never inherit window capabilities.
@@ -225,9 +230,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     // explicitly (fresh Windows 11 profiles can leave icons passive/hidden).
     tray.set_visible(true)?;
     match tray.rect() {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => { TRAY_REGISTERED.store(true, Ordering::Relaxed); }
         Ok(None) => eprintln!(
-            "lingxi: tray icon was not registered with the system notification area; hotkey Ctrl+Shift+L still restores the window"
+            "lingxi: tray icon was not registered with the system notification area; closing the window will exit Lingxi (use Ctrl+Shift+L while minimized)"
         ),
         Err(error) => eprintln!("lingxi: could not verify tray icon registration: {error}"),
     }
@@ -269,11 +274,14 @@ pub fn run() {
         )
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Closing the window keeps Lingxi resident: the tray reopens it,
-                // and an active durable run keeps going. Quit from the tray menu
-                // exits the shell, which then cleanly stops an owned daemon.
-                api.prevent_close();
-                let _ = window.hide();
+                // Hide to tray only when the OS actually registered the tray
+                // icon; otherwise a hidden shell with no visible tray entry
+                // would be confusing. Normal close still runs our Exit cleanup
+                // (owned daemon shutdown, deferred while a run is active).
+                if should_hide_on_close(TRAY_REGISTERED.load(Ordering::Relaxed)) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .setup(move |app| {
@@ -376,5 +384,17 @@ mod navigation_tests {
         assert!(!allowed_navigation(&url("https://127.0.0.1:5123/"), 5123));
         assert!(!allowed_navigation(&url("https://example.com/"), 5123));
         assert!(!allowed_navigation(&url("http://127.0.0.1/"), 5123));
+    }
+}
+
+
+#[cfg(test)]
+mod close_policy_tests {
+    use super::should_hide_on_close;
+
+    #[test]
+    fn close_to_tray_only_when_the_tray_is_registered() {
+        assert!(should_hide_on_close(true));
+        assert!(!should_hide_on_close(false));
     }
 }
