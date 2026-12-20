@@ -45,7 +45,7 @@ test("runflow starts per turn and renders only values carried by events", () => 
   assert.match(h.root.innerHTML, /rf-running/);
   assert.match(h.root.innerHTML, /2 call\(s\)/);
   assert.match(h.root.innerHTML, /2 call\(s\) · end_turn · 820ms · first token 140ms/);
-  assert.match(h.root.innerHTML, /1 tool call\(s\) · last 12ms/);
+  assert.match(h.root.innerHTML, /1 tool call\(s\) · list_events · last 12ms/);
   on({ kind: "done", reply: "You have 2 meetings.", iterations: 2, latency_ms: 1500, model: "claude-test", usage: { in: 340, out: 42 } });
 
   assert.equal(h.ctx.__runflow.active, false);
@@ -150,7 +150,7 @@ test("tool status summary exposes failures and marks duration as last, not total
   on({ kind: "tool", tool: "b", output: "Error: denied", duration_ms: 17 });
   on({ kind: "done", reply: "x" });
   const html = h.ctx.runFlowCard();
-  assert.match(html, /2 tool call\(s\) · 1 failed\/denied · last 17ms/);
+  assert.match(html, /2 tool call\(s\) · b · 1 failed\/denied · last 17ms/);
 });
 
 test("a done event carrying both error and reply shows only the error state", () => {

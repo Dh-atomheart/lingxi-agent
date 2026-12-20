@@ -136,7 +136,7 @@ function rfFields(){
     : (rfZh() ? "等待闸门决定" : "waiting for gate decision");
   const failedTools = RUNFLOW.tools.filter(t => t.status === "denied" || t.status === "error").length;
   const toolLine = RUNFLOW.tools.length
-    ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
+    ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${lastTool && lastTool.tool ? " · " + lastTool.tool : ""}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
     : (rfZh() ? "尚未调用工具" : "no tool call yet");
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
   const latency = RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "";

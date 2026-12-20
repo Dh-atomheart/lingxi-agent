@@ -56,7 +56,7 @@ test("live patches keep the same status/SVG/stream nodes and append text increme
   assert.equal(stream.children.length, 1);
   assert.match(ctx.innerHTML, /<circle /);
   assert.equal(h.nodes.get("rf-arrow-1").classList.live, true);
-  assert.equal(h.nodes.get("rf-tool").textContent, "1 tool call(s) · last 14ms");
+  assert.equal(h.nodes.get("rf-tool").textContent, "1 tool call(s) · calendar · last 14ms");
   assert.equal(h.root.innerHTML, "untouched", "never replaces the whole card innerHTML");
 
   on({ kind: "text", delta: " world" });
