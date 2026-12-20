@@ -9,7 +9,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_notification::NotificationExt;
 
 /// One desktop window per user session. A second launch restores/focuses the
 /// existing window and exits before touching discovery or spawning anything.
@@ -174,31 +173,6 @@ fn focus_composer(app: &AppHandle) {
     }
 }
 
-fn notification_payload(title: String, body: String) -> Result<(String, String), String> {
-    let title = title.trim().to_string();
-    let body = body.trim().to_string();
-    if title.is_empty() || title.chars().count() > 80 {
-        return Err("notification title must be 1-80 characters".into());
-    }
-    if body.is_empty() || body.chars().count() > 240 {
-        return Err("notification body must be 1-240 characters".into());
-    }
-    Ok((title, body))
-}
-
-#[tauri::command]
-fn notify_run(app: AppHandle, title: String, body: String) -> Result<(), String> {
-    // Called only by the local page for a terminal daemon run while hidden.
-    // The body is fixed UI copy, never a reply/message or credential.
-    let (title, body) = notification_payload(title, body)?;
-    app.notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-        .map_err(|error| format!("notification unavailable: {error}"))
-}
-
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Lingxi", true, None::<&str>)?;
     let login_on = app.autolaunch().is_enabled().unwrap_or(false);
@@ -268,7 +242,6 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![notify_run])
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -370,17 +343,3 @@ pub fn run() {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::notification_payload;
-
-    #[test]
-    fn notification_payload_trims_and_limits_text() {
-        assert!(notification_payload(" Lingxi ".into(), " Reply ready ".into()).is_ok());
-        assert!(notification_payload("".into(), "body".into()).is_err());
-        assert!(notification_payload("title".into(), " ".into()).is_err());
-        assert!(notification_payload("x".repeat(81), "body".into()).is_err());
-        assert!(notification_payload("title".into(), "x".repeat(241)).is_err());
-        assert!(notification_payload("x".repeat(80), "x".repeat(240)).is_ok());
-    }
-}

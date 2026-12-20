@@ -1,0 +1,9 @@
+{
+  "identifier": "desktop-notifications",
+  "description": "Allow native completion notifications only for the authenticated loopback dashboard page on the main window.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": ["notification:default"]
+}

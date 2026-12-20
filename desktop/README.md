@@ -101,12 +101,14 @@ not exposed on the desktop daemon (`POST /api/query` returns 403
 the desktop UI hides that tab.
 
 Native completion notifications: when a daemon run reaches a terminal state
-while the page is hidden, `runs.js` calls the local Tauri command
-`notify_run(title, body)` (best-effort). The copy is fixed generic status text
+while the page is hidden, `runs.js` invokes the notification plugin command
+`plugin:notification|notify` (best-effort). A dedicated capability grants
+`notification:default` only for the loopback `http://127.0.0.1:*` main-window
+origin; no shell/filesystem permission is granted. The copy is fixed generic status text
 ("reply ready" / "run needs attention") and never includes prompts, replies,
 tool output or tokens; visible windows do not trigger notifications. Rust
-validates title 1-80 and body 1-240 characters. OS toast delivery is
-best-effort and still requires live OS-level acceptance.
+plugin shows the notification; JS clamps fixed copy to 80/240 characters. OS
+toast delivery is best-effort and still requires visual OS-level acceptance.
 
 Overview also carries the Round 4 research-preview run-flow card
 (`lingxi/ops/static/js/runflow.js`): Gateway → LLM ⇄ Tools → Provider/model

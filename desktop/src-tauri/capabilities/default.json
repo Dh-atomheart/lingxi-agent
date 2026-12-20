@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Main window only. The page has no Tauri IPC commands and runs no shell code.",
+  "description": "Main window only, core IPC and local page capabilities; no shell/filesystem/network plugin permissions.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

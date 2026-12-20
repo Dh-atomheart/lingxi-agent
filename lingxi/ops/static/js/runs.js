@@ -50,7 +50,8 @@ function maybeNotifyRun(run){
   const body = zh ? (failed ? "打开 Lingxi 查看错误详情。" : "打开 Lingxi 查看回复。")
     : (failed ? "Open Lingxi to see what went wrong." : "Open Lingxi to read the reply.");
   try {
-    Promise.resolve(internals.invoke("notify_run", { title: title, body: body })).catch(() => {});
+    const opts = { title: title.slice(0, 80), body: body.slice(0, 240) };
+    Promise.resolve(internals.invoke("plugin:notification|notify", { options: opts })).catch(() => {});
   } catch(e){ /* notification is best-effort when the OS blocks it */ }
 }
 

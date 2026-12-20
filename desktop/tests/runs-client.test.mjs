@@ -417,13 +417,14 @@ test("hidden daemon run completion invokes native notification with generic copy
   h.ctx.document.hidden = true;
   h.ctx.maybeNotifyRun({ status: "done" });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, "notify_run");
-  assert.match(calls[0].args.title, /Lingxi/);
-  assert.equal(Object.keys(calls[0].args).sort().join(","), "body,title");
+  assert.equal(calls[0].cmd, "plugin:notification|notify");
+  assert.match(calls[0].args.options.title, /Lingxi/);
+  assert.equal(Object.keys(calls[0].args).sort().join(","), "options");
+  assert.equal(Object.keys(calls[0].args.options).sort().join(","), "body,title");
   assert.doesNotMatch(JSON.stringify(calls[0].args), /secret reply text/);
   h.ctx.maybeNotifyRun({ status: "error" });
   assert.equal(calls.length, 2);
-  assert.match(calls[1].args.title, /attention/);
+  assert.match(calls[1].args.options.title, /attention/);
   h.ctx.lingxiDaemonMode = false;
   h.ctx.maybeNotifyRun({ status: "error" });
   assert.equal(calls.length, 2, "plain dashboard never invokes native IPC");
