@@ -224,6 +224,13 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     // Retain the handle with the menu item and ask the OS to show it
     // explicitly (fresh Windows 11 profiles can leave icons passive/hidden).
     tray.set_visible(true)?;
+    match tray.rect() {
+        Ok(Some(_)) => {}
+        Ok(None) => eprintln!(
+            "lingxi: tray icon was not registered with the system notification area; hotkey Ctrl+Shift+L still restores the window"
+        ),
+        Err(error) => eprintln!("lingxi: could not verify tray icon registration: {error}"),
+    }
     app.manage(TrayItems { _tray: tray, login });
     Ok(())
 }

@@ -152,6 +152,11 @@ patches, timing/context/tool/route rendering and error/terminal states.
   plugin through a loopback-scoped capability; live IPC resolved, but the
   Windows toast visually still needs OS-level acceptance. See
   `desktop-research/swarm/BACKLOG.md`.
+
+On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
+if the notification area did not register it, stderr receives an explicit
+`tray icon was not registered` diagnostic instead of silently claiming success.
+Ctrl+Shift+L and relaunching the exe still restore the hidden window.
 - The token is obtained by the shell via an authenticated nonce endpoint and
   never placed in a URL. Only the one-time, 90-second, single-use nonce is in
   the initial URL/history; after load the page keeps the token in
