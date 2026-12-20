@@ -56,7 +56,9 @@ function runFlowOnEvent(ev){
     const u = ev.usage || {};
     const inTok = (u.in == null || !Number.isFinite(Number(u.in))) ? null : Number(u.in);
     const outTok = (u.out == null || !Number.isFinite(Number(u.out))) ? null : Number(u.out);
-    RUNFLOW.llms.push({iteration: ev.iteration, stop_reason: ev.stop_reason || (ev.final_answer ? "final" : ""), in: inTok, out: outTok});
+    RUNFLOW.llms.push({iteration: ev.iteration, stop_reason: ev.stop_reason || (ev.final_answer ? "final" : ""), in: inTok, out: outTok,
+      duration_ms: Number.isFinite(Number(ev.duration_ms)) ? Number(ev.duration_ms) : null,
+      ttft_ms: ev.ttft_ms == null || !Number.isFinite(Number(ev.ttft_ms)) ? null : Number(ev.ttft_ms)});
   } else if (kind === "done"){
     RUNFLOW.active = false;
     RUNFLOW.ended = Date.now();
@@ -125,7 +127,7 @@ function rfFields(){
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
   const latency = RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "";
   const llmLine = RUNFLOW.llms.length
-    ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + lastLl.stop_reason : ""}`
+    ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + lastLl.stop_reason : ""}${lastLl && lastLl.duration_ms != null ? " · " + lastLl.duration_ms + "ms" + (lastLl.ttft_ms != null ? (rfZh() ? " · 首字 " : " · first token ") + lastLl.ttft_ms + "ms" : "") : ""}`
     : (rfZh() ? "等待首次模型调用" : "waiting for first LLM call");
   return {status, statusText, gateLine, toolLine, model, latency, llmLine};
 }
