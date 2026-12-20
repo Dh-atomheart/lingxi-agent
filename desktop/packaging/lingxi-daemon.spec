@@ -1,11 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_data_files
 
-datas = []
+datas = collect_data_files('lingxi')
 binaries = []
 hiddenimports = []
-tmp_ret = collect_all('lingxi')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
