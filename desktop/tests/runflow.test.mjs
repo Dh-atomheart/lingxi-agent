@@ -191,3 +191,13 @@ test("more than six calls still lists every input-token value in the context lab
   assert.match(html, /input tokens by LLM call: 100 → 200 → 150 → 900 → 300 → 310 → 320 → 330 \(8 calls\)/);
   assert.match(html, /900/, "middle peak is not hidden by first/last summary");
 });
+
+test("a route event recorded by runflow is visible in the gateway/gate summary", () => {
+  const h = harness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("route me", "daemon");
+  on({ kind: "gate", decision: "retrieve" });
+  on({ kind: "route", target: "full", workflow: "triage", reason: "needs tools" });
+  on({ kind: "done", reply: "ok" });
+  assert.match(h.ctx.runFlowCard(), /Memory gate · retrieve · route triage/);
+});

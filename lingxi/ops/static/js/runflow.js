@@ -131,9 +131,11 @@ function rfFields(){
     running: rfZh() ? "运行中" : "running", error: rfZh() ? "出错" : "error",
     done: rfZh() ? "已完成" : "done", idle: rfZh() ? "空闲" : "idle",
   }[status];
-  const gateLine = RUNFLOW.gate
+  const routeName = RUNFLOW.route && (RUNFLOW.route.workflow || RUNFLOW.route.target);
+  const routeSuffix = routeName ? (rfZh() ? ` · 路由 ${routeName}` : ` · route ${routeName}`) : "";
+  const gateLine = (RUNFLOW.gate
     ? `${rfZh() ? "记忆闸门" : "Memory gate"} · ${RUNFLOW.gate.decision || "?"}`
-    : (rfZh() ? "等待闸门决定" : "waiting for gate decision");
+    : (rfZh() ? "等待闸门决定" : "waiting for gate decision")) + routeSuffix;
   const failedTools = RUNFLOW.tools.filter(t => t.status === "denied" || t.status === "error").length;
   const toolLine = RUNFLOW.tools.length
     ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${lastTool && lastTool.tool ? " · " + lastTool.tool : ""}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
