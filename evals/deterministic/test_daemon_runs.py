@@ -467,3 +467,35 @@ def test_legacy_stream_rejects_malformed_inputs_and_runs_surface_limits(tmp_path
         server.server_close()
         thread.join(timeout=5)
         manager.stop()
+
+
+def test_retention_prunes_oldest_terminal_runs_and_their_events(tmp_path, monkeypatch):
+    from lingxi.daemon import runs as runs_module
+
+    monkeypatch.setattr(runs_module, "MAX_RETAINED_RUNS", 2)
+    calls: list[str] = []
+    manager = RunManager(tmp_path / "home", runner=_echo_runner(calls=calls)).start()
+    ids = []
+    try:
+        for index in range(4):
+            run, _ = manager.submit(f"m{index}", f"retention-{index}")
+            ids.append(run["id"])
+            assert _wait(lambda rid=run["id"]: manager.get(rid)["status"] == "done")
+        check = sqlite3.connect(tmp_path / "home" / "daemon_runs.db")
+        try:
+            kept = [row[0] for row in check.execute("SELECT id FROM runs ORDER BY created_at, id")]
+            old_events = check.execute(
+                "SELECT COUNT(*) FROM run_events WHERE run_id=?", (ids[0],)
+            ).fetchone()[0]
+            kept_events = check.execute(
+                "SELECT COUNT(*) FROM run_events WHERE run_id=?", (ids[-1],)
+            ).fetchone()[0]
+        finally:
+            check.close()
+    finally:
+        manager.stop(timeout=2)
+        manager.close()
+    assert calls == ["m0", "m1", "m2", "m3"]
+    assert ids[0] not in kept and ids[1] not in kept
+    assert kept == ids[2:] or set(kept) == set(ids[2:])
+    assert old_events == 0 and kept_events > 0

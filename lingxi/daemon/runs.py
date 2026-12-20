@@ -27,6 +27,8 @@ _ID = re.compile(r"^run_[0-9a-f]{16,32}$")
 MAX_MESSAGE_CHARS = 100_000
 MAX_IDEMPOTENCY_KEY = 128
 MAX_ACTIVE_RUNS = 16
+# Keep recent terminal history bounded; active/queued runs are never pruned.
+MAX_RETAINED_RUNS = 500
 
 
 class RunError(Exception):
@@ -127,6 +129,7 @@ class RunManager:
                 """
             )
             self._db.commit()
+            self._prune_retained_locked()
 
     def _recover_on_open(self) -> None:
         """Truthful crash recovery: anything not terminal is interrupted."""
@@ -444,7 +447,24 @@ class RunManager:
             (status, _utc(), error, json.dumps(final, ensure_ascii=False, default=str) if final is not None else None, run_id),
         )
         self._db.commit()
+        self._prune_retained_locked()
         self._cond.notify_all()
+
+    def _prune_retained_locked(self) -> None:
+        """Bound terminal history and its events; never touch active work."""
+        rows = self._db.execute(
+            "SELECT id FROM runs WHERE status IN ('done','error','cancelled','interrupted') "
+            "ORDER BY COALESCE(finished_at, created_at) DESC, rowid DESC"
+        ).fetchall()
+        stale = [row["id"] for row in rows[MAX_RETAINED_RUNS:]]
+        if not stale:
+            return
+        for start in range(0, len(stale), 400):
+            chunk = stale[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            self._db.execute(f"DELETE FROM run_events WHERE run_id IN ({marks})", chunk)
+            self._db.execute(f"DELETE FROM runs WHERE id IN ({marks})", chunk)
+        self._db.commit()
 
     def _public_run(self, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         item = dict(row)

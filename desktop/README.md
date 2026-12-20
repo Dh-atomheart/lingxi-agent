@@ -81,11 +81,15 @@ message text is not stored in the `runs` table (only a SHA-256 hash for
 idempotency checks); assistant replies, tool output and events are persisted
 in `run_events`/`final_json` for reconnect and are protected by a private
 DACL (Windows) / mode 0600 (POSIX) on the DB, WAL and SHM files. Requests are
-capped at 1,000,000 body bytes and 100,000 message characters; above 16
-queued/running runs a new submit returns 429 `too_many_runs`; a daemon that is
-stopping returns 503 `unavailable`. Malformed legacy `/api/chat/stream` bodies
-return 400 JSON before any SSE headers; an empty message returns the old SSE
-`done` error.
+  capped at 1,000,000 body bytes and 100,000 message characters; above 16
+  queued/running runs a new submit returns 429 `too_many_runs`; a daemon that is
+  stopping returns 503 `unavailable`. Malformed legacy `/api/chat/stream` bodies
+  return 400 JSON before any SSE headers; an empty message returns the old SSE
+  `done` error.
+  Terminal run history is bounded to the most recent **500** finished runs;
+  older terminal runs and their `run_events` rows are pruned (queued/running
+  work is never pruned). SQLite/WAL free pages are not guaranteed wiped by
+  logical delete, so retention is a growth bound, not secure erasure.
 
 In daemon mode the dashboard now uses this API directly (`js/runs.js`):
 each send is idempotent, the page reads events by cursor, and an
