@@ -40,6 +40,8 @@ function savedDaemonRun(){
 
 function maybeNotifyRun(run){
   if (!run || !window.lingxiDaemonMode || typeof document === "undefined" || !document.hidden) return;
+  // The user asked to cancel this run: never announce it as a ready reply.
+  if (run.status === "cancelled") return;
   const internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== "function") return;
   const zh = typeof langZh === "function" && langZh();
@@ -314,6 +316,7 @@ async function resumeDaemonRun(){
         applyStreamEvent(pending, doneEv);
         if (typeof tellWatchers === "function") tellWatchers(doneEv);
       }
+      if (typeof maybeNotifyRun === "function") maybeNotifyRun(run);
     } catch(e){
       const why = "Error: " + ((e && e.message) || String(e));
       Object.assign(pending, {pending: false, reply: why});

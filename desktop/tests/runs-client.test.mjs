@@ -425,6 +425,8 @@ test("hidden daemon run completion invokes native notification with generic copy
   h.ctx.maybeNotifyRun({ status: "error" });
   assert.equal(calls.length, 2);
   assert.match(calls[1].args.options.title, /attention/);
+  h.ctx.maybeNotifyRun({ status: "cancelled" });
+  assert.equal(calls.length, 2, "explicitly cancelled runs do not notify as ready/attention");
   h.ctx.lingxiDaemonMode = false;
   h.ctx.maybeNotifyRun({ status: "error" });
   assert.equal(calls.length, 2, "plain dashboard never invokes native IPC");
