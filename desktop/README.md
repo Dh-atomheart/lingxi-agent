@@ -103,8 +103,10 @@ the desktop UI hides that tab.
 Native completion notifications: when a daemon run reaches a terminal state
 while the page is hidden, `runs.js` invokes the notification plugin command
 `plugin:notification|notify` (best-effort). A dedicated capability grants
-`notification:default` only for the loopback `http://127.0.0.1:*` main-window
-origin; no shell/filesystem permission is granted. The copy is fixed generic status text
+`notification:default` for loopback `http://127.0.0.1:*`; the main webview also
+blocks navigation away from its own `http://127.0.0.1:<daemon-port>` origin,
+so another local service cannot inherit window capabilities. No shell or
+filesystem permission is granted. The copy is fixed generic status text
 ("reply ready" / "run needs attention") and never includes prompts, replies,
 tool output or tokens; visible windows do not trigger notifications. Rust
 plugin shows the notification; JS clamps fixed copy to 80/240 characters. OS

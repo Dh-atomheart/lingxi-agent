@@ -161,6 +161,14 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn allowed_navigation(target: &tauri::Url, daemon_port: u16) -> bool {
+    // Only navigate inside this window's own daemon origin. Other loopback
+    // ports are different origins and must never inherit window capabilities.
+    target.scheme() == "http"
+        && target.host_str() == Some("127.0.0.1")
+        && target.port() == Some(daemon_port)
+}
+
 fn focus_composer(app: &AppHandle) {
     show_main_window(app);
     if let Some(window) = app.get_webview_window("main") {
@@ -291,6 +299,7 @@ pub fn run() {
                             .min_inner_size(960.0, 640.0)
                             .center()
                             .data_directory(data_dir.clone())
+                            .on_navigation(move |target| allowed_navigation(target, found.port))
                             .build()?;
                         Ok(())
                     })();
@@ -343,3 +352,22 @@ pub fn run() {
     });
 }
 
+
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::allowed_navigation;
+
+    fn url(s: &str) -> tauri::Url { s.parse().unwrap() }
+
+    #[test]
+    fn navigation_is_limited_to_the_owned_daemon_origin() {
+        assert!(allowed_navigation(&url("http://127.0.0.1:5123/"), 5123));
+        assert!(allowed_navigation(&url("http://127.0.0.1:5123/?session=x#data"), 5123));
+        assert!(!allowed_navigation(&url("http://127.0.0.1:5124/"), 5123));
+        assert!(!allowed_navigation(&url("http://localhost:5123/"), 5123));
+        assert!(!allowed_navigation(&url("https://127.0.0.1:5123/"), 5123));
+        assert!(!allowed_navigation(&url("https://example.com/"), 5123));
+        assert!(!allowed_navigation(&url("http://127.0.0.1/"), 5123));
+    }
+}
