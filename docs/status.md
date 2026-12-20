@@ -40,6 +40,21 @@ publishes to PyPI and opens the matching GitHub Release; that has not happened.
 `test_design_system.py` keeps it from drifting. See
 [context/design-system.md](context/design-system.md).
 
+## Desktop
+
+The supported 1.0 desktop runtime is the Tauri shell plus the local source or
+venv Python daemon (Decision B, 2026-12-20). The PyInstaller frozen sidecar
+is an experimental prototype: the shell never selects it, and its 84–93 s
+cold startup is not a 1.0 release gate.
+
+Live tray clicks, Start at login, and Windows Toast/AUMID acceptance need a
+clean interactive single-user Windows desktop or VM. The automation host
+rejects `Shell_NotifyIconW(NIM_ADD)` with `E_FAIL` even from a raw Win32
+probe, so those cases stay blocked there. Natural-model Overview E2E needs an
+isolated home plus an explicitly injected test key; without one the claim
+stays limited to fake-model/component coverage. Follow
+[desktop/ACCEPTANCE.md](../desktop/ACCEPTANCE.md) and record real evidence.
+
 ## Known broken
 
 Each of these was hit for real. The issue tracker starts empty with this

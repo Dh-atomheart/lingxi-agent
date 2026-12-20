@@ -5,6 +5,12 @@ record for the new top-level `lingxi/daemon/` package required by
 [conventions §2](../context/conventions.md). Research notes live outside the
 tracked tree in the ignored `desktop-research/` checkout.
 
+Runtime decision (2026-12-20, Decision B): 1.0 supports the Tauri shell with
+the local source or venv Python daemon. The PyInstaller frozen sidecar stays
+an experimental prototype, is never selected by the shell and is not a 1.0
+release gate. Live evidence rules are in
+[desktop/ACCEPTANCE.md](../../desktop/ACCEPTANCE.md).
+
 ## Problem
 
 `lingxi dashboard` is a browser page served by a stdlib HTTP server. It also
@@ -156,9 +162,11 @@ Make the Python process the product boundary and the desktop window a client.
   main-window loopback http://127.0.0.1:* with `notification:default` only;
   hidden terminal daemon runs send fixed generic copy (no reply/prompt/token),
   cancelled runs never notify. Live IPC resolved; Windows toast visual
-  acceptance and signed updates remain. PyInstaller sidecar is a functional
-  prototype (71 MB) but cold startup ~84 s before Python entry blocks release;
-  source Python daemon remains the supported launch path.
+  acceptance and signed updates remain. Under Decision B the PyInstaller
+  sidecar (71 MB) is an experimental prototype and not a 1.0 blocker; its
+  measured 84–93 s cold startup before Python entry is a separate
+  optimization task. The supported launch path is the source/venv Python
+  daemon.
 - Phase 2: run-flow and context-growth views driven by recorded turn events,
   plus desktop-only quick ask, push-to-talk and brief notifications.
 

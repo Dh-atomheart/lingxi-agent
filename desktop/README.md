@@ -5,6 +5,17 @@ the daemon's existing dashboard; this crate owns only window creation, daemon
 discovery/launch, an authenticated readiness probe, a one-time bootstrap nonce
 and orderly shutdown of a daemon it started.
 
+## Supported 1.0 runtime
+
+The supported desktop launch for 1.0 is the Tauri shell with a local source
+checkout or venv Python daemon. The user needs the repository and a working
+`.venv` (or `LINGXI_PYTHON` pointing at a suitable interpreter). This is a
+source-checkout desktop runtime, not a signed consumer installer.
+
+The PyInstaller frozen sidecar is an experimental prototype. The shell never
+selects it, and its cold startup time is not a 1.0 release gate. The live
+acceptance checklist and evidence rules are in [ACCEPTANCE.md](ACCEPTANCE.md).
+
 ## What is here
 
 - `src-tauri/src/link.rs` — read `daemon.json`, mirror Python's home rules,
@@ -53,6 +64,8 @@ not a separate hidden window or unauthenticated command path.
   bootstrap; run with `node --test desktop/tests/daemon-client.test.mjs`.
 
 ## Run in a checkout (Windows)
+
+This is the supported 1.0 runtime.
 
 ```bash
 export LINGXI_HOME="$PWD/desktop-research/swarm/e2e/dev-home"     # use an isolated home while developing
@@ -149,10 +162,12 @@ patches, timing/context/tool/route rendering and error/terminal states.
 
 ## Current deliberate limits
 
-- Source-checkout launch is still the supported path. A PyInstaller onedir
-  sidecar prototype exists under `packaging/` and passes frozen health/auth/
-  shutdown tests, but its cold startup (~84–93 s before Python entry) is not
-  release-acceptable; there is no signed installer or updater yet.
+- The supported 1.0 runtime is the Tauri shell plus the local source/venv
+  Python daemon (Decision B, 2026-12-20). Users need the repository and a
+  working Python environment; there is no signed one-click installer or
+  updater yet. The experimental PyInstaller onedir prototype under
+  `packaging/` is not selected by the shell and its cold startup is not a 1.0
+  release gate.
 - Closing the window hides the shell to the tray; the owned daemon and active
   durable runs keep going. Ctrl+Shift+L restores the window and focuses the
   visible composer. Tray menu click/Quit and the checked Start-at-login toggle
@@ -160,8 +175,10 @@ patches, timing/context/tool/route rendering and error/terminal states.
   rejected `NIM_ADD` even from a raw external Win32 probe; verify on a normal
   single-Explorer desktop. Native completion notifications invoke the Tauri
   plugin through a loopback-scoped capability; live IPC resolved, but the
-  Windows toast visually still needs OS-level acceptance. See
-  `desktop-research/swarm/BACKLOG.md`.
+  Windows toast visually still needs OS-level acceptance. These live checks
+  are release-gated environment checks, not passed cases: follow
+  [ACCEPTANCE.md](ACCEPTANCE.md) on a clean interactive Windows desktop or VM
+  and record the result there.
 
 On startup the shell asks the OS for the tray icon rectangle (`tray.rect()`);
 if the notification area did not register it, stderr receives an explicit
@@ -178,7 +195,7 @@ tries) enables hide-to-tray when Explorer registers the icon asynchronously.
 - Tauri config currently keeps CSP `null` for the existing inline-script
   dashboard; daemon responses carry `no-store` / `no-referrer` / `nosniff`.
 
-## Sidecar packaging prototype (Round 13)
+## Sidecar packaging prototype (Round 13, experimental)
 
 `packaging/lingxi_sidecar.py` is the frozen entry point and
 `packaging/lingxi-daemon.spec` is its reproducible onedir spec. Install
@@ -200,13 +217,19 @@ with `daemon`, creates discovery, serves `/api/health` 200, enforces bearer
 auth on `/api/v1/runs` (401 without token, 200 with), shuts down cleanly on
 authenticated `POST /api/v1/shutdown` (200, exit 0) and removes discovery.
 
-This is a prototype, not a shippable installer: the directory is about
-73 MB after excluding Playwright, cold startup on this host measured 52–84 s
-versus 3.2 s for the source daemon (needs import/AV/loader optimization),
-it is unsigned, not yet selected automatically by the Tauri shell, and has
-no updater. Keep source-checkout launch as the supported path until those
-are resolved and tested.
-  Remote page cannot invoke app IPC because no remote capability is granted;
+This is an experimental prototype, not the supported 1.0 runtime and not a
+shippable installer. The directory is about 73 MB after excluding Playwright.
+Cold startup measured 84–93 s before Python entry on the automation host
+versus about 3.2 s for the source daemon. Round 48 narrowed the cause to
+`lingxi/daemon/server.py` inheriting the full dashboard dependency graph.
+The binary is unsigned, the Tauri shell never selects it, and it has no
+updater. Keep source/venv launch as the supported path; treat frozen startup
+as a separate optimization task, not a 1.0 blocker. Switching back to frozen
+later requires this checklist plus a measured startup budget.
+
+## Security and isolation notes
+
+- Remote pages cannot invoke app IPC because no remote capability is granted;
   do not add one without a security review and a strict CSP.
-- All development runs for this round used isolated homes under the ignored
-  `desktop-research/` checkout; none touched the real `~/.lingxi-agent`.
+- All development and acceptance runs use isolated homes under the ignored
+  `desktop-research/` checkout; none may touch the real `~/.lingxi-agent`.

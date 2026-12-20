@@ -91,8 +91,9 @@ pub fn lingxi_home(repo_root: &Path) -> PathBuf {
 }
 
 /// The repository root in a source checkout. `LINGXI_REPO_ROOT` overrides it
-/// for unusual launch locations; packaged sidecars will replace this lookup
-/// with the bundled binary in the packaging round.
+/// for unusual launch locations. The supported 1.0 runtime launches the local
+/// source/venv Python daemon; the frozen sidecar is experimental and is not
+/// selected here.
 pub fn repo_root() -> PathBuf {
     if let Some(given) = env::var_os("LINGXI_REPO_ROOT") {
         if !given.is_empty() {
