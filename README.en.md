@@ -99,5 +99,6 @@ Unset, it follows your OS locale, then the browser.
 MIT — see [LICENSE](LICENSE). The bundled fonts are SIL OFL 1.1
 (`lingxi/ops/static/fonts/OFL-*.txt`). The name 灵犀 and the mark belong to this project.
 
-This project began as a fork of an MIT-licensed assistant and keeps that licence's
-original copyright notice in [LICENSE](LICENSE), as the MIT terms require.
+## Acknowledgements
+
+This project is built on [waku-agent](https://github.com/ShenSeanChen/waku-agent). Thank you to Sean Chen and all of its contributors for making their work open source; the original copyright notices are kept in [LICENSE](LICENSE) as the MIT licence requires.

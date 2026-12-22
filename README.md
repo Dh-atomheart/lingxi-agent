@@ -93,4 +93,6 @@ LINGXI_LANG=en    # 英文
 MIT，见 [LICENSE](LICENSE)。打包进来的字体是 SIL OFL 1.1
 （`lingxi/ops/static/fonts/OFL-*.txt`）。「灵犀」这个名字与标识属于本项目。
 
-这个项目从一个 MIT 许可的助手分叉而来，按 MIT 的要求在 LICENSE 里保留了原作者的版权声明。
+## 致谢
+
+本项目以 [waku-agent](https://github.com/ShenSeanChen/waku-agent) 为基础开发。感谢原作者 Sean Chen 与所有贡献者的开源工作；按 MIT 许可要求，[LICENSE](LICENSE) 中保留了原项目的版权声明。
