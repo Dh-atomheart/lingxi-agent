@@ -416,7 +416,10 @@ def _step(ev: dict, servers, provider: str, model: str) -> dict | None:
         return {**base, "call": ev.get("kind") or "loop", "model": call_model,
                 "in": int(usage.get("in") or 0), "out": int(usage.get("out") or 0),
                 "usd": round(float(usd), 6), "stop_reason": ev.get("stop_reason"),
-                "final_answer": ev.get("final_answer") is True}
+                "final_answer": ev.get("final_answer") is True,
+                "duration_ms": ev.get("duration_ms") if isinstance(ev.get("duration_ms"), int) else None,
+                "ttft_ms": ev.get("ttft_ms") if isinstance(ev.get("ttft_ms"), int) else None,
+                "context": ev.get("context") if isinstance(ev.get("context"), dict) else None}
     if kind == "tool":
         info = describe(ev, servers)
         step = {**base, "kind": "memory" if info["source"] == "lingxi_memory" else "tool",

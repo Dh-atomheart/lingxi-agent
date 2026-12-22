@@ -40,3 +40,18 @@ def test_one_click_launcher_registers_aumid_shortcut_for_windows_toasts():
     assert "ai.lingxi.desktop" in ps
     assert "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3" in ps  # System.AppUserModel.ID
     assert r"Start Menu\Programs\Lingxi.lnk" in ps
+
+
+def test_one_click_launcher_does_not_force_an_isolated_test_home():
+    """The desktop must read the same home as the CLI and Web dashboard.
+
+    The launcher used to hard-code desktop-research/.../desktop-home, so the
+    desktop showed no scheduled tasks and no installed MCP presets while the
+    Web/CLI persona had both. It may honor an inherited override for isolated
+    tests, but it must never write one itself.
+    """
+    cmd = (ROOT / "start-desktop.cmd").read_text(encoding="utf-8")
+    assert 'set "LINGXI_HOME=' not in cmd
+    assert 'set "LINGXI_WEBVIEW_DATA_DIR=' not in cmd
+    assert "desktop-research" not in cmd
+    assert "if defined LINGXI_WEBVIEW_DATA_DIR" in cmd

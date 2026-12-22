@@ -23,7 +23,7 @@ const TITLES = {chat:"Chat & watch",
                 database:"Database — everything Lingxi stores (state.db)"};
 function render(){
   if (!D) return;
-  let [hashView, subRaw] = (location.hash||"#overview").slice(1).split("/");
+  let [hashView, subRaw] = (location.hash||"#chat").slice(1).split("/");
   // #ops is the Observability page's old name (spec 012); it still opens it.
   // Evals were a tab there and are a page of their own now, so the old
   // #observability/evals link lands on #evals.
@@ -48,49 +48,64 @@ function render(){
   // There is no "I set a key" state to get wrong.
   if (needsSetup(D)){
     document.body.classList.add("first-run");
+    document.body.classList.remove("mode-chat");
     document.getElementById("title").textContent = "Set up Lingxi";
     document.getElementById("view").innerHTML = VIEWS.setup(D);
     activeView = "setup"; activeSub = null;
     return;
   }
   document.body.classList.remove("first-run");
+  const isChatMode = v === "chat" || !v;
+  document.body.classList.toggle("mode-chat", isChatMode);
   const view = VIEWS[v] ? v : "overview";
   const subChanged = sub !== activeSub || view !== activeView;
   // Two nav rows can share a view, so a row that names a sub only lights up
   // for that sub. Without the fallback, landing on bare #compare would light
   // NEITHER race and the sidebar would show no current page at all.
   const effSub = sub || (view === "compare" ? "models" : null);
-  document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("on",
-    a.dataset.v === view && (!a.dataset.sub || a.dataset.sub === effSub)));
-  document.getElementById("title").textContent =
-    TITLES[`${view}/${effSub}`] || TITLES[view] || view[0].toUpperCase()+view.slice(1);
-  if (view === "overview" || view === "graph"){
-    // don't rebuild mid-animation or the glowing SVG gets wiped
-    if (activeView !== view || !animating){ document.getElementById("view").innerHTML = VIEWS[view](D); }
-  } else if ((view === "memory" || view === "settings" || view === "database" || view === "compare" || view === "models" || view === "connections" || view === "judgment") && editing && !subChanged){
-    // don't wipe an in-progress edit on the 5s refresh — but DO switch sub-tabs
-    // ("judgment" is here for hover: rebuilding the table mid-hover destroys the
-    // element under the pointer, and a native tooltip never gets to appear)
+  if (isChatMode){
+    document.querySelectorAll("#nav a[data-v]").forEach(a => a.classList.toggle("on", a.dataset.v === "chat"));
+    activeView = "chat"; activeSub = null;
+    if (typeof renderWorkspaces === "function") renderWorkspaces();
+    if (typeof syncChatHeaderTitle === "function") syncChatHeaderTitle();
+    if (typeof updateInspector === "function") updateInspector();
+    if (typeof renderChatWelcome === "function") renderChatWelcome();
   } else {
-    editing = false;
-    // Rebuilding #view innerHTML resets the scroll. On a same-view refresh (the
-    // 5s poll, a sort click) keep the reader where they were — only jump to top
-    // on an actual navigation (subChanged), where top is correct.
-    const main = document.querySelector("main");
-    const keepScroll = !subChanged && main;
-    const y = keepScroll ? main.scrollTop : 0;
-    document.getElementById("view").innerHTML = VIEWS[view](D, sub);
-    if (keepScroll) main.scrollTop = y;
+    if (typeof syncPrimaryNav === "function") syncPrimaryNav(view);
+    if (typeof renderSubnav === "function") renderSubnav(view, effSub);
+    if (typeof renderWorkspaces === "function") renderWorkspaces();
+    // Remove a welcome card left in the dock by a previous #chat visit.
+    if (typeof renderChatWelcome === "function") renderChatWelcome();
+    document.getElementById("title").textContent =
+      TITLES[`${view}/${effSub}`] || TITLES[view] || view[0].toUpperCase()+view.slice(1);
+    if (view === "overview" || view === "graph"){
+      // don't rebuild mid-animation or the glowing SVG gets wiped
+      if (activeView !== view || !animating){ document.getElementById("view").innerHTML = VIEWS[view](D); }
+    } else if ((view === "memory" || view === "settings" || view === "database" || view === "compare" || view === "models" || view === "connections" || view === "judgment") && editing && !subChanged){
+      // don't wipe an in-progress edit on the 5s refresh — but DO switch sub-tabs
+      // ("judgment" is here for hover: rebuilding the table mid-hover destroys the
+      // element under the pointer, and a native tooltip never gets to appear)
+    } else {
+      editing = false;
+      // Rebuilding #view innerHTML resets the scroll. On a same-view refresh (the
+      // 5s poll, a sort click) keep the reader where they were — only jump to top
+      // on an actual navigation (subChanged), where top is correct.
+      const main = document.querySelector("main");
+      const keepScroll = !subChanged && main;
+      const y = keepScroll ? main.scrollTop : 0;
+      document.getElementById("view").innerHTML = VIEWS[view](D, sub);
+      if (keepScroll) main.scrollTop = y;
+    }
+    activeView = view; activeSub = sub;
   }
-  activeView = view; activeSub = sub;
-  document.getElementById("n-gw").textContent = (D.chat_log||[]).length || "";
-  document.getElementById("n-loop").textContent = D.stats.turns || "";
-  document.getElementById("n-graph").textContent =
-    (D.graph && (D.graph.stats.quick + D.graph.stats.full)) || "";
-  document.getElementById("n-mem").textContent = (D.facts.length + D.episodes.length) || "";
-  document.getElementById("n-tools").textContent = (D.calendar.length + D.outbox.length) || "";
-  document.getElementById("n-db").textContent = (D.db && D.db.all_tables.length) || "";
-  document.getElementById("n-obs").textContent = D.stats.tool_errors || "";
+  const setBadge = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setBadge("n-gw", (D.chat_log||[]).length || "");
+  setBadge("n-loop", D.stats.turns || "");
+  setBadge("n-graph", (D.graph && (D.graph.stats.quick + D.graph.stats.full)) || "");
+  setBadge("n-mem", (D.facts.length + D.episodes.length) || "");
+  setBadge("n-tools", (D.tools && Array.isArray(D.tools.catalog) ? D.tools.catalog.length : 0) || "");
+  setBadge("n-db", (D.db && D.db.all_tables.length) || "");
+  setBadge("n-obs", D.stats.tool_errors || "");
 }
 let lastFetch = Date.now();
 let lastCompareLoad = 0;   // throttle the Compare scoreboard self-heal to ~5s
@@ -239,7 +254,7 @@ function wireChrome(){
     btn.setAttribute("aria-label", c ? "Expand the sidebar" : "Collapse the sidebar");
     btn.innerHTML = c ? "&#8250;" : "&#8249;";
     // collapsed, the letter alone is on screen, so the name goes in the tooltip
-    rail.querySelectorAll(":scope > a").forEach(a => { a.title = c ? a.getAttribute("aria-label") : ""; });
+    rail.querySelectorAll("a[data-v]").forEach(a => { a.title = c ? a.getAttribute("aria-label") : ""; });
   };
 }
 
@@ -341,6 +356,8 @@ applyTheme(currentTheme());
 watchSlots();
 watchI18n();   // 中文: translate the shell now and every node that appears later
 wireDock(); wireChrome(); wireMic();
+if (typeof applyInspectorPref === "function") applyInspectorPref();
+if (typeof wirePalette === "function") wirePalette();
 refresh().then(() => { if (window.lingxiDaemonMode && typeof resumeDaemonRun === "function") resumeDaemonRun(); });
 pollEvents();   // initial load: a real user action, no header
 setInterval(tickLive, 1000);   // status text only, no fetch of its own

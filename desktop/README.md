@@ -12,17 +12,58 @@ checkout or venv Python daemon. The user needs the repository and a working
 `.venv` (or `LINGXI_PYTHON` pointing at a suitable interpreter). This is a
 source-checkout desktop runtime, not a signed consumer installer.
 
+A Windows NSIS installer (`Lingxi_0.1.11_x64-setup.exe`) is attached to the
+`desktop-v0.1.11` GitHub Release as a developer preview. It installs the Tauri
+shell only: the daemon is still the local checkout and its `.venv`. On another
+machine set `LINGXI_REPO_ROOT` to that checkout and `LINGXI_PYTHON` to its
+Python interpreter before launching; without them the installed shell uses the
+checkout path recorded at build time and is not standalone. The installer is
+unsigned.
+
 On Windows, `start-desktop.vbs` (no console window) or `start-desktop.cmd`
-sets the isolated launch environment, stages the executable under
+prepares the launch environment, stages the executable under
 `%LOCALAPPDATA%\Lingxi\bin` with normal Medium integrity, and starts it. Run
 that launcher rather than a workspace-built exe directly when the checkout
 carries a Low integrity label.
+
+The one-click launcher uses the normal Lingxi home shared with the CLI and
+browser dashboard, and the default desktop WebView profile
+(`%LOCALAPPDATA%\Lingxi\WebView2`), so scheduled tasks, MCP presets and chat
+history are shared.
+To run an isolated acceptance home, set `LINGXI_HOME` (and optionally
+`LINGXI_WEBVIEW_DATA_DIR`) to a `desktop-research/` path before launching;
+the launcher preserves those inherited overrides and never writes a test home
+of its own.
+
+## Windows installer (developer preview)
+
+The [`desktop-v0.1.11` GitHub Release](https://github.com/Dh-atomheart/lingxi-agent/releases/tag/desktop-v0.1.11)
+carries `Lingxi_0.1.11_x64-setup.exe`, the NSIS bundle built from
+`desktop/src-tauri`:
+
+```bash
+cd desktop
+npx --yes @tauri-apps/cli@2 build --bundles nsis --ci
+```
+
+It is an **unsigned installer for the Tauri shell only**. It installs no
+Python runtime, no source checkout and no credentials: the installed shell
+attaches to a running daemon or starts `python -m lingxi daemon` from
+`LINGXI_REPO_ROOT` (default: the checkout path compiled into the binary) with
+its `.venv` or `LINGXI_PYTHON`. Set both variables before launching when the
+checkout lives somewhere else. The supported runtime remains the checkout plus
+a working `.venv` described at the top of this file.
 
 The PyInstaller frozen sidecar is an experimental prototype. The shell never
 selects it, and its cold startup time is not a 1.0 release gate. The live
 acceptance checklist and evidence rules are in [ACCEPTANCE.md](ACCEPTANCE.md).
 Chinese step-by-step setup and manual acceptance guide:
 [ACCEPTANCE.zh-CN.md](ACCEPTANCE.zh-CN.md).
+
+The desktop redesign's decision record lives in
+[redesign-docs/README.md](redesign-docs/README.md). A standalone, copyable
+version of its shell, tokens and interaction patterns is in
+[template/AGENT_GUIDE.md](template/AGENT_GUIDE.md).
 
 ## What is here
 
@@ -146,19 +187,33 @@ toast delivery is best-effort. `start-desktop.cmd` registers the
 visible banner and notification-center entry were verified on 2026-12-20
 (Do Not Disturb must be off; it suppresses banners).
 
-Overview also carries the Round 4 research-preview run-flow card
-(`lingxi/ops/static/js/runflow.js`): Gateway → LLM ⇄ Tools → Provider/model
-plus an input-token sparkline per LLM call, built only from the observer
-events both chat paths already emit. It does not claim a context-window
-percentage the backend cannot measure; richer context layers (system/memory/
-history/tool results) and provider fallback timelines need trace enrichment
-before they can be shown honestly.
-Each `llm` event also carries `context: {messages, chars}` measured from the
-exact system prompt + serialized working-memory messages sent to that call;
-the card shows the last call's message count/character size explicitly marked
-as characters, not a token estimate. Layered token counts still need backend
-context accounting. The tools-off final answer call after max iterations also
-reports its sent context size.
+The redesigned dashboard opens on the chat-first `#chat` workspace. Six
+primary rail entries group the legacy routes behind a secondary strip; `Ctrl+K`
+(`Cmd+K` on macOS) opens the command palette, and `Ctrl+I` or the header button
+toggles the right-side, collapsible live inspector (its preference is
+remembered). The older `#overview` / `#gateway` / `#loop` / `#graph` routes remain
+reachable and still show the research-preview run-flow card
+(`lingxi/ops/static/js/runflow.js`) with Gateway → LLM ⇄ Tools → Provider/model
+and an input-token sparkline per LLM call.
+
+Live calls emit `llm_start` and `tool_start` events (the latter deliberately
+without raw tool arguments) so the inspector and Observability hero update
+before a provider returns. Each `llm` event carries
+`context: {messages, chars, layers, accounting}` measured from the exact
+system prompt, tool schemas and serialized working-memory messages sent to
+that call. The card marks these as estimated characters and never invents a
+context-window percentage or plots an unknown token count as zero. Actual
+provider usage stays `Counted · tok`; explicit trim records report only cuts
+that happened. `lingxi/ops/static/js/contextviz.js` adds the four-node Live
+Routing Flow, the proportional-treemap / 400-cell Context Breakdown and the
+null-breaking Context Trend to `#observability`. The tools-off final answer
+call after max iterations also reports its sent context size.
+
+Tools ▸ Available lists the built-in `schedule_task` manifest under Automation.
+The adjacent MCP view offers the vetted **Windows computer use** (`windows-mcp`)
+and **Playwright browser** presets with one-click install/remove through the
+loopback-only `POST /api/mcp` allowlist. Installed servers connect on the next
+agent build (restart Lingxi or send a chat after installing).
 
 ## Tests and checks
 
@@ -177,8 +232,9 @@ patches, timing/context/tool/route rendering and error/terminal states.
 
 - The supported 1.0 runtime is the Tauri shell plus the local source/venv
   Python daemon (Decision B, 2026-12-20). Users need the repository and a
-  working Python environment; there is no signed one-click installer or
-  updater yet. The experimental PyInstaller onedir prototype under
+  working Python environment; there is no signed standalone installer or
+  updater yet. The unsigned NSIS developer-preview installer above still
+  requires that checkout and environment. The experimental PyInstaller onedir prototype under
   `packaging/` is not selected by the shell and its cold startup is not a 1.0
   release gate.
 - Closing the window hides the shell to the tray; the owned daemon and active
@@ -245,5 +301,6 @@ later requires this checklist plus a measured startup budget.
 
 - Remote pages cannot invoke app IPC because no remote capability is granted;
   do not add one without a security review and a strict CSP.
-- All development and acceptance runs use isolated homes under the ignored
-  `desktop-research/` checkout; none may touch the real `~/.lingxi-agent`.
+- Development and acceptance runs must set `LINGXI_HOME` to an ignored
+  `desktop-research/` path. The one-click launcher is the exception by design:
+  it uses the normal Lingxi home described at the top of this file.

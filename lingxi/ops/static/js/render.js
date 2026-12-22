@@ -355,10 +355,7 @@ const streamingCard = m => uiCard(`
   ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${langZh() ? "正在取消：本回合将在模型返回后结束，期间工具、记忆与计费仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
   ${m.stream
      ? `<div class="r" style="margin-top:var(--space-2)">${renderMarkdown(m.stream)}<span class="caret"></span></div>`
-     : `<div class="meta" style="margin:0">thinking&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}s`:""}${
-         m.started && Date.now()-m.started > 20000
-         ? `<br>still waiting: slow models (free tiers especially) can queue for a while; this errors out at the LINGXI_LLM_TIMEOUT limit instead of hanging forever`
-         : ""}</div>`}`, {cls: "reply"});
+      : `<div class="meta" style="margin:0">thinking&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}s`:""}</div>`}`, {cls: "reply"});
 
 // Messages loaded from history (a switched/opened conversation) have no live
 // latency/iteration data.
@@ -367,11 +364,9 @@ const historicalCard = m => uiCard(`
   <div class="r">${renderMarkdown(m.reply)}</div>`, {cls: "reply"});
 
 function renderChatLog(){
-  if (!CHAT.length)
-    return `<div class="empty" style="padding:calc(var(--spacing) * 1.5) calc(var(--spacing) * 0.5)">${
-      document.body.classList.contains("embed")   // the embedded chat has no tabs to point at
-      ? "Message Lingxi here. Every tool call and reply shows as it runs."
-      : "Message Lingxi here from any tab. Open Overview to watch it flow through the harness, or the Gateway tab to see every channel's messages together."}</div>`;
+  // The chat-mode empty state is the welcome card (renderChatWelcome). The
+  // companion dock stays uncluttered too — no second explainer paragraph.
+  if (!CHAT.length) return "";
   return CHAT.map(m => m.role==="user"
       ? `<div class="bubble">${esc(m.text)}</div>`
       : m.pending ? streamingCard(m)
@@ -385,6 +380,7 @@ function syncChatLogs(){
     el.innerHTML = renderChatLog();
     el.scrollTop = el.scrollHeight;      // dock scrolls its own container
   });
+  if (typeof renderChatWelcome === "function") renderChatWelcome();
 }
 
 // One streamed harness event updates the live card in place.

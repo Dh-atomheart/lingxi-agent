@@ -149,8 +149,8 @@ class Tracer:
 
     # ---- the Observer: called by the loop for every llm/tool/gate/... event
     def event(self, kind: str, event: dict) -> None:
-        if kind == "text":
-            return  # streaming token deltas are for the live UI, not the trace
+        if kind in ("text", "llm_start", "tool_start"):
+            return  # live-only streaming/progress pings are for the UI, not the trace
         if kind == "llm":
             self._record_usage(event)
             # stamp WHICH brain answered — in a multi-model world (shootouts,
@@ -230,7 +230,8 @@ class _MeteredMessages:
     def create(self, **kwargs):
         response = self._client.messages.create(**kwargs)
         usage = getattr(response, "usage", None)
-        self._notify("llm", {"kind": self._kind, "model": kwargs.get("model", ""),
+        self._notify("llm", {"kind": self._kind, "call_kind": self._kind,
+                             "model": kwargs.get("model", ""),
                              "usage": {"in": getattr(usage, "input_tokens", 0) or 0,
                                        "out": getattr(usage, "output_tokens", 0) or 0}})
         return response

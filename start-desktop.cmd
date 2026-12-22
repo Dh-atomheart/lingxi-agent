@@ -3,17 +3,17 @@ setlocal
 cd /d "%~dp0"
 
 set "REPO_ROOT=%CD%"
-set "LINGXI_HOME=%REPO_ROOT%\desktop-research\swarm\e2e\desktop-home"
 set "LINGXI_REPO_ROOT=%REPO_ROOT%"
 set "LINGXI_PYTHON=%REPO_ROOT%\.venv\Scripts\python.exe"
-set "LINGXI_WEBVIEW_DATA_DIR=%REPO_ROOT%\desktop-research\swarm\e2e\desktop-webview"
 set "RELEASE_EXE=%REPO_ROOT%\desktop\src-tauri\target\release\lingxi-desktop.exe"
 set "DEBUG_EXE=%REPO_ROOT%\desktop\src-tauri\target\debug\lingxi-desktop.exe"
 set "STAGE_DIR=%LOCALAPPDATA%\Lingxi\bin"
 set "STAGED_EXE=%STAGE_DIR%\lingxi-desktop.exe"
 
-if not exist "%LINGXI_HOME%" mkdir "%LINGXI_HOME%"
-if not exist "%LINGXI_WEBVIEW_DATA_DIR%" mkdir "%LINGXI_WEBVIEW_DATA_DIR%"
+rem Use the same home and WebView profile as the CLI/Web dashboard. An
+rem explicitly inherited LINGXI_HOME (isolated testing) is preserved; it is
+rem never overwritten with a test directory. The daemon creates its home.
+if defined LINGXI_WEBVIEW_DATA_DIR if not exist "%LINGXI_WEBVIEW_DATA_DIR%" mkdir "%LINGXI_WEBVIEW_DATA_DIR%"
 
 if exist "%RELEASE_EXE%" (
   set "SOURCE_EXE=%RELEASE_EXE%"

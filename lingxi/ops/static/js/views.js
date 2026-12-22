@@ -67,21 +67,10 @@ function memOverview(d){
     ["Procedural","skills",d.skills.length+" skills","SKILL.md files loaded only when relevant — how to act"],
   ].map(([t,sub,n,desc]) => uiCard(`<span>${desc}</span>`,
       {title: t, action: uiLink(n, `#memory/${sub}`), cls: "box"})).join("");
-  return uiNotice("note", `<b>Memory vs Database — two views of one file.</b>
-      <div class="r">This tab is the curated, per-pillar view of what Lingxi remembers. The
-      ${uiLink("Database tab", "#database")} shows the exact same
-      thing as raw SQLite tables (plus the FTS5 keyword index). Same
-      <code>.lingxi-agent/state.db</code> — different altitude.
-      <br><br>Some assistants (Hermes) keep memory as a single <code>MEMORY.md</code> file. Lingxi keeps
-      the queryable source in <code>state.db</code> (facts + episodes, FTS5-searchable) <b>and</b> writes a
-      human-readable ${reveal("MEMORY.md","MEMORY.md")} mirror after every turn — so you get both: a real file
-      you can open, backed by a sturdy database.</div>`) + `
+  return `
     <h2>The three pillars</h2>
     <div class="tiles" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">${pillars}</div>
     <h2>Retrieval gate — does this turn even need memory?</h2>${gateSplit(s)}
-    <div class="meta" style="margin-top:var(--space-2)">A cheap model decides <b>if</b> a turn needs memory at all, before any lookup —
-      this is memory <i>retrieval</i>, the hero decision. (The Observability page charts the same skip/retrieve
-      numbers as an operational metric; the decision itself is memory's.)</div>
     <div class="meta" style="margin-top:var(--space-3)">Files: ${reveal("state.db","state.db")} · ${reveal("MEMORY.md","MEMORY.md")} · ${reveal("SOUL.md","SOUL.md")} · ${reveal("skills","skills/")}</div>`;
 }
 // 记忆搜索: a filter over the facts table. Client-side on purpose — the rows
@@ -208,37 +197,104 @@ function toolSwitches(t){
 }
 
 function toolsResults(d){
-  let h = `<div class="meta" style="margin-bottom:var(--space-2)">What tool calls actually wrote. These are results, not the tools.</div>`;
-  h += `<h2>Calendar events <span class="meta" style="font-weight:400">· from create_event</span></h2>`;
+  let h = `<h2>Calendar events</h2>`;
   h += table(["event","start","end","with"], d.calendar.map(e =>
     `<tr><td>${esc(e.title)}</td><td class="meta">${esc(e.start)}</td><td class="meta">${esc(e.end)}</td><td>${esc(e.attendees)}</td></tr>`));
-  h += `<div class="meta" style="margin-bottom:var(--space-4)">also written to <code>calendar.ics</code> — ${reveal("calendar.ics","reveal calendar.ics in Finder")} (double-click to import into Calendar.app)</div>`;
+  h += `<div class="meta" style="margin-bottom:var(--space-4)">also written to <code>calendar.ics</code> — ${reveal("calendar.ics","reveal calendar.ics in Finder")}</div>`;
   h += `<h2>Outbox — drafted messages <span style="font-weight:400;text-transform:none;letter-spacing:0">· ${reveal("outbox","open the outbox folder")}</span></h2>`;
   h += d.outbox.length ? d.outbox.map(o => uiCard(`<span class="u">${esc(o.name)}</span><div class="r">${esc(o.text)}</div>`)).join("")
                        : uiCard(`<span class="empty">no drafted messages</span>`);
   return h;
 }
-// Tools ▸ MCP: external connectors. Shows live status + a copy-paste config so
-// anyone can plug in their own server (scalable, not a one-off).
-function toolsMCP(t){
-  const m = t.mcp;
-  let h = uiNotice(m.live ? "ok" : "note", `<b>Model Context Protocol${m.live?" — connected":m.configured?" — configured":" — not set up"}.</b>
-    <div class="r">MCP lets Lingxi borrow tools from any external server (files, GitHub, a database, …),
-    namespaced <code>&lt;server&gt;_&lt;tool&gt;</code>. ${m.configured
-      ? `Configured servers: ${m.servers.map(s=>`<code>${esc(s)}</code>`).join(" ")}${m.live?"":" — start a chat to connect them."}`
-      : "None configured yet."}</div>`);
-  h += `<h2>Connect one (30 seconds)</h2>` + uiCard(`
-    <div class="meta">1 — install the extra: <code>pip install -e '.[mcp]'</code></div>
-    <div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">2 — create ${reveal("","the .lingxi folder")}<code>/mcp.json</code>:</div>
-    <pre style="font-family:var(--face-mono);font-size:var(--text-xs);color:var(--text-muted);white-space:pre-wrap;margin-top:var(--space-2)">{"servers": [
+// Tools ▸ MCP: vetted presets (one click, no hand-edited config), status of
+// the configured servers, and the raw mcp.json door for anything else.
+function mcpPresetTitle(p){
+  if (p.key === "windows") return t("Windows computer use");
+  if (p.key === "playwright") return t("Playwright browser");
+  return p.title || p.key;
+}
+
+function mcpPresetDesc(p){
+  if (p.key === "windows") return t("See the screen, click, type, switch windows and launch apps.");
+  if (p.key === "playwright") return t("Drive a browser through the accessibility tree: tabs, pages and stable selectors.");
+  return p.what || "";
+}
+
+function mcpPresetNeeds(p){
+  if (p.key === "windows") return t("uv (with uvx). First start downloads Python 3.14 and dependencies (~100 MB).");
+  if (p.key === "playwright") return t("Node.js + npx, plus one npx playwright install chromium.");
+  return p.needs || "";
+}
+
+function mcpPresetConfirmText(key){
+  if (key === "windows")
+    return t("Install Windows computer use? It runs a third-party MCP server that can see your screen and control your mouse and keyboard.");
+  if (key === "playwright")
+    return t("Install Playwright browser? It runs a third-party MCP server that can open pages and drive a browser on this computer.");
+  return t("Install this third-party MCP server? It runs local code on this computer with your permissions.");
+}
+
+async function mcpPresetAction(action, key){
+  if (action === "install" && !confirm(mcpPresetConfirmText(key))) return;
+  const r = await postJSON("/api/mcp", {action, key});
+  if (r.error){
+    toast(r.error);
+  } else {
+    toast(t(r.restart_required
+      ? "Saved. Restart the agent to load the change."
+      : "Saved. The change applies when the agent starts."));
+  }
+  await refresh();
+}
+
+function toolsMCP(tools){
+  const m = tools.mcp || {configured:false, servers:[], live:false, connected:[]};
+  const presets = tools.presets || [];
+  const servers = m.servers || [];
+  const connected = m.connected || [];
+  const configPath = m.config_path || `${(D && D.home) || ""}/mcp.json`;
+  const names = list => list.map(s => `<code>${esc(s)}</code>`).join(" ");
+  let status;
+  if (connected.length){
+    status = `<span>Connected</span>: ${names(connected)}`;
+  } else if (servers.length){
+    status = `<span>Configured</span>, <span>not connected yet</span>: ${names(servers)}. <span>Start a chat to connect them.</span>`;
+  } else {
+    status = `<span>No servers configured yet.</span>`;
+  }
+  let h = uiNotice(connected.length ? "ok" : "note",
+    `<b>MCP status</b><div>${status}</div>`);
+
+  h += `<h2>Computer use &amp; browser presets</h2>`;
+  if (!presets.length) h += uiCard(`<span class="empty">no presets offered by this dashboard</span>`);
+  h += presets.map(p => {
+    const installed = !!p.installed;
+    const cmd = [p.command, ...(p.args || [])].filter(Boolean).join(" ");
+    const btn = installed
+      ? uiButton(t("Remove"), {level:"secondary", size:"sm", onclick:`mcpPresetAction('remove','${esc(p.key)}')`})
+      : uiButton(t("Install"), {level:"primary", size:"sm", onclick:`mcpPresetAction('install','${esc(p.key)}')`});
+    return uiCard(`
+      <div class="tn"><b>${esc(mcpPresetTitle(p))}</b> ${uiBadge(installed ? t("Installed") : t("Not installed"), installed ? "ok" : "neutral")}</div>
+      <div class="td">${esc(mcpPresetDesc(p))}</div>
+      <div class="td meta"><span>Needs:</span> ${esc(mcpPresetNeeds(p))}</div>
+      ${cmd ? `<div class="td meta"><code>${esc(cmd)}</code></div>` : ""}
+      <div style="margin-top:var(--space-2);display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap">
+        ${btn}
+        ${p.homepage ? `<a class="link meta" href="${esc(p.homepage)}" target="_blank" rel="noopener">${esc(p.homepage)}</a>` : ""}
+      </div>`, {cls:"toolcard", size:"sm"});
+  }).join("");
+
+  h += `<details style="margin-top:var(--space-4)">
+    <summary class="meta" style="cursor:pointer">Advanced — add your own server</summary>
+    ${uiCard(`
+      <div class="meta">Add an entry to <code>${esc(configPath)}</code> and restart the agent.</div>
+      <pre style="font-family:var(--face-mono);font-size:var(--text-xs);color:var(--text-muted);white-space:pre-wrap;margin-top:var(--space-2)">{"servers": [
   {"name": "fs", "command": "npx",
-   "args": ["-y", "@modelcontextprotocol/server-filesystem", "${esc(D&&D.home||"")}"]}
+   "args": ["-y", "@modelcontextprotocol/server-filesystem", "${esc((D&&D.home)||"")}"]}
 ]}</pre>
-    <div class="meta" style="margin-top:var(--space-2)">3 — restart the dashboard. The server's tools appear above under
-      ${uiLink("Available ▸ MCP servers", "#tools/available")}, callable in chat.</div>`);
-  h += `<div class="meta" style="margin-top:var(--space-3)">The same pattern scales: any MCP server (yours or a vendor's)
-    plugs in the same way — no code changes to Lingxi. Skills work the same way — drop a <code>SKILL.md</code>
-    in ${reveal("skills","skills/")}.</div>`;
+      <div class="meta" style="margin-top:var(--space-2)">Needs the MCP extra: <code>pip install -e '.[mcp]'</code></div>
+    `)}
+  </details>`;
   return h;
 }
 
@@ -426,32 +482,31 @@ function channelSwitch(item){
 // only from a terminal. Same rows either way: this posts to /api/schedule.
 function scheduleView(s){
   const tasks = s.tasks || [];
-  let h = `<div class="meta" style="margin-bottom:var(--space-3)">Prompts the agent runs on a clock.
-    They only run while Lingxi is running; a run missed while the machine was asleep
-    happens once on wake. Pause keeps the task and its next slot — delete removes it.</div>`;
-  if (!tasks.length)
-    return h + uiCard(`<span class="empty">no scheduled tasks — ask the agent ("每天 7:30 给我简报")
-      or add one below</span>`);
-  h += tasks.map(t => {
-    const state = t.enabled ? "on" : "paused";
-    const bits = [`<code>${esc(t.schedule)}</code>`, uiBadge(state, t.enabled ? "ok" : "neutral")];
-    if (t.expires_at) bits.push(`until ${esc(t.expires_at.slice(0,10))}`);
-    bits.push(`next ${esc(t.next_run_at)}`);
-    bits.push(t.deliver ? `to ${esc(t.deliver)}` : "outbox only");
-    if (t.failures) bits.push(`${t.failures} failed`);
-    if (t.missed) bits.push(`错过 ${t.missed} 次`);
-    const btns = `
-      <button class="btn btn-secondary btn-sm" onclick="scheduleAct('${t.enabled?'pause':'resume'}',${t.id})">${t.enabled?'Pause':'Resume'}</button>
-      <button class="btn btn-secondary btn-sm" onclick="scheduleAct('run',${t.id})">Run now</button>
-      <button class="btn btn-secondary btn-sm" onclick="scheduleAct('remove',${t.id})">Delete</button>`;
-    return uiCard(`
-      <div class="tn"><code>#${t.id}</code> ${bits.join(" · ")}</div>
-      <div class="td">${esc(t.prompt)}</div>
-      ${t.last_error?`<div class="td meta">last error: ${esc(t.last_error)}</div>`:""}
-      ${t.last_delivery_error?`<div class="td meta" style="color:var(--destructive)">投递失败：${esc(t.last_delivery_error)}</div>`:""}
-      <div style="margin-top:var(--space-2);display:flex;gap:var(--space-2);flex-wrap:wrap">${btns}</div>`,
-      {cls:"toolcard", size:"sm"});
-  }).join("");
+  let h = `<div class="meta" style="margin-bottom:var(--space-3)">Runs while Lingxi is running.</div>`;
+  if (!tasks.length) {
+    h += uiCard(`<span class="empty">${typeof langZh === "function" && langZh() ? "暂无定时任务" : "No scheduled tasks yet"}</span>`);
+  } else {
+    h += tasks.map(t => {
+      const state = t.enabled ? "on" : "paused";
+      const bits = [`<code>${esc(t.schedule)}</code>`, uiBadge(state, t.enabled ? "ok" : "neutral")];
+      if (t.expires_at) bits.push(`until ${esc(t.expires_at.slice(0,10))}`);
+      bits.push(`next ${esc(t.next_run_at)}`);
+      bits.push(t.deliver ? `to ${esc(t.deliver)}` : "outbox only");
+      if (t.failures) bits.push(`${t.failures} failed`);
+      if (t.missed) bits.push(`错过 ${t.missed} 次`);
+      const btns = `
+        <button class="btn btn-secondary btn-sm" onclick="scheduleAct('${t.enabled?'pause':'resume'}',${t.id})">${t.enabled?'Pause':'Resume'}</button>
+        <button class="btn btn-secondary btn-sm" onclick="scheduleAct('run',${t.id})">Run now</button>
+        <button class="btn btn-secondary btn-sm" onclick="scheduleAct('remove',${t.id})">Delete</button>`;
+      return uiCard(`
+        <div class="tn"><code>#${t.id}</code> ${bits.join(" · ")}</div>
+        <div class="td">${esc(t.prompt)}</div>
+        ${t.last_error?`<div class="td meta">last error: ${esc(t.last_error)}</div>`:""}
+        ${t.last_delivery_error?`<div class="td meta" style="color:var(--destructive)">投递失败：${esc(t.last_delivery_error)}</div>`:""}
+        <div style="margin-top:var(--space-2);display:flex;gap:var(--space-2);flex-wrap:wrap">${btns}</div>`,
+        {cls:"toolcard", size:"sm"});
+    }).join("");
+  }
   h += uiCard(`
     <div class="tn">New task</div>
     <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-2)">
@@ -464,6 +519,9 @@ function scheduleView(s){
 }
 
 async function scheduleAct(action, id){
+  if (action === "remove" && typeof window !== "undefined" && typeof window.confirm === "function"
+      && !window.confirm(typeof langZh === "function" && langZh()
+        ? `删除定时任务 #${id}？` : `Delete scheduled task #${id}?`)) return;
   const r = await postJSON("/api/schedule", {action, id});
   if (r.error) toast(r.error);
   await refresh();
@@ -701,7 +759,7 @@ const VIEWS = {
     `)}`;
   },
   tools(d, sub){
-    const t = d.tools || {catalog:[], mcp:{configured:false,servers:[],live:false}, apple_on:false};
+    const t = d.tools || {catalog:[], mcp:{configured:false,servers:[],live:false}, apple_on:false, presets:[]};
     sub = sub || "available";
     const sched = d.schedule || {tasks:[]};
     const tabs = [["available","Available",t.catalog.length],["results","Results"],
@@ -711,12 +769,10 @@ const VIEWS = {
     if (sub === "mcp") return h + toolsMCP(t);
     if (sub === "schedule") return h + scheduleView(sched);
     // Available: what the agent CAN do (grouped by origin), not just what it did.
-    h += `<div class="meta" style="margin-bottom:var(--space-3)">The capabilities the agent can call this turn.
-      A tool is a name + description the model reads, a JSON schema, and a Python function — that's it.
-      ${t.apple_on?"":"Apple tools are off (set <code>LINGXI_APPLE_TOOLS=1</code>). "}${toolSwitches(t)}Connect more via
-      ${uiLink("MCP", "#tools/mcp")}.</div>`;
-    const SRC = [["flagship","Flagship task — scheduling"],["web","Web search"],
-      ["self-management","Self-management — it edits its own memory"],
+    const notes = `${t.apple_on?"":"Apple tools are off (set <code>LINGXI_APPLE_TOOLS=1</code>). "}${toolSwitches(t)}`.trim();
+    if (notes) h += `<div class="meta" style="margin-bottom:var(--space-3)">${notes} ${uiLink("MCP", "#tools/mcp")}.</div>`;
+    const SRC = [["flagship","Core"],["automation","Automation"],["web","Web search"],
+      ["self-management","Self-management"],
       ["terminal","Terminal & browser"],["apple","Apple ecosystem"],
       ["mcp","MCP servers"],["other","Other"]];
     SRC.forEach(([key,label]) => {
@@ -724,7 +780,7 @@ const VIEWS = {
       if (!items.length) return;
       h += `<h2>${label}</h2>`;
       h += items.map(c => uiCard(`
-        <div class="tn"><code>${esc(c.name)}</code> ${uiBadge(esc(key), key==="mcp" ? "ok" : "neutral")}</div>
+        <div class="tn"><code>${esc(c.name)}</code></div>
         <div class="td">${esc(c.description)}</div>`, {cls: "toolcard", size: "sm"})).join("");
     });
     // Roadmap: whiteboard boxes not wired in yet — set expectations, don't over-promise.

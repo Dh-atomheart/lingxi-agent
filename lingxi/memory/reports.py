@@ -183,7 +183,7 @@ def kept_body(reply: str, tool_calls) -> str:
     return report.body if report is not None else ""
 
 
-def shrink_read(messages: list[dict]) -> None:
+def shrink_read(messages: list[dict], report: list[dict] | None = None) -> None:
     """Cut each whole report the model already read to its digest.
 
     Called by the loop before each model call. Every tool result in
@@ -192,7 +192,10 @@ def shrink_read(messages: list[dict]) -> None:
     the memory's id, kind, scope and date, and its body becomes the digest
     plus a note that memory_get returns it whole again. Without this, three
     earlier reports read in the first iteration rode along on every later
-    call of the turn (the maintainer's rehearsal, 2026-10-05: 328.5k tokens in)."""
+    call of the turn (the maintainer's rehearsal, 2026-10-05: 328.5k tokens in).
+
+    When `report` is given, append one record for every result actually cut;
+    a report left whole adds nothing."""
     for message in messages[:-1]:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
@@ -209,6 +212,13 @@ def shrink_read(messages: list[dict]) -> None:
             short = _shrunk(text)
             if short is not None:
                 block["content"] = short
+                if report is not None:
+                    report.append({
+                        "reason": "shrink_read",
+                        "call_id": str(block.get("tool_use_id") or ""),
+                        "before_chars": len(text),
+                        "after_chars": len(short),
+                    })
 
 
 def _shrunk(text: str) -> str | None:

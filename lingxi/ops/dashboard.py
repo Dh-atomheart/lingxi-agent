@@ -21,6 +21,7 @@ Bound to 127.0.0.1 unless LINGXI_DASHBOARD_HOST says otherwise, which warns.
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import os
 import re
@@ -62,7 +63,7 @@ from lingxi.ops.catalog import list_models
 from lingxi.ops.pricing import price_for, usage_summary
 from lingxi.ops.settings_api import apply_settings, pin_action, settings_info
 from lingxi.ops.tracing import TraceEncodingError, iter_trace_lines
-from lingxi.tools import treg
+from lingxi.tools import presets, treg
 
 PORT = 7777
 # The frontend lives in its own files (static/index.html + style.css + app.js),
@@ -159,6 +160,16 @@ def chat_stream(message: str, emit) -> None:
         # Spec 021: the lines a plugin's hooks asked to show the person
         "notices": getattr(result, "notices", []),
     })
+
+
+def _sse_event(kind: str, ev: dict) -> str:
+    """One SSE frame whose envelope kind cannot be overwritten by the payload.
+
+    Harness events such as `llm_start` and the final `llm` call carry their
+    own payload `kind` (loop/final). The browser dispatches on the outer kind,
+    so the envelope must be spread last."""
+    payload = dict(ev) if isinstance(ev, dict) else {"value": ev}
+    return f"data: {json.dumps({**payload, 'kind': kind}, default=str)}\n\n"
 
 
 # A NAME -> runner table, never a dynamic import of whatever the browser sent.
@@ -716,6 +727,7 @@ def session_list(conn) -> list[dict]:
 
 # A tool's origin, for grouping in the Tools tab (name → category).
 _FLAGSHIP = {"create_event", "list_events", "save_note", "send_message"}
+_AUTOMATION = {"schedule_task"}
 _SELFMGMT = {"manage_memory", "update_soul", "create_skill"}
 _APPLE = {"read_apple_calendar", "read_apple_mail", "create_reminder", "create_note"}
 _WEB = {"search_web"}
@@ -724,6 +736,8 @@ _WEB = {"search_web"}
 def _tool_source(name: str, mcp_servers: list[str]) -> str:
     if name in _FLAGSHIP:
         return "flagship"
+    if name in _AUTOMATION:
+        return "automation"
     if name in _WEB:
         return "web"
     if name in _SELFMGMT:
@@ -737,6 +751,60 @@ def _tool_source(name: str, mcp_servers: list[str]) -> str:
     return "other"
 
 
+def _mcp_status(settings) -> tuple[dict, set[str]]:
+    """What is configured for MCP, and what the live bridge really connected.
+
+    Configured servers are mcp.json's plus the enabled plugins' (the same merge
+    the bridge performs), so the page does not erase a server a plugin brought.
+    Reading these files starts no subprocess. `live` is true only for a server
+    the live bridge reports as connected — a bridge that exists but connected
+    nothing is not a working integration."""
+    from lingxi.plugins import store as plugin_store
+    from lingxi.tools.mcp_client import merge as merge_mcp_servers
+
+    mcp_path = settings.home / "mcp.json"
+    config_servers: list[dict] = []
+    if mcp_path.exists():
+        try:
+            loaded = json.loads(mcp_path.read_text(encoding="utf-8") or "{}")
+        except (json.JSONDecodeError, OSError, ValueError):
+            loaded = {}
+        if isinstance(loaded, dict) and isinstance(loaded.get("servers"), list):
+            config_servers = [s for s in loaded["servers"] if isinstance(s, dict)]
+
+    try:
+        plugin_servers = plugin_store.servers(settings.home)
+    except Exception:
+        # A broken plugin must not take the Tools page down with it.
+        plugin_servers = []
+    servers, _skipped = merge_mcp_servers(config_servers, plugin_servers)
+    names = [str(s["name"]) for s in servers if s.get("name")]
+    config_names = {str(s["name"]) for s in config_servers if s.get("name")}
+
+    mcp = {"configured": mcp_path.exists() or bool(names), "servers": names,
+           "live": False, "connected": [], "config_path": str(mcp_path)}
+    live = browser_agent.current()
+    bridge = getattr(live, "mcp_bridge", None) if live is not None else None
+    if bridge is not None:
+        bridge_servers = getattr(bridge, "servers", None)
+        check = ([str(s["name"]) for s in bridge_servers
+                  if isinstance(s, dict) and s.get("name")]
+                 if isinstance(bridge_servers, list) and bridge_servers else names)
+        connected: list[str] = []
+        is_connected = getattr(bridge, "connected", None)
+        if callable(is_connected):
+            for name in check:
+                try:
+                    connected_now = is_connected(name)
+                except Exception:
+                    connected_now = False
+                if connected_now:
+                    connected.append(name)
+        mcp["connected"] = connected
+        mcp["live"] = bool(connected)
+    return mcp, config_names
+
+
 def tools_info() -> dict:
     """The agent's available tools + any configured MCP servers — so the Tools
     tab shows CAPABILITIES, not just the artifacts tool calls produced. Reflects
@@ -744,25 +812,17 @@ def tools_info() -> dict:
     catalog (no MCP subprocess is spawned just to render the page)."""
     settings = load_settings()
     settings.ensure_home()
-    mcp = {"configured": False, "servers": [], "live": False}
-    mcp_path = settings.home / "mcp.json"
-    if mcp_path.exists():
-        mcp["configured"] = True
-        try:
-            mcp["servers"] = [s.get("name", "?") for s in json.loads(mcp_path.read_text(encoding="utf-8")).get("servers", [])]
-        except (json.JSONDecodeError, OSError):
-            pass
+    mcp, config_mcp_names = _mcp_status(settings)
 
     catalog = []
     live = browser_agent.current()
     if live is not None:
-        mcp["live"] = getattr(live, "mcp_bridge", None) is not None
         tools = list(live.tools._tools.values())
     else:
         # Display-only: same tools minus MCP (building the real registry would
         # start MCP servers, which we don't want on a 5-second poll).
         from lingxi.memory import Memory
-        from lingxi.tools import calendar, memory_admin, messages, notes, search
+        from lingxi.tools import calendar, memory_admin, messages, notes, schedule, search
 
         conn = connect(settings.home)
         try:
@@ -788,6 +848,7 @@ def tools_info() -> dict:
                  calendar.make_list_tool(conn),
                  notes.make_tool(conn), messages.make_tool(settings.home),
                  search.make_tool(),
+                 schedule.make_tool(conn, settings.home),
                  memory_admin.make_update_soul_tool(settings)]
         if mem is not None:
             tools += [memory_admin.make_manage_memory_tool(mem),
@@ -830,9 +891,49 @@ def tools_info() -> dict:
         "browser": bool(getattr(settings, "browser_tool", False)),
         "browser_installed": browser_tools.available(),
     }
+    presets_view = [
+        {"key": p.key, "title": p.title, "what": p.what, "needs": p.needs,
+         "command": p.command, "args": list(p.args), "homepage": p.homepage,
+         "installed": p.key in config_mcp_names}
+        for p in presets.PRESETS
+    ]
     return {"catalog": catalog, "mcp": mcp, "apple_on": settings.apple_tools,
             "switches": switches,
+            "presets": presets_view,
             "planned": PLANNED}   # whiteboard boxes not wired in yet (coming soon)
+
+
+def mcp_preset_action(payload: dict) -> dict:
+    """Install or remove one vetted MCP preset from the Tools page.
+
+    The browser names a preset and an action, nothing else: command, args and
+    the mcp.json path come from presets.PRESETS and LINGXI_HOME. Installing a
+    preset only writes configuration; no server is started here and the live
+    agent is not rebuilt (the next start picks the tools up)."""
+    payload = payload if isinstance(payload, dict) else {}
+    action = payload.get("action")
+    key = payload.get("key")
+    if action not in ("install", "remove"):
+        return {"ok": False, "restart_required": False,
+                "error": f"unknown MCP action {action!r} — use install or remove"}
+    preset = presets.find(key) if isinstance(key, str) else None
+    if preset is None:
+        known = ", ".join(p.key for p in presets.PRESETS)
+        return {"ok": False, "restart_required": False,
+                "error": f"unknown MCP preset {key!r} — known: {known}"}
+
+    settings = load_settings()
+    settings.ensure_home()
+    if action == "install":
+        ok, message = presets.install(preset.key, settings.home,
+                                      force=bool(payload.get("force")))
+    else:
+        ok, message = presets.remove(preset.key, settings.home)
+    out = {"ok": ok, "message": message,
+           "restart_required": browser_agent.current() is not None}
+    if not ok:
+        out["error"] = message
+    return out
 
 
 def run_query(payload: dict) -> dict:
@@ -1165,6 +1266,16 @@ def same_origin(origin: str | None, host: str | None) -> bool:
     return bool(netloc) and netloc == (host or "").strip().lower()
 
 
+def _loopback_client(host: str) -> bool:
+    """Whether the POST's socket peer is this machine. The MCP preset action
+    installs local commands, so it is refused for a remote client even when
+    someone deliberately binds the dashboard beyond loopback."""
+    try:
+        return ipaddress.ip_address((host or "").split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
 def embed_origins(header: str | None) -> tuple[str, ...]:
     """The header's origins, or the default. Anything that is not exactly an
     origin is dropped: these land in the page and in postMessage's target."""
@@ -1364,7 +1475,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def emit(kind, ev):
                 try:
-                    self.wfile.write(f"data: {json.dumps({'kind': kind, **ev}, default=str)}\n\n".encode())
+                    self.wfile.write(_sse_event(kind, ev).encode())
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass  # the browser navigated away mid-stream — fine
@@ -1508,7 +1619,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/providers": None,
                   "/api/compare/clear": compare_clear,
                   "/api/compare/regrade": compare_regrade, "/api/compare/delete_run": compare_delete_run,
-                  "/api/turn-evals/judge": judge_turn, "/api/schedule": schedule_action}
+                  "/api/turn-evals/judge": judge_turn, "/api/schedule": schedule_action,
+                  "/api/mcp": mcp_preset_action}
         if self.path not in routes:
             self.send_response(404)
             self.end_headers()
@@ -1520,6 +1632,12 @@ class Handler(BaseHTTPRequestHandler):
                 out = chat(message) if message else {"error": "empty message"}
             elif self.path == "/api/schedule":
                 out = schedule_action(payload)
+            elif self.path == "/api/mcp":
+                if _loopback_client(self.client_address[0] if self.client_address else ""):
+                    out = mcp_preset_action(payload)
+                else:
+                    out = {"ok": False, "restart_required": False,
+                           "error": "MCP presets can only be changed from this computer"}
             elif self.path == "/api/connections":
                 result = apply_integration(payload.get("key", ""), payload.get("values") or {},
                                            tuple(payload.get("clear") or ()), force=bool(payload.get("force")))

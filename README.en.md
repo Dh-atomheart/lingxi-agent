@@ -42,6 +42,28 @@ ask when Alex is free. It finds the fact and books 9am. That memory is one file:
 
 More: [architecture](docs/architecture.md), [the tour](docs/tour.md), [evals](docs/evals.md).
 
+## Desktop
+
+The same local daemon behind a Tauri window: capabilities and workspaces on the left, chat in the
+middle, and a live inspector on the right. `Ctrl+K` opens the command palette; `Ctrl+I` collapses
+the inspector.
+
+[![Lingxi desktop: chat first](docs/screenshots/desktop/chat-en.png)](docs/screenshots/desktop/chat-en.png)
+
+| Computer use & browser presets | Scheduled tasks |
+|:---:|:---:|
+| [![MCP: Windows computer use and Playwright](docs/screenshots/desktop/mcp-en.png)](docs/screenshots/desktop/mcp-en.png) | [![Scheduled tasks](docs/screenshots/desktop/schedule-en.png)](docs/screenshots/desktop/schedule-en.png) |
+| Install Windows computer use and Playwright with one click | Run a prompt on a clock; deliver it to the outbox or a configured channel |
+
+| Command palette · `Ctrl+K` | Observability |
+|:---:|:---:|
+| [![Command palette](docs/screenshots/desktop/palette-en.png)](docs/screenshots/desktop/palette-en.png) | [![Runtime observability](docs/screenshots/desktop/observability-en.png)](docs/screenshots/desktop/observability-en.png) |
+| Quick actions, view jumps, model switching and recent threads | Live routing, context breakdown and trends across requests |
+
+On Windows, after setting up the environment above, double-click `start-desktop.vbs`. The installer
+(developer preview; still requires a local checkout and `.venv`) and packaging notes are in
+[desktop/README.md](desktop/README.md).
+
 ## Three boundaries
 
 - **Keys stay on your machine.** The only outbound paths are the ones you configure

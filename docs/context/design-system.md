@@ -13,6 +13,10 @@ this file before changing how anything looks.
 - `type.css` holds the type scale, the two weights, the line heights and the
   field border. `fonts.css` loads the three fonts from `fonts/`, and nothing is
   fetched from the network.
+- `desktop-theme.css` is the desktop redesign's extension layer, loaded after
+  `style.css`. It defines the high-contrast neutral `--lx-*` tokens and the
+  chat-first, palette, inspector and observability styles. New redesign values
+  belong here, never in the copied `tokens.css`/`controls.css` files.
 - **To get a new token, colour or primitive, open an issue** that describes
   the screen that needs it. A maintainer changes the master and syncs it. A PR
   that edits the copied files is declined.
@@ -49,6 +53,10 @@ These apply to `style.css` and to any inline style written in `js/`:
   `calc(var(--spacing) * 0.5|1|1.5)` (2–6px) inside one control.
 
 `test_design_system.py` enforces all of this except which button level you pick.
+It also pins the copied files' hashes and the order in which the design files
+load. `desktop-theme.css` is the deliberate `--lx-*` layer for the desktop
+redesign; review keeps it neutral, local, emoji-free and motion-safe, and it
+must not change the frozen `design/` copies.
 
 ## Primitives (`js/ui.js`)
 

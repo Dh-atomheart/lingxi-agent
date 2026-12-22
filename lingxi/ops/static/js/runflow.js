@@ -1,15 +1,18 @@
 // lingxi dashboard — live run flow and context growth (daemon-first visibility).
 //
 // Reads the same observer events the chat already receives: every value shown
-// comes from that event stream (gate/tool/llm/text/done). It never invents a
-// provider fallback or a context window limit, and it resets per turn. Honest
-// context: each llm event carries the provider-reported input token count for
-// that call; the sparkline is those counts in call order (no guessed window %).
+// comes from that event stream (gate/route/tool/llm/text/done plus live
+// llm_start/tool_start previews). It never invents a provider fallback or a
+// context window limit, and it resets per turn. Honest context: provider
+// reported input token counts are plotted per completed call; a call that has
+// only started is provisional and is never drawn as a data point. Context chars
+// are characters, not a token estimate.
 
 const RUNFLOW = {
   active: false, gateway: "dashboard", started: 0, ended: 0,
+  stage: "idle", run_id: "", inFlight: null, trimmed: [],
   gate: null, route: null, llms: [], tools: [], stream: "", reply: "", error: null,
-  latency_ms: null, model: "", daemon: false,
+  latency_ms: null, model: "", daemon: false, prompt: "", iterations: 0,
 };
 
 function rfEsc(value){ return typeof esc === "function" ? esc(value) : String(value == null ? "" : value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -20,13 +23,105 @@ function rfNum(n){
   return String(Math.round(n));
 }
 function rfZh(){ return typeof langZh === "function" && langZh(); }
+function rfFiniteNumber(value){
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== ""){
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+function rfIteration(value, fallback){
+  const n = rfFiniteNumber(value);
+  return n == null || n === 0 ? fallback : n;
+}
 
-function runFlowBegin(text, gateway){
+// Validate one trim record. Live start events must carry a real call id; a
+// completion event may repeat the trim without one (older emitters did), so
+// that path accepts a missing call id and dedupes by reason + sizes as well.
+function normalizeTrimmed(raw, requireCallId){
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+  if (!reason) return null;
+  const before = rfFiniteNumber(raw.before_chars);
+  const after = rfFiniteNumber(raw.after_chars);
+  if (before == null || after == null) return null;
+  let callId = "";
+  if (typeof raw.call_id === "string") callId = raw.call_id.trim();
+  else if (raw.call_id != null && raw.call_id !== "") return null;
+  if (requireCallId && !callId) return null;
+  return {reason: reason, call_id: callId, before_chars: before, after_chars: after};
+}
+
+function rfAddTrimmed(list, requireCallId){
+  if (!Array.isArray(list)) return;
+  for (let i = 0; i < list.length; i++){
+    const rec = normalizeTrimmed(list[i], requireCallId);
+    if (!rec) continue;
+    const exists = RUNFLOW.trimmed.some(prev => prev
+      && prev.reason === rec.reason
+      && prev.before_chars === rec.before_chars
+      && prev.after_chars === rec.after_chars
+      && (prev.call_id === rec.call_id || !rec.call_id || !prev.call_id));
+    if (!exists) RUNFLOW.trimmed.push(rec);
+  }
+}
+
+function rfReadContext(raw){
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const messages = rfFiniteNumber(raw.messages);
+  const chars = rfFiniteNumber(raw.chars);
+  const layers = raw.layers && typeof raw.layers === "object" && !Array.isArray(raw.layers)
+    ? Object.assign({}, raw.layers) : null;
+  const accounting = raw.accounting === "counted" ? "counted"
+    : (raw.accounting === "estimated" ? "estimated" : "");
+  return {messages: messages, chars: chars, layers: layers, accounting: accounting};
+}
+
+function rfSetContext(call, ctx){
+  call.context_messages = ctx.messages;
+  call.context_chars = ctx.chars;
+  call.context_layers = ctx.layers;
+  if (ctx.accounting) call.accounting = ctx.accounting;
+}
+
+function rfAccounting(ctx, inTok, fallback){
+  if (ctx && ctx.accounting) return ctx.accounting;
+  if (fallback) return fallback;
+  return inTok != null ? "counted" : "estimated";
+}
+
+// Side calls (compaction, classification, etc.) can share the llm event kinds
+// but must not appear as a loop iteration on the run card.
+function rfMainCall(ev){
+  const kind = ev.call_kind;
+  return kind == null || kind === "" || kind === "loop" || kind === "final";
+}
+
+function runFlowReset(){
+  Object.assign(RUNFLOW, {
+    active: false, gateway: "dashboard", started: 0, ended: 0,
+    stage: "idle", run_id: "", inFlight: null, trimmed: [],
+    gate: null, route: null, llms: [], tools: [], stream: "", reply: "", error: null,
+    latency_ms: null, model: "", prompt: "", iterations: 0,
+    daemon: !!(typeof window !== "undefined" && window && window.lingxiDaemonMode),
+  });
+  runFlowRefresh();
+}
+
+function runFlowSetRunId(id){
+  RUNFLOW.run_id = id == null ? "" : String(id);
+  runFlowRefresh();
+}
+
+function runFlowBegin(text, gateway, seedRunId){
   Object.assign(RUNFLOW, {
     active: true, gateway: gateway || "dashboard", started: Date.now(), ended: 0,
-    gate: null, route: null, llms: [], tools: [], stream: "", reply: "", error: null,
-    latency_ms: null, model: "", prompt: text || "", daemon: !!window.lingxiDaemonMode,
-    iterations: 0,
+    stage: "gate", run_id: seedRunId ? String(seedRunId) : "",
+    inFlight: null, trimmed: [], gate: null, route: null, llms: [], tools: [],
+    stream: "", reply: "", error: null, latency_ms: null, model: "",
+    prompt: text || "", iterations: 0,
+    daemon: !!(typeof window !== "undefined" && window && window.lingxiDaemonMode),
   });
   runFlowRefresh();
 }
@@ -44,32 +139,121 @@ function runFlowOnEvent(ev){
   // A turn is bracketed by an explicit runFlowBegin (send or resume). Late
   // events after done must never resurrect or mutate the finished card.
   if (!RUNFLOW.active) return;
-  if (kind === "gate") RUNFLOW.gate = {decision: ev.decision, reason: ev.reason};
-  else if (kind === "route") RUNFLOW.route = {target: ev.target, workflow: ev.workflow, reason: ev.reason};
-  else if (kind === "triage") RUNFLOW.route = Object.assign({}, RUNFLOW.route, {reason: ev.reason});
-  else if (kind === "text") RUNFLOW.stream += (ev.delta || "");
-  else if (kind === "tool"){
-    RUNFLOW.tools.push({tool: ev.tool, status: ev.denied ? "denied" : (String(ev.output || "").toLowerCase().startsWith("error") ? "error" : "ok"), duration_ms: ev.duration_ms, call_id: ev.call_id});
+  // Side calls are ignored entirely: no model seed, trim, stage or counter.
+  if ((kind === "llm" || kind === "llm_start") && !rfMainCall(ev)) return;
+  // A run id carried by an event is adopted only while we have none; events
+  // explicitly tagged for another run never leak into this card.
+  if (ev.run_id != null && ev.run_id !== ""){
+    const rid = String(ev.run_id);
+    if (RUNFLOW.run_id && RUNFLOW.run_id !== rid) return;
+    if (!RUNFLOW.run_id) RUNFLOW.run_id = rid;
+  }
+  if (kind === "gate"){
+    RUNFLOW.stage = "gate";
+    RUNFLOW.gate = {decision: ev.decision, reason: ev.reason};
+  } else if (kind === "route"){
+    RUNFLOW.route = {target: ev.target, workflow: ev.workflow, reason: ev.reason};
+  } else if (kind === "triage"){
+    RUNFLOW.route = Object.assign({}, RUNFLOW.route, {reason: ev.reason});
+  } else if (kind === "llm_start"){
+    RUNFLOW.stage = "llm";
+    const iteration = rfIteration(ev.iteration, RUNFLOW.llms.length + 1);
+    const ctx = rfReadContext(ev.context);
+    const model = ev.model ? String(ev.model) : "";
+    if (model) RUNFLOW.model = model;
+    let call = null;
+    for (let i = 0; i < RUNFLOW.llms.length; i++){
+      const item = RUNFLOW.llms[i];
+      if (item && item.pending && item.iteration === iteration){ call = item; break; }
+    }
+    if (!call){
+      call = {
+        pending: true, iteration: iteration, model: model, stop_reason: "",
+        in: null, out: null, duration_ms: null, ttft_ms: null,
+        context_messages: null, context_chars: null, context_layers: null,
+        accounting: "estimated",
+      };
+      if (ctx) rfSetContext(call, ctx);
+      RUNFLOW.llms.push(call);
+    } else {
+      // A repeated start for the same pending iteration updates that slot.
+      call.pending = true;
+      if (model) call.model = model;
+      if (ctx) rfSetContext(call, ctx);
+    }
+    RUNFLOW.inFlight = {kind: "llm", iteration: iteration};
+    rfAddTrimmed(ev.trimmed, true);
+  } else if (kind === "llm"){
+    RUNFLOW.stage = "llm";
+    RUNFLOW.inFlight = null;
+    rfAddTrimmed(ev.trimmed, false);
+    const iteration = rfIteration(ev.iteration, RUNFLOW.llms.length + 1);
+    const usage = (ev.usage && typeof ev.usage === "object") ? ev.usage : {};
+    const inTok = rfFiniteNumber(usage.in);
+    const outTok = rfFiniteNumber(usage.out);
+    const stopReason = ev.stop_reason || (ev.final_answer ? "final" : "");
+    const duration = rfFiniteNumber(ev.duration_ms);
+    const ttft = rfFiniteNumber(ev.ttft_ms);
+    const ctx = rfReadContext(ev.context);
+    const model = ev.model ? String(ev.model) : "";
+    let call = null;
+    for (let i = 0; i < RUNFLOW.llms.length; i++){
+      const item = RUNFLOW.llms[i];
+      if (item && item.pending && item.iteration === iteration){ call = item; break; }
+    }
+    if (call){
+      call.pending = false;
+      call.stop_reason = stopReason;
+      call.in = inTok;
+      call.out = outTok;
+      call.duration_ms = duration;
+      call.ttft_ms = ttft;
+      if (model) call.model = model;
+      if (ctx) rfSetContext(call, ctx);
+      if (!call.accounting) call.accounting = rfAccounting(ctx, inTok, "");
+    } else {
+      call = {
+        pending: false, iteration: iteration, model: model,
+        stop_reason: stopReason, in: inTok, out: outTok,
+        duration_ms: duration, ttft_ms: ttft,
+        context_messages: ctx ? ctx.messages : null,
+        context_chars: ctx ? ctx.chars : null,
+        context_layers: ctx ? ctx.layers : null,
+        accounting: rfAccounting(ctx, inTok, ""),
+      };
+      RUNFLOW.llms.push(call);
+    }
+    if (model) RUNFLOW.model = model;
+  } else if (kind === "tool_start"){
+    RUNFLOW.stage = "tool";
+    const iteration = rfFiniteNumber(ev.iteration);
+    // Never keep tool arguments or call ids in the live indicator.
+    RUNFLOW.inFlight = {kind: "tool", tool: ev.tool || "", iteration: iteration == null ? 0 : iteration};
+  } else if (kind === "text"){
+    RUNFLOW.stage = "llm";
+    RUNFLOW.stream += (ev.delta || "");
+  } else if (kind === "tool"){
+    RUNFLOW.stage = "llm";
+    RUNFLOW.inFlight = null;
+    const output = String(ev.output == null ? "" : ev.output);
+    RUNFLOW.tools.push({
+      tool: ev.tool || "",
+      status: ev.denied ? "denied" : (output.toLowerCase().startsWith("error") ? "error" : "ok"),
+      duration_ms: rfFiniteNumber(ev.duration_ms),
+      call_id: ev.call_id == null ? "" : String(ev.call_id),
+    });
     // After a tool result the next text is a new draft, not more of the old.
     RUNFLOW.stream = "";
-  }
-  else if (kind === "llm"){
-    const u = ev.usage || {};
-    const inTok = (u.in == null || !Number.isFinite(Number(u.in))) ? null : Number(u.in);
-    const outTok = (u.out == null || !Number.isFinite(Number(u.out))) ? null : Number(u.out);
-    RUNFLOW.llms.push({iteration: ev.iteration, stop_reason: ev.stop_reason || (ev.final_answer ? "final" : ""), in: inTok, out: outTok,
-      duration_ms: ev.duration_ms == null || !Number.isFinite(Number(ev.duration_ms)) ? null : Number(ev.duration_ms),
-      ttft_ms: ev.ttft_ms == null || !Number.isFinite(Number(ev.ttft_ms)) ? null : Number(ev.ttft_ms),
-      context_messages: ev.context && ev.context.messages != null ? Number(ev.context.messages) : null,
-      context_chars: ev.context && ev.context.chars != null ? Number(ev.context.chars) : null});
   } else if (kind === "done"){
     RUNFLOW.active = false;
+    RUNFLOW.inFlight = null;
+    RUNFLOW.stage = ev.error ? "error" : "done";
     RUNFLOW.ended = Date.now();
     RUNFLOW.error = ev.error || null;
     // A terminal error wins: never present a stale/partial reply as success.
     RUNFLOW.reply = ev.error ? "" : (ev.reply || "");
-    RUNFLOW.latency_ms = ev.latency_ms != null ? ev.latency_ms : null;
-    RUNFLOW.model = ev.model || RUNFLOW.model || "";
+    RUNFLOW.latency_ms = rfFiniteNumber(ev.latency_ms);
+    RUNFLOW.model = ev.model ? String(ev.model) : (RUNFLOW.model || "");
     if (ev.iterations) RUNFLOW.iterations = ev.iterations;
     // The finished reply is authoritative; never show a streamed draft plus
     // the final answer, and never keep an interim draft before a tool call.
@@ -79,13 +263,20 @@ function runFlowOnEvent(ev){
 }
 
 function rfContextSvg(){
-  const calls = RUNFLOW.llms;
-  const lastCall = calls[calls.length - 1];
+  const calls = Array.isArray(RUNFLOW.llms) ? RUNFLOW.llms : [];
+  const completed = calls.filter(c => c && !c.pending);
+  const lastCall = calls[calls.length - 1] || null;
   const sizeSpan = lastCall && lastCall.context_chars != null
     ? `<span class="rf-ctx-label">${rfZh() ? "最后发送：" : "last sent: "}${lastCall.context_messages != null ? lastCall.context_messages + (rfZh() ? " 条消息 · " : " messages · ") : ""}${rfNum(lastCall.context_chars)} ${rfZh() ? "字符（字符数，非 token 估算）" : "chars (characters, not a token estimate)"}</span>`
     : "";
   if (!calls.length) return `<span class="meta">${rfZh() ? "尚无模型调用计数" : "no LLM call counted yet"}</span>`;
-  const values = calls.map(c => c.in);
+  if (!completed.length){
+    if (RUNFLOW.active) return `<span class="meta">${rfZh() ? "首次模型调用进行中，尚无结果" : "first LLM call in flight, no result reported yet"}</span>` + sizeSpan;
+    return `<span class="meta">${rfZh() ? "尚无模型调用计数" : "no LLM call counted yet"}</span>` + sizeSpan;
+  }
+  // Only completed calls are plotted. A provisional start has no result yet,
+  // so it must not appear as an unknown (or fake zero) data point.
+  const values = completed.map(c => c.in == null ? null : c.in);
   const known = values.map((v, i) => ({ v: v, i: i })).filter(x => x.v != null);
   if (!known.length) return `<span class="meta">${rfZh() ? "供应商未回报输入 token" : "provider did not report input tokens"}</span>` + sizeSpan;
   const knownValues = known.map(x => x.v);
@@ -131,7 +322,10 @@ function rfContextSvg(){
 }
 
 function rfFields(){
-  const lastLl = RUNFLOW.llms[RUNFLOW.llms.length - 1];
+  const calls = Array.isArray(RUNFLOW.llms) ? RUNFLOW.llms : [];
+  const lastLl = calls[calls.length - 1] || null;
+  const finished = calls.filter(c => c && !c.pending);
+  const lastDone = finished[finished.length - 1] || null;
   const lastTool = RUNFLOW.tools[RUNFLOW.tools.length - 1];
   const status = RUNFLOW.active ? "running" : (RUNFLOW.error ? "error" : (RUNFLOW.ended ? "done" : "idle"));
   const statusText = {
@@ -144,15 +338,33 @@ function rfFields(){
     ? `${rfZh() ? "记忆闸门" : "Memory gate"} · ${RUNFLOW.gate.decision || "?"}`
     : (rfZh() ? "等待闸门决定" : "waiting for gate decision")) + routeSuffix;
   const failedTools = RUNFLOW.tools.filter(t => t.status === "denied" || t.status === "error").length;
-  const toolLine = RUNFLOW.tools.length
+  const toolSummary = RUNFLOW.tools.length
     ? `${RUNFLOW.tools.length} ${rfZh() ? "次工具调用" : "tool call(s)"}${lastTool && lastTool.tool ? " · " + lastTool.tool : ""}${failedTools ? " · " + failedTools + (rfZh() ? " 次失败/拒绝" : " failed/denied") : ""}${lastTool && lastTool.duration_ms != null ? (rfZh() ? " · 最近 " : " · last ") + lastTool.duration_ms + "ms" : ""}`
-    : (rfZh() ? "尚未调用工具" : "no tool call yet");
+    : "";
+  const flightTool = RUNFLOW.inFlight && RUNFLOW.inFlight.kind === "tool" ? RUNFLOW.inFlight : null;
+  const flightToolText = flightTool
+    ? `${rfZh() ? "工具进行中" : "tool in flight"}: ${flightTool.tool || "tool"} #${flightTool.iteration || 0}`
+    : "";
+  const toolLine = toolSummary
+    ? toolSummary + (flightToolText ? " · " + flightToolText : "")
+    : (flightToolText || (rfZh() ? "尚未调用工具" : "no tool call yet"));
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
   const latency = (RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "")
     + (!RUNFLOW.active && RUNFLOW.iterations ? ` · ${RUNFLOW.iterations} ${rfZh() ? "轮" : "iter"}` : "");
-  const llmLine = RUNFLOW.llms.length
-    ? `${RUNFLOW.llms.length} ${rfZh() ? "次调用" : "call(s)"}${lastLl && lastLl.stop_reason ? " · " + lastLl.stop_reason : ""}${lastLl && lastLl.duration_ms != null ? " · " + lastLl.duration_ms + "ms" + (lastLl.ttft_ms != null ? (rfZh() ? " · 首字 " : " · first token ") + lastLl.ttft_ms + "ms" : "") : ""}`
-    : (rfZh() ? "等待首次模型调用" : "waiting for first LLM call");
+  let llmLine = "";
+  if (RUNFLOW.active && lastLl && lastLl.pending){
+    // A provisional call has started but has no result yet. It is counted as a
+    // call in flight, never as a completed call or a token data point.
+    llmLine = calls.length === 1
+      ? `first LLM call in flight #${lastLl.iteration != null ? lastLl.iteration : 1}`
+      : `${calls.length} call(s) · LLM #${lastLl.iteration != null ? lastLl.iteration : 1} in flight`;
+  } else if (lastDone){
+    llmLine = `${finished.length} ${rfZh() ? "次调用" : "call(s)"}${lastDone.stop_reason ? " · " + lastDone.stop_reason : ""}${lastDone.duration_ms != null ? " · " + lastDone.duration_ms + "ms" + (lastDone.ttft_ms != null ? (rfZh() ? " · 首字 " : " · first token ") + lastDone.ttft_ms + "ms" : "") : ""}`;
+  } else if (calls.length){
+    llmLine = `${calls.length} ${rfZh() ? "次调用" : "call(s)"}`;
+  } else {
+    llmLine = rfZh() ? "等待首次模型调用" : "waiting for first LLM call";
+  }
   return {status, statusText, gateLine, toolLine, model, latency, llmLine};
 }
 
@@ -162,7 +374,7 @@ function runFlowInner(){
   const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
     : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
   const streamOn = !!(RUNFLOW.active && RUNFLOW.stream);
-  const finalOn = !!(!RUNFLOW.active && RUNFLOW.reply);
+  const finalOn = !!(!RUNFLOW.active && !RUNFLOW.error && RUNFLOW.reply);
   const errOn = !!(!RUNFLOW.active && RUNFLOW.error);
   return `<div class="rf-head"><b>${rfZh() ? "实时运行链路" : "Live run flow"}</b>
       <span class="rf-status rf-${f.status}" id="rf-status" role="status" aria-live="polite" aria-atomic="true">${f.statusText}</span>
@@ -193,6 +405,7 @@ function runFlowCard(){
 }
 
 function runFlowPatch(){
+  if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return;
   const el = document.getElementById("runflow");
   if (!el) return;
   if (typeof el.querySelector !== "function"){ el.innerHTML = runFlowInner(); return; }
@@ -203,27 +416,34 @@ function runFlowPatch(){
   if (st){ const cls = "rf-status rf-" + f.status; if (st.className !== cls) st.className = cls; if (st.textContent !== f.statusText) st.textContent = f.statusText; }
   text("rf-headmeta", RUNFLOW.gateway + f.latency);
   const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
-  const pr = q("rf-prompt"); if (pr){ pr.hidden = !promptText; if (promptText) text("rf-prompt", promptText); }
+  const pr = q("rf-prompt"); if (pr){ pr.hidden = !promptText; if (promptText) text("rf-prompt", promptText); else if (pr.textContent) pr.textContent = ""; }
   const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
     : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
   const rr = q("rf-reason");
   if (rr){
     rr.hidden = !reasonText;
     if (reasonText) text("rf-reason", (rfZh() ? "路由原因：" : "route reason: ") + reasonText.slice(0, 240));
+    else if (rr.textContent) rr.textContent = "";
   }
   text("rf-gateway-b", RUNFLOW.gateway);
   text("rf-gate", f.gateLine);
   text("rf-llm", f.llmLine);
   text("rf-tool", f.toolLine);
   text("rf-model-b", f.model);
-  ["rf-arrow-1", "rf-arrow-2"].forEach((id) => { const a = q(id); if (a) a.classList.toggle("rf-live", RUNFLOW.active); });
+  ["rf-arrow-1", "rf-arrow-2"].forEach((id) => { const a = q(id); if (a && a.classList) a.classList.toggle("rf-live", RUNFLOW.active); });
   const ctx = q("rf-context");
-  const lastLl = RUNFLOW.llms[RUNFLOW.llms.length - 1] || {};
-  const ctxSig = (rfZh() ? "zh" : "en") + "|" + RUNFLOW.llms.map(l => l.in == null ? "n" : l.in).join(",")
-    + "|" + (lastLl.context_messages == null ? "n" : lastLl.context_messages) + "|" + (lastLl.context_chars == null ? "n" : lastLl.context_chars);
+  const ctxSig = (rfZh() ? "zh" : "en") + "|" + JSON.stringify((Array.isArray(RUNFLOW.llms) ? RUNFLOW.llms : []).map(l => [
+    l.pending ? 1 : 0,
+    l.in == null ? null : l.in,
+    l.context_messages == null ? null : l.context_messages,
+    l.context_chars == null ? null : l.context_chars,
+    l.context_layers || null,
+    l.accounting || "",
+  ]));
   if (ctx && el._rfCtxSig !== ctxSig){ el._rfCtxSig = ctxSig; ctx.innerHTML = rfContextSvg(); }
   const errText = (!RUNFLOW.active && RUNFLOW.error) ? String(RUNFLOW.error) : "";
-  const err = q("rf-error"); if (err){ err.hidden = !errText; if (errText) text("rf-error", errText); }
+  const err = q("rf-error");
+  if (err){ err.hidden = !errText; if (errText) text("rf-error", errText); else if (err.textContent) err.textContent = ""; }
   const stream = RUNFLOW.active ? (RUNFLOW.stream || "") : "";
   const sw = q("rf-stream"), sb = q("rf-stream-body");
   if (sw && sb){
@@ -238,7 +458,7 @@ function runFlowPatch(){
       el._rfStream = stream;
     }
   }
-  const final = (!RUNFLOW.active && RUNFLOW.reply) ? String(RUNFLOW.reply) : "";
+  const final = (!RUNFLOW.active && !RUNFLOW.error && RUNFLOW.reply) ? String(RUNFLOW.reply) : "";
   const fw = q("rf-final"), fb = q("rf-final-body");
   if (fw && fb){
     fw.hidden = !final;
@@ -247,12 +467,24 @@ function runFlowPatch(){
   }
 }
 
+function runFlowNotifyPeers(){
+  try {
+    if (typeof document !== "undefined" && document && document.body && document.body.classList
+        && document.body.classList.contains("mode-chat") && typeof updateInspector === "function"){
+      updateInspector();
+    }
+  } catch (e) { /* one observer must not break the run card or the other observer */ }
+  try {
+    if (typeof contextVizRefresh === "function") contextVizRefresh();
+  } catch (e) { /* same for the observability hero */ }
+}
+
 function runFlowRefresh(){
   // Coalesce token-by-token updates into at most one DOM patch per frame.
   // Without rAF (Node tests) patch immediately so behaviour is deterministic.
-  if (typeof requestAnimationFrame !== "function"){ runFlowPatch(); return; }
+  if (typeof requestAnimationFrame !== "function"){ runFlowPatch(); runFlowNotifyPeers(); return; }
   if (rfFrame) return;
-  rfFrame = requestAnimationFrame(() => { rfFrame = 0; runFlowPatch(); });
+  rfFrame = requestAnimationFrame(() => { rfFrame = 0; runFlowPatch(); runFlowNotifyPeers(); });
 }
 
 if (typeof turnWatchers !== "undefined") turnWatchers.push(runFlowOnEvent);

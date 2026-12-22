@@ -1,0 +1,95 @@
+/* Lingxi Desktop Template — Neutral High-Contrast Tool Tokens (Light & Dark)
+ * Drop-in semantic layer inspired by Linear, Raycast, and Magpie.
+ * Rules: zero purple/indigo gradients, zero neon glows, zero decorative clutter.
+ */
+
+:root {
+  --lx-bg-canvas: #ffffff;
+  --lx-bg-panel: #f7f7f8;
+  --lx-bg-elevated: #ffffff;
+  --lx-bg-sunk: #f2f3f5;
+  --lx-bg-hover: #efefef;
+  --lx-bg-active: #e8e9ee;
+  --lx-bg-scrim: rgba(15, 17, 21, 0.36);
+
+  --lx-border-subtle: #eceef2;
+  --lx-border-default: #e1e3e9;
+  --lx-border-strong: #c8ccd6;
+
+  --lx-text-primary: #141518;
+  --lx-text-secondary: #585d68;
+  --lx-text-tertiary: #878d99;
+
+  --lx-accent: #c2820a;
+  --lx-accent-soft: rgba(194, 130, 10, 0.12);
+  --lx-ok: #1f8a5b;
+  --lx-warn: #c2820a;
+  --lx-bad: #c93b3b;
+
+  --lx-seg-sys: #5b7899;
+  --lx-seg-tools: #4b9176;
+  --lx-seg-mem: #c2820a;
+  --lx-seg-res: #b36b58;
+  --lx-seg-chat: #7c8291;
+
+  --lx-radius-sm: 6px;
+  --lx-radius-md: 8px;
+  --lx-radius-lg: 10px;
+  --lx-radius-pill: 999px;
+
+  --lx-shadow-xs: 0 1px 2px rgba(15, 17, 21, 0.04);
+  --lx-shadow-md: 0 6px 20px rgba(15, 17, 21, 0.08), 0 1px 3px rgba(15, 17, 21, 0.05);
+  --lx-shadow-lg: 0 18px 48px rgba(15, 17, 21, 0.14), 0 4px 12px rgba(15, 17, 21, 0.08);
+
+  --lx-dur-fast: 120ms;
+  --lx-dur-base: 200ms;
+  --lx-dur-slow: 300ms;
+  --lx-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --lx-ease-spring: cubic-bezier(0.34, 1.24, 0.64, 1);
+
+  --lx-header-h: 48px;
+  --lx-rail-w: 224px;
+  --lx-inspector-w: 320px;
+  --lx-chat-max: 780px;
+}
+
+:root[data-theme="dark"] {
+  --lx-bg-canvas: #0d0e10;
+  --lx-bg-panel: #121316;
+  --lx-bg-elevated: #17191d;
+  --lx-bg-sunk: #0a0b0d;
+  --lx-bg-hover: #1d1f25;
+  --lx-bg-active: #23262e;
+  --lx-bg-scrim: rgba(0, 0, 0, 0.58);
+
+  --lx-border-subtle: #1c1e24;
+  --lx-border-default: #252831;
+  --lx-border-strong: #353946;
+
+  --lx-text-primary: #f2f3f5;
+  --lx-text-secondary: #9a9fa9;
+  --lx-text-tertiary: #676d79;
+
+  --lx-accent: #d9a441;
+  --lx-accent-soft: rgba(217, 164, 65, 0.14);
+  --lx-ok: #3ab37c;
+  --lx-warn: #d9a441;
+  --lx-bad: #e05d5d;
+
+  --lx-seg-sys: #5e82ab;
+  --lx-seg-tools: #499d7d;
+  --lx-seg-mem: #d9a441;
+  --lx-seg-res: #c27662;
+  --lx-seg-chat: #787f8f;
+
+  --lx-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --lx-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.32);
+  --lx-shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.58), 0 6px 16px rgba(0, 0, 0, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

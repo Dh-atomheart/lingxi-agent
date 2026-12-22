@@ -23,6 +23,12 @@ function newChat(){
     if (r && r.session_id){
       SESSION = r.session_id;
       if (typeof D !== "undefined" && D) D.current_session = r.session_id;
+      // A new thread starts with a clean live-flow card. Without this a just
+      // finished turn's tokens, tools and reply stayed attached to the next
+      // chat, and switching threads showed the previous thread's metrics.
+      if (typeof runFlowReset === "function") runFlowReset();
+      if (typeof onNewSessionCreated === "function") onNewSessionCreated(r.session_id);
+      if (typeof syncChatHeaderTitle === "function") syncChatHeaderTitle();
       return;
     }
     SESSION = before.session; liveView = before.liveView;
@@ -44,7 +50,12 @@ async function loadThreadInto(id, {mode = "history", setSession = false, guard =
   if (!r.ok) return null;
   const fresh = (r.history || []).map(histItem);
   if (guard && fresh.length === CHAT.length) return fresh;   // unchanged -> skip repaint
-  if (setSession) SESSION = r.session_id;
+  if (setSession) {
+    const previous = SESSION;
+    SESSION = r.session_id;
+    if (typeof D !== "undefined" && D) D.current_session = r.session_id;
+    if (SESSION !== previous && typeof runFlowReset === "function") runFlowReset();
+  }
   CHAT.length = 0; fresh.forEach(m => CHAT.push(m)); syncChatLogs();
   return fresh;
 }

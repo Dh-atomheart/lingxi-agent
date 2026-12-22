@@ -48,6 +48,8 @@ POST_ROUTES = {
     "/api/turn-evals/judge",
     # schedule_task's controls: pause / resume / remove / run / create.
     "/api/schedule",
+    # Tools page: install/remove a vetted MCP preset (loopback only).
+    "/api/mcp",
 }
 
 # Paths served on GET, either exactly or as a prefix.
@@ -610,7 +612,8 @@ def test_the_handlers_behind_the_routes_exist_and_are_callable():
     for name in ("collect", "chat", "chat_stream", "compare_stream", "graph_stream", "memory_action",
                  "apply_settings", "run_query", "session_action", "pin_action",
                  "list_models", "events_since", "reveal_path", "settings_info",
-                 "tools_info", "compare_clear", "compare_regrade", "compare_delete_run"):
+                 "tools_info", "mcp_preset_action", "compare_clear", "compare_regrade",
+                 "compare_delete_run"):
         fn = getattr(dashboard, name, None)
         assert callable(fn), f"handler missing or not callable: {name}"
 

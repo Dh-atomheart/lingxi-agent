@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import types
 
 import pytest
 
@@ -204,6 +205,165 @@ def test_the_shell_switch_alone_does_not_drag_the_browser_in(monkeypatch, tmp_pa
     page = _page(monkeypatch, tmp_path, LINGXI_SHELL_TOOL="1")
     names = {c["name"] for c in page["catalog"]}
     assert "run_command" in names and "browse_web" not in names
+
+
+# ---- 工具页：真正的自动化 + MCP 预设 ----------------------------------------
+@pytest.fixture
+def dashboard_home(tmp_path, monkeypatch):
+    """A throwaway home and no live dashboard agent."""
+    from lingxi.ops import browser_agent
+
+    monkeypatch.setenv("LINGXI_HOME", str(tmp_path))
+    for name in ("LINGXI_SHELL_TOOL", "LINGXI_BROWSER_TOOL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(browser_agent, "_agent", None)
+    monkeypatch.setattr(browser_agent, "_dashboard_session", None)
+    return tmp_path
+
+
+def test_the_tools_page_lists_schedule_task_under_automation(dashboard_home):
+    from lingxi.ops.dashboard import tools_info
+
+    page = tools_info()
+    sources = {c["name"]: c["source"] for c in page["catalog"]}
+    assert sources.get("schedule_task") == "automation"
+
+
+def test_the_tools_page_offers_presets_and_follows_mcp_json(dashboard_home):
+    from lingxi.ops.dashboard import tools_info
+
+    page = tools_info()
+    listed = {p["key"]: p for p in page["presets"]}
+    assert {"windows", "playwright"} <= set(listed)
+    for field in ("title", "what", "needs", "command", "args", "homepage", "installed"):
+        assert field in listed["windows"]
+    assert listed["windows"]["installed"] is False
+    assert listed["playwright"]["installed"] is False
+
+    ok, _message = presets.install("windows", dashboard_home)
+    assert ok
+    listed = {p["key"]: p for p in tools_info()["presets"]}
+    assert listed["windows"]["installed"] is True
+    assert listed["playwright"]["installed"] is False
+
+
+def test_the_tools_page_merges_mcp_json_and_plugin_servers(dashboard_home, monkeypatch):
+    from lingxi.ops.dashboard import tools_info
+
+    (dashboard_home / "mcp.json").write_text(json.dumps({"servers": [
+        {"name": "memory", "url": "https://example.invalid/mcp"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("lingxi.plugins.store.servers", lambda home: [
+        {"name": "plugin_server", "url": "https://plugin.invalid/mcp", "plugin": "p"},
+        {"name": "memory", "url": "https://other.invalid/mcp", "plugin": "p"},
+    ])
+    page = tools_info()
+    assert page["mcp"]["configured"] is True
+    # mcp.json wins an id conflict; the plugin's differently named server joins.
+    assert page["mcp"]["servers"] == ["memory", "plugin_server"]
+    assert page["mcp"]["live"] is False
+    assert page["mcp"]["connected"] == []
+
+
+def test_mcp_live_needs_a_connected_server_not_just_a_bridge(dashboard_home, monkeypatch):
+    from lingxi.ops import browser_agent
+    from lingxi.ops.dashboard import tools_info
+
+    (dashboard_home / "mcp.json").write_text(
+        json.dumps({"servers": [{"name": "fs", "command": "npx"}]}), encoding="utf-8")
+
+    class Bridge:
+        def __init__(self, names):
+            self.servers = [{"name": "fs", "command": "npx"}]
+            self.names = names
+
+        def connected(self, name):
+            return name in self.names
+
+    live = types.SimpleNamespace(mcp_bridge=Bridge([]),
+                                 tools=types.SimpleNamespace(_tools={}))
+    monkeypatch.setattr(browser_agent, "current", lambda: live)
+    page = tools_info()
+    assert page["mcp"]["live"] is False
+    assert page["mcp"]["connected"] == []
+
+    live.mcp_bridge = Bridge(["fs"])
+    page = tools_info()
+    assert page["mcp"]["live"] is True
+    assert page["mcp"]["connected"] == ["fs"]
+
+
+def test_mcp_preset_action_refuses_unknown_keys_and_actions(dashboard_home):
+    from lingxi.ops.dashboard import mcp_preset_action
+
+    path = dashboard_home / "mcp.json"
+    path.write_text(json.dumps({"servers": [{"name": "memory", "url": "https://x/mcp"}]}),
+                    encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+    bad_payloads = (
+        None,
+        {},
+        {"action": "install"},
+        {"action": "install", "key": "nope", "command": "evil.exe"},
+        {"action": "remove", "key": "nope"},
+        {"action": "remove", "key": ["windows"]},
+        {"action": "install", "key": 3},
+        {"action": "exec", "key": "windows"},
+        {"action": "delete", "key": "windows"},
+    )
+    for payload in bad_payloads:
+        out = mcp_preset_action(payload)
+        assert out["ok"] is False, payload
+        assert out["restart_required"] is False, payload
+        assert out["error"], payload
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_mcp_preset_action_uses_only_the_allowlisted_definition(dashboard_home):
+    from lingxi.ops.dashboard import mcp_preset_action
+
+    path = dashboard_home / "mcp.json"
+    path.write_text(json.dumps({"servers": [{"name": "memory", "url": "https://x/mcp"}]}),
+                    encoding="utf-8")
+    out = mcp_preset_action({"action": "install", "key": "windows",
+                             "command": "evil.exe", "args": ["--steal"]})
+    assert out["ok"] is True
+    assert out["restart_required"] is False
+    assert out["message"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [s["name"] for s in data["servers"]] == ["memory", "windows"]
+    preset = presets.find("windows")
+    assert data["servers"][1] == {"name": "windows", "command": preset.command,
+                                  "args": list(preset.args)}
+    assert "evil.exe" not in path.read_text(encoding="utf-8")
+
+    out = mcp_preset_action({"action": "remove", "key": "windows"})
+    assert out["ok"] is True
+    assert out["restart_required"] is False
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [s["name"] for s in data["servers"]] == ["memory"]
+
+
+def test_mcp_preset_action_requests_a_restart_when_an_agent_is_live(
+        dashboard_home, monkeypatch):
+    from lingxi.ops import browser_agent
+    from lingxi.ops.dashboard import mcp_preset_action
+
+    first = mcp_preset_action({"action": "install", "key": "playwright"})
+    assert first["restart_required"] is False
+    monkeypatch.setattr(browser_agent, "_agent", object())
+    out = mcp_preset_action({"action": "remove", "key": "playwright"})
+    assert out["ok"] is True
+    assert out["restart_required"] is True
+
+
+def test_mcp_preset_route_only_allows_this_machine():
+    from lingxi.ops.dashboard import _loopback_client
+
+    assert _loopback_client("127.0.0.1") is True
+    assert _loopback_client("::1") is True
+    assert _loopback_client("192.168.1.20") is False
+    assert _loopback_client("") is False
 
 
 # ---- 三个现场 bug 的回归 ---------------------------------------------------

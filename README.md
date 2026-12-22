@@ -40,6 +40,26 @@ uv run lingxi                       # 在终端里跟它说话
 
 细节在 [架构](docs/architecture.md)、[导览](docs/tour.md)、[评测](docs/evals.md)。
 
+## 桌面端
+
+同一套本地守护进程，外面加一层 Tauri 窗口：左侧是能力与工作区，中间是对话，右侧是实时透视。
+`Ctrl+K` 打开命令面板，`Ctrl+I` 收起透视栏。
+
+[![灵犀桌面端：对话首屏](docs/screenshots/desktop/chat-zh.png)](docs/screenshots/desktop/chat-zh.png)
+
+| 电脑操作与浏览器预设 | 定时任务 |
+|:---:|:---:|
+| [![MCP：Windows computer use 与 Playwright](docs/screenshots/desktop/mcp-zh.png)](docs/screenshots/desktop/mcp-zh.png) | [![定时任务](docs/screenshots/desktop/schedule-zh.png)](docs/screenshots/desktop/schedule-zh.png) |
+| 一键接入 Windows 电脑操作与 Playwright 浏览器 | 按时间自动跑一轮，结果写入 outbox 或推送到指定频道 |
+
+| 命令面板 · `Ctrl+K` | 运行与观测 |
+|:---:|:---:|
+| [![命令面板](docs/screenshots/desktop/palette-zh.png)](docs/screenshots/desktop/palette-zh.png) | [![运行与观测](docs/screenshots/desktop/observability-zh.png)](docs/screenshots/desktop/observability-zh.png) |
+| 快捷操作、视图跳转、模型切换与最近会话 | 实时链路、上下文分布与跨请求趋势 |
+
+Windows 启动：完成上面的环境后双击 `start-desktop.vbs`。安装包（开发者预览，仍需本机
+checkout 与 `.venv`）与打包说明见 [桌面端文档](desktop/README.md)。
+
 ## 三条边界
 
 - **key 只在你的机器上。** 除了你自己配的那几个地址（provider、MCP 服务、记忆服务），

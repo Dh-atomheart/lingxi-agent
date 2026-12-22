@@ -44,9 +44,9 @@ def test_the_account_is_named_not_merely_confirmed():
     """"Signed in" is the answer that cost an afternoon. Which account is the
     question that was actually being asked."""
     home = Path(tempfile.mkdtemp())
-    path = _auth_file(home, "lingxi_memory", _token("seanchen9832@gmail.com"))
+    path = _auth_file(home, "lingxi_memory", _token("user@example.com"))
     line = _identity(path)
-    assert "seanchen9832@gmail.com" in line
+    assert "user@example.com" in line
     # Offsets in these fixtures sit well inside a band rather than on its edge:
     # a token created exactly one hour out is 59m by the time it is read, and a
     # test that flips on elapsed time fails for reasons that are not the code.

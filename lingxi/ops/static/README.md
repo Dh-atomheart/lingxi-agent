@@ -4,13 +4,18 @@ Plain static files served as-is by `lingxi/ops/dashboard.py` (a stdlib HTTP
 server). **No build step, no framework, no bundler, no dependencies.** Edit these
 files to change the UI; edit `dashboard.py` to change the server/API.
 
-- `index.html` — the shell (sidebar nav, `<main>`, chat dock) + the ordered
+- `index.html` — the shell (six-entry collapsible sidebar, secondary route strip,
+  `<main>`, chat workspace, Live Inspector and `Ctrl+K` palette) + the ordered
   `<script>` tags.
 - `embed.html` — the chat column alone, served at `/embed/chat` for a page you own to
   frame (spec 008). It loads `util`, `theme`, `ui`, `blocks`, `render`, `dock` and
   `embed.js`, which stands in for `main.js`.
 - `style.css` — one flat file of rules; every value comes from the tokens in
   `design/` (see "Design system" below).
+- `desktop-theme.css` — the desktop redesign's `--lx-*` extension layer, loaded
+  after `style.css`: high-contrast neutral light/dark tokens, chat-first layout,
+  palette, inspector and observability hero styles. The copied files in
+  `design/` remain byte-frozen.
 - `design/`, `fonts/` — the Lingxi Memory design system and its three fonts.
 - `js/` — the app, split by concern (below).
 
@@ -30,20 +35,26 @@ runs the bootstrap and must load last**.
 | `blocks.js`  | a research report's five fenced blocks (`lingxi-metrics`, `-chart`, `-compare`, `-timeline`, `-sources`) drawn as UI, with no label of their own (the report's heading names them) and a Copy for the raw JSON; `renderMarkdown` calls `reportBlock`, and anything it cannot read stays a code block. The bodies are model output: everything through `esc`, links only to http(s) |
 | `render.js`  | formatters + chat card renderers (`stagesRow`/`teleFooter`, the turn receipt `receiptBlock`/`toggleReceipt`) + chatlog + streaming + `sendChat` |
 | `runs.js`    | Daemon mode only: idempotent `POST /api/v1/runs`, read persisted events by cursor (`runConsume`), cancel request, and `resumeDaemonRun()` to restore/replay an in-flight or just-finished run after reload. Keeps the legacy SSE path for the plain browser dashboard |
-| `runflow.js` | Live run flow card on Overview: Gateway → LLM ⇄ Tools → Provider/model, gate/tool/LLM call counts, reply stream and an input-token sparkline per LLM call (provider-reported counts only; no guessed window %, unknown counts never plotted as zero). Explicit begin per send/resume, terminal-only updates, rAF-coalesced DOM patches; listens to the same observer events as the chat. Research preview; shows an empty state until first turn data |
+| `runflow.js` | Live run flow state and card: `RUNFLOW` carries `stage`, `run_id`, `inFlight`, real `trimmed` records and per-call context layers; handles live-only `llm_start`/`tool_start` as well as completed events, with late events ignored after `done`. Overview's card shows Gateway → LLM ⇄ Tools → Provider/model, call counts, reply stream and provider-reported input-token sparkline (unknown counts never become zero; no guessed window %). `runFlowRefresh` coalesces DOM patches by rAF and notifies the chat Inspector and observability hero |
+| `contextviz.js` | Observability hero: a four-node Live Routing Flow whose CSS connectors sit in the measured gaps between node boxes and pulse only while live, Context Breakdown as a proportional treemap or 50×8 (400-cell) grid with `Estimated · chars` / `Counted · tok` badges, and a Context Trend that breaks at missing points and only labels real trim records. Refreshes by state signature so streaming tokens do not rebuild the cards; the chosen view mode is stored in `localStorage` |
 | `diagram.js` | `archSVG` (the architecture chart) **and** its live animation (`STAGE`/`hot`/`pollEvents`) |
 | `graph.js`   | graph workflows: data-driven topology chart (`graphSVG` from `d.graph.workflows`), the Overview panel (`graphPanel`), and `animateGraphStage` for `graph_*`/`route` events |
 | `views.js`   | subtab/db helpers, SQL console, Memory/Tools sub-views, the `VIEWS` router object |
-| `observe.js` | the Observability page (spec 012): four cards that match and open its four tabs, Turns (a waterfall per turn: a story line, failures, then one grid on one time axis with a closed row per loop; `obsTurnBadges` is the slot for a turn's badges), Tools (by source; treg endpoints first, then the actions around them), Memory, Spend; and the Evals page (`#evals`). Both read `GET /api/observability` through `loadObservability`; `#ops` still opens Observability and `#observability/evals` lands on Evals |
+| `observe.js` | the Observability page (spec 012): the contextviz hero at the top, then four cards that match and open its four tabs, Turns (a waterfall per turn: a story line, failures, then one grid on one time axis with a closed row per loop; LLM rows show real `ttft_ms` when reported; `obsTurnBadges` is the slot for a turn's badges), Tools (by source; treg endpoints first, then the actions around them), Memory, Spend; and the Evals page (`#evals`). Both read `GET /api/observability` through `loadObservability`; `#ops` still opens Observability and `#observability/evals` lands on Evals |
 | `compare.js` | the Model arena (`Arena` tab; internals keep the `compare` name) — race one message through several models at once |
 | `memorychoice.js` | the first-run Lingxi Memory question on Overview (spec 020): `memoryChoiceCard` and `chooseMemory`, which posts `{memory_mode}` to `/api/settings` once. Its own file because `setup.js` never posts |
 | `dock.js`    | chat sessions/history (`loadThreadInto`), model chip, stats toggle, the embedded chat's "..." menu |
-| `main.js`    | `render`/`refresh` loop, resizers, voice, and the bootstrap (**loads last**) |
+| `palette.js` | `Ctrl+K` / `Cmd+K` command palette (filter, arrow loop, Enter, Esc, focus restore), grouped secondary navigation, collapsible Live Inspector (`Ctrl+I`), honest context-layer display and the chat-mode empty-state starter cards |
+| `main.js`    | `render`/`refresh` loop, chat-first default (`#chat` / `body.mode-chat`), legacy view routing and subnav, resizers, voice, and the bootstrap (**loads last**) |
 | `embed.js`   | `embed.html`'s bootstrap instead of `main.js`: the header's state from `/api/session?action=state`, the `postMessage` to the page that framed it, and the three messages it accepts back (`new-chat`; `theme`, applied but never stored; `ask`, a prompt id mapped to the frame's own fixed sentence, never free text) (**loads last there**) |
 
 Data flows one way: `refresh()` (main.js) fetches `/api/data` into the global
-`D`, then `render()` writes `VIEWS[hash](D)` into `#view`. Every mutation
-(`applyModel`, `pinModel`, `saveFact`, …) calls `refresh()` when it's done.
+`D`. The default `#chat` (or an empty hash) runs in chat-first mode: the dock
+is the centered workspace and the collapsible Inspector sits beside it. Every
+other hash keeps its existing route and writes `VIEWS[hash](D)` into `#view`,
+with the primary rail selection and `.lx-subnav` strip grouped around it.
+Every mutation (`applyModel`, `pinModel`, `saveFact`, …) calls `refresh()`
+when it's done.
 
 ## Rules that bite (read before editing)
 
@@ -73,15 +84,20 @@ Data flows one way: `refresh()` (main.js) fetches `/api/data` into the global
 
 How the dashboard looks, the token rules and the `js/ui.js` primitives are in
 [docs/context/design-system.md](../../../docs/context/design-system.md). Read it
-before changing how anything looks.
+before changing how anything looks. The desktop redesign's `--lx-*` values live
+in `desktop-theme.css`; `design/tokens.css` and `design/controls.css` stay
+byte-identical to their recorded hashes.
 
-## Verifying a change (no JS test runner exists)
+## Verifying a change
 
-Frontend logic is not unit-tested; verify in the browser preview:
+Run the Node tests for the classic-script pieces (`node --test
+desktop/tests/*.test.mjs`), then verify in the browser preview:
 `make dashboard` (or the preview tool) → hard-reload `localhost:7777` → click the
-sidebar tabs and the chat dock → check the console shows **zero errors**. The
-Python side (`dashboard.py` endpoints, `_thread_history`, pins, session resume)
-*is* covered by `evals/deterministic/`.
+six primary tabs and their secondary routes, open `Ctrl+K` and `Ctrl+I`, send a
+turn and open Observability → check the console shows **zero errors** in both
+light and dark themes. The Python side (`dashboard.py` endpoints,
+`_thread_history`, pins, session resume, and the static asset/design guards) is
+covered by `evals/deterministic/`.
 
 **A running server does not pick up Python changes.** Static files here (`.js`,
 `.css`, `index.html`) are read from disk on every request, so a hard-reload shows

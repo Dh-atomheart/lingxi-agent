@@ -120,6 +120,9 @@ async function runStartTurn(text, pending, signal){
     throw e;
   }
   daemonRunId = run.id;
+  if (typeof runFlowSetRunId === "function" && typeof RUNFLOW !== "undefined" && RUNFLOW.active){
+    runFlowSetRunId(run.id);
+  }
   rememberDaemonRun(run.id, text, pending && pending.started, sessionId, key);
   let consumeSignal = signal;
   if (signal && signal.aborted){
@@ -227,7 +230,7 @@ async function resumeDaemonRun(){
   if (CHAT.some(m => m.pending)) return;
   if (run.status === "queued" || run.status === "running"){
     const text = saved.text || "";
-    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon");
+    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon", saved.id);
     if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
       CHAT.push({role: "user", text: text});
     }
@@ -290,7 +293,7 @@ async function resumeDaemonRun(){
         }
       } catch(e){ /* fall through and replay the terminal events */ }
     }
-    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon");
+    if (typeof runFlowBegin === "function") runFlowBegin(text, "daemon", saved.id);
     if (text && !(CHAT.length && CHAT[CHAT.length - 1].role === "user" && CHAT[CHAT.length - 1].text === text)){
       CHAT.push({role: "user", text: text});
     }

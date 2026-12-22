@@ -314,6 +314,7 @@ NETWORK_CALLERS = {
     ("views.js", "toggleChannel"): "user",   # the switch beside Edit, a click
     ("views.js", "scheduleAct"): "user",      # pause / resume / run / delete a task
     ("views.js", "scheduleCreate"): "user",   # add one from the Schedule tab
+    ("views.js", "mcpPresetAction"): "user",  # install/remove a vetted MCP preset
     ("views.js", "testConnection"): "user",
     ("views.js", "saveProvider"): "user",
 }
@@ -385,6 +386,7 @@ DECLARED_TIMERS = {
     ("main.js", "deferBg", "setTimeout"): {"() => load(bg)"},
     # the voice hint restoring its placeholder
     ("main.js", "<top level>", "setTimeout"): {'()=>{ i.placeholder = "Message Lingxi…"; }'},
+    ("palette.js", "openPalette", "setTimeout"): {"() => { if (_palOpen) input.focus(); }"},
     # the two timer-driven polls, the reason this file exists
     ("main.js", "startTimers", "setInterval"): {"() => refresh(true)", "() => pollEvents(true)"},
     # the status line's "updated Ns ago" tick: text only, no request

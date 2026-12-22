@@ -414,6 +414,10 @@ class Lingxi:
             for call in known.calls:
                 notify("tool", call)
             system += known.context
+        # build_system appended the retrieval-gate result, and read_first (when
+        # it ran) appended research memory. Name those characters separately so
+        # the live context layers show memory as memory, not as system prompt.
+        memory_chars = len(self.session.retrieved) + len(known.context or "")
 
         result = run_loop(
             client=self.client,
@@ -430,6 +434,7 @@ class Lingxi:
             # read is cut to its opening (lingxi/loop/trim.py)
             trim=trim.chain(reports.shrink_read, trim.shrink_seen),
             before_tool=self._before_tool(notify),
+            memory_chars=memory_chars,
         )
         result.read_first, result.used = known.calls, known.used
         result.recalled = "\n".join(p for p in (self.session.retrieved, known.context) if p)

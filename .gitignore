@@ -55,3 +55,9 @@ lingxi/_c1_context_probe/
 
 # Local desktop research knowledge base (teardown, notes, evidence) — ignored on purpose
 /desktop-research/
+
+# Machine-local scratch and generated research/automation output
+/docs/harness-analysis.html
+/NVIDIA Corporation/
+/.github/modernize/
+Thumbs.db

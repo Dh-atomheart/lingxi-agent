@@ -247,9 +247,10 @@ class RunManager:
         def emit(kind: str, ev: dict[str, Any]) -> None:
             nonlocal done_payload
             payload = dict(ev) if isinstance(ev, dict) else {"value": ev}
+            event_payload = {**payload, "run_id": run_id} if "run_id" not in payload else payload
             event_kind = str(kind)
             with self._lock:
-                self._append_event_locked(run_id, event_kind, payload)
+                self._append_event_locked(run_id, event_kind, event_payload)
                 self._db.commit()
                 self._cond.notify_all()
             if event_kind == "done":

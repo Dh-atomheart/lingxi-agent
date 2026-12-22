@@ -34,11 +34,12 @@ NOTE = ("\n\n[Cut from {total:,} characters after you read it. The whole output 
         "this turn's trace. Results you have read are cut before each later call, so "
         "write down what you need from a result before you call the next tool.]")
 
-Trim = Callable[[list[dict]], None]
+Trim = Callable[..., None]
 
 
-def shrink_seen(messages: list[dict]) -> None:
-    """Cut each long tool result the model has already read, in place."""
+def shrink_seen(messages: list[dict], report: list[dict] | None = None) -> None:
+    """Cut each long tool result the model has already read, in place.
+    When `report` is provided, append an explicit trim record for each cut."""
     for message in messages[:-1]:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
@@ -50,14 +51,29 @@ def shrink_seen(messages: list[dict]) -> None:
                 continue
             text = block.get("content")
             if isinstance(text, str) and len(text) > LONG_CHARS:
-                block["content"] = text[:KEEP_CHARS] + NOTE.format(total=len(text))
+                before = len(text)
+                block["content"] = text[:KEEP_CHARS] + NOTE.format(total=before)
+                if report is not None:
+                    report.append({
+                        "reason": "shrink_seen",
+                        "call_id": str(block.get("tool_use_id") or ""),
+                        "before_chars": before,
+                        "after_chars": len(block["content"]),
+                    })
 
 
 def chain(*steps: Trim) -> Trim:
     """One `trim` that runs `steps` in order. app.py runs reports.shrink_read
     first, so an earlier report becomes its digest rather than its first
     KEEP_CHARS characters."""
-    def run(messages: list[dict]) -> None:
+    def run(messages: list[dict], report: list[dict] | None = None) -> None:
         for step in steps:
-            step(messages)
+            try:
+                step(messages, report=report)
+            except TypeError as exc:
+                # A caller's old single-argument step still trims; it just
+                # cannot report what it cut.
+                if "report" not in str(exc):
+                    raise
+                step(messages)
     return run

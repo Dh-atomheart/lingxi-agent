@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Desktop Shell Template</title>
+  <link rel="stylesheet" href="tokens.template.css">
+</head>
+<body class="mode-chat">
+  <!-- 1. Collapsible Left Rail (224px expanded / 58px icon-only collapsed; 48px header datum) -->
+  <nav id="nav" class="rail" aria-label="Primary navigation">
+    <div class="r-top">
+      <a class="r-home" href="#chat"><span class="r-name">APP</span></a>
+      <button id="nav-collapse" class="r-chev" aria-label="Collapse sidebar" aria-expanded="true">&#8249;</button>
+    </div>
+    <div class="lx-nav-body">
+      <button type="button" class="lx-cmd-trigger" aria-label="Open command palette">
+        <span class="lx-cmd-trigger-left"><span class="lx-cmd-label">Search or command</span></span>
+        <span class="lx-kbd">Ctrl+K</span>
+      </button>
+    </div>
+    <a href="#chat" data-v="chat" class="on"><span class="lbl">Chat</span></a>
+    <a href="#observability" data-v="observability"><span class="lbl">Observability</span></a>
+    <a href="#evals" data-v="evals"><span class="lbl">Evals</span></a>
+    <a href="#memory" data-v="memory"><span class="lbl">Memory</span></a>
+    <a href="#tools" data-v="tools"><span class="lbl">Tools</span></a>
+    <a href="#settings" data-v="settings"><span class="lbl">Settings</span></a>
+    <div class="r-bottom">
+      <button id="lang-toggle" type="button">EN / 中文</button>
+      <button id="theme-toggle" type="button" aria-label="Toggle theme">Theme</button>
+    </div>
+  </nav>
+
+  <!-- 2. Center Workspace: Chat-First Hero OR Page View (aligned 48px header) -->
+  <aside id="dock" aria-label="Conversation workspace">
+    <div class="dockhead">
+      <div class="lx-dockhead-left"><span class="dt" id="lx-chat-title">Chat</span></div>
+      <div class="sesshead">
+        <button type="button" class="sessbtn">+ New chat</button>
+        <button type="button" class="sessbtn">History &#9662;</button>
+        <button type="button" class="modelchip" id="modelchip">model</button>
+        <button type="button" class="lx-insp-btn">Inspector</button>
+      </div>
+    </div>
+    <div class="chatlog" id="docklog" role="log"></div>
+    <!-- Single unified composer card; inner textarea has border:none -->
+    <div class="chatbar">
+      <textarea id="dmsg" rows="1" placeholder="Message assistant..."></textarea>
+      <div class="chatbar-actions">
+        <button id="dstop" hidden>Stop</button>
+        <button id="dsend">Send</button>
+      </div>
+    </div>
+    <div class="lx-composer-hint">
+      <span><span class="lx-kbd">Ctrl+K</span> commands</span>
+      <span><span class="lx-kbd">Ctrl+I</span> inspector</span>
+    </div>
+  </aside>
+
+  <!-- 3. Collapsible Right Live Inspector (320px; aligned 48px header) -->
+  <aside id="lx-inspector" aria-label="Live inspector">
+    <div class="lx-insp-head">
+      <span class="lx-insp-title">Inspector</span>
+      <button type="button" class="r-chev" aria-label="Close inspector">&times;</button>
+    </div>
+    <div id="lx-inspector-body"></div>
+  </aside>
+
+  <!-- 4. Centered Ctrl+K Command Palette -->
+  <div id="lx-palette" class="lx-pal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="lx-pal">
+      <div class="lx-pal-input-row">
+        <input id="lx-pal-input" type="text" placeholder="Type a command, view, model, or thread...">
+        <span class="lx-kbd">Esc</span>
+      </div>
+      <div id="lx-pal-list" class="lx-pal-list"></div>
+      <div class="lx-pal-foot">
+        <span><span class="lx-kbd">&uarr;&darr;</span> navigate</span>
+        <span><span class="lx-kbd">&crarr;</span> run</span>
+        <span><span class="lx-kbd">Esc</span> close</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

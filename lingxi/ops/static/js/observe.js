@@ -577,7 +577,8 @@ VIEWS.observability = function(D, sub){
   sub = OBS_TABS.some(([k]) => k === sub) ? sub : "turns";
   if (!OBS.loading && Date.now() - OBS.at > 5000) deferBg(loadObservability);
   const d = OBS.data;
-  let h = `<div class="obs-cap obs-page-cap">${esc(OBS_CAPTION.page)}</div>`;
+  let h = typeof lxObservabilityHero === "function" ? lxObservabilityHero() : "";
+  h += `<div class="obs-cap obs-page-cap">${esc(OBS_CAPTION.page)}</div>`;
   h += obsWindowBar();
   h += obsCards(d && d.summary, sub);
   // no counts on the tabs: the card above each tab carries its numbers

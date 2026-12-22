@@ -149,6 +149,61 @@ def _tool_result_block(call_id: str, text: str, images: list[Attachment]) -> dic
     return {"type": "tool_result", "tool_use_id": call_id, "content": blocks}
 
 
+def _measure_context(system: str, messages: list[dict], tool_schemas: list | None = None,
+                     memory_chars: int | None = None) -> dict:
+    """Measure sent context size and coarse char layers honestly (pre-call estimate).
+    Preserves the exact `messages` and `chars` formula pinned by timing evals."""
+    sent_messages = len(messages)
+    results_chars = 0
+    chat_chars = 0
+    msg_total = 0
+    for m in messages:
+        raw = json.dumps(m, ensure_ascii=False, default=str)
+        msg_total += len(raw)
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            results_chars += len(raw)
+        else:
+            chat_chars += len(raw)
+    # Memory and skill tails ride at the end of the system prompt, and a
+    # research turn may append more memory after build_system. Name all of it
+    # as memory, clamped so layers.system never goes negative.
+    markers = [i for marker in ("\nRelevant memory:\n", "\nRelevant skill instructions:\n")
+               if (i := system.find(marker)) != -1]
+    mem_chars = len(system) - min(markers) if markers else 0
+    mem_chars = min(len(system), mem_chars + max(0, memory_chars or 0))
+    sys_chars = len(system) - mem_chars
+    tools_chars = len(json.dumps(tool_schemas, ensure_ascii=False, default=str)) if tool_schemas else 0
+    return {
+        "messages": sent_messages,
+        "chars": len(system) + msg_total,
+        "layers": {
+            "system": sys_chars,
+            "tools": tools_chars,
+            "memory": mem_chars,
+            "results": results_chars,
+            "chat": chat_chars,
+        },
+        "accounting": "estimated",
+    }
+
+
+def _trim_with_diff(trim: Callable[..., None], messages: list[dict]) -> list[dict]:
+    """Run `trim(messages)` and report actual cuts, never inventing events."""
+    records: list[dict] = []
+    before = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
+    try:
+        trim(messages, report=records)
+    except TypeError as exc:
+        if "report" not in str(exc):
+            raise
+        trim(messages)
+    after = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
+    if not records and after < before:
+        records.append({"reason": "trim", "before_chars": before, "after_chars": after})
+    return records
+
+
 def run_loop(
     client: anthropic.Anthropic,
     model: str,
@@ -159,8 +214,9 @@ def run_loop(
     max_tokens: int = 2048,
     observer: Observer | None = None,
     stream: bool = False,
-    trim: Callable[[list[dict]], None] | None = None,
+    trim: Callable[..., None] | None = None,
     before_tool: Callable[[str, dict], tuple[str | None, str]] | None = None,
+    memory_chars: int | None = None,
 ) -> LoopResult:
     """Run one agent turn. `messages` is mutated in place — after the call it
     contains the full working memory of the turn (assistant thoughts, tool
@@ -179,18 +235,26 @@ def run_loop(
     `before_tool`, when given, is asked before each tool call (spec 021's
     PreToolUse). It returns (a reason to refuse, or None; context to add).
     A refused call does not run, and the model reads the reason as its
-    result. The loop does not know where the answer came from."""
+    result. The loop does not know where the answer came from.
+
+    `memory_chars` names memory appended to `system` beyond its markers, so
+    live context layers can split it out of the system prompt."""
     notify = observer or (lambda kind, ev: None)
     result = LoopResult(reply="")
     can_stream = stream and hasattr(client.messages, "stream")
 
     for iteration in range(1, max_iterations + 1):
         result.iterations = iteration
+        trim_records: list[dict] = []
         if trim is not None and iteration > 1:
-            trim(messages)
+            trim_records = _trim_with_diff(trim, messages)
 
-        sent_messages = len(messages)
-        sent_chars = len(system) + sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
+        tool_schemas = tools.schemas()
+        ctx = _measure_context(system, messages, tool_schemas, memory_chars=memory_chars)
+        start_ev: dict = {"iteration": iteration, "kind": "loop", "model": model, "context": ctx}
+        if trim_records:
+            start_ev["trimmed"] = trim_records
+        notify("llm_start", start_ev)
         # ---- reason: one LLM call with the current working memory
         response = None
         llm_started = time.perf_counter()
@@ -199,7 +263,7 @@ def run_loop(
             try:
                 with client.messages.stream(
                     model=model, system=system, messages=messages,
-                    tools=tools.schemas(), max_tokens=max_tokens,
+                    tools=tool_schemas, max_tokens=max_tokens,
                 ) as s:
                     for delta in s.text_stream:
                         if llm_first is None:
@@ -219,15 +283,16 @@ def run_loop(
                 model=model,
                 system=system,
                 messages=messages,
-                tools=tools.schemas(),
+                tools=tool_schemas,
                 max_tokens=max_tokens,
             )
         llm_done = time.perf_counter()
-        notify("llm", {"iteration": iteration, "stop_reason": response.stop_reason,
-                       "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
-                       "duration_ms": int((llm_done - llm_started) * 1000),
-                       "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
-                       "context": {"messages": sent_messages, "chars": sent_chars}})
+        llm_ev: dict = {"iteration": iteration, "stop_reason": response.stop_reason,
+                        "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
+                        "duration_ms": int((llm_done - llm_started) * 1000),
+                        "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
+                        "context": ctx}
+        notify("llm", llm_ev)
 
         # the assistant's turn (text and/or tool requests) joins working memory
         messages.append({"role": "assistant", "content": response.content})
@@ -247,6 +312,7 @@ def run_loop(
         tool_results = []
         for call in tool_uses:
             started = time.perf_counter()
+            notify("tool_start", {"tool": call.name, "call_id": call.id, "iteration": iteration})
             deny, extra = before_tool(call.name, call.input) if before_tool else (None, "")
             produced = ToolOutput()
             if deny is not None:
@@ -272,37 +338,44 @@ def run_loop(
     # rather than throwing it away. If that call fails, say so the old way.
     result.limit_reached = True
     result.reply = _final_answer(client, model, system, messages, tools, max_tokens,
-                                 notify, trim, max_iterations + 1) or LIMIT_REPLY
+                                 notify, trim, max_iterations + 1, memory_chars) or LIMIT_REPLY
     return result
 
 
 def _final_answer(client, model: str, system: str, messages: list[dict], tools: ToolRegistry,
-                  max_tokens: int, notify: Observer, trim, iteration: int) -> str:
+                  max_tokens: int, notify: Observer, trim, iteration: int,
+                  memory_chars: int | None = None) -> str:
     """The one tools-off call after max_iterations: its text, or "" when it
     failed or wrote none. The tool definitions are still sent, because
     Anthropic refuses a history with tool_use blocks and no tools; tool_choice
     "none" is what stops the model calling one."""
+    trim_records: list[dict] = []
     if trim is not None:
-        trim(messages)
+        trim_records = _trim_with_diff(trim, messages)
     final_system = f"{system}\n\n{LIMIT_NOTE}"
-    sent_messages = len(messages)
-    sent_chars = len(final_system) + sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
+    tool_schemas = tools.schemas()
+    ctx = _measure_context(final_system, messages, tool_schemas, memory_chars=memory_chars)
+    start_ev: dict = {"iteration": iteration, "kind": "final", "model": model, "context": ctx}
+    if trim_records:
+        start_ev["trimmed"] = trim_records
+    notify("llm_start", start_ev)
     started = time.perf_counter()
     try:
         response = client.messages.create(
             model=model, system=final_system, messages=messages,
-            tools=tools.schemas(), tool_choice={"type": "none"}, max_tokens=max_tokens)
+            tools=tool_schemas, tool_choice={"type": "none"}, max_tokens=max_tokens)
     except Exception as exc:
         log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
         return ""
     # kind "final", not "loop": the waterfall keeps it in the last loop's row
     # and the receipt counts it apart; final_answer is the flag to look for
-    notify("llm", {"iteration": iteration, "kind": "final", "final_answer": True,
-                   "stop_reason": response.stop_reason,
-                   "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
-                   "duration_ms": int((time.perf_counter() - started) * 1000),
-                   "ttft_ms": None,
-                   "context": {"messages": sent_messages, "chars": sent_chars}})
+    final_ev: dict = {"iteration": iteration, "kind": "final", "final_answer": True,
+                      "stop_reason": response.stop_reason,
+                      "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
+                      "duration_ms": int((time.perf_counter() - started) * 1000),
+                      "ttft_ms": None,
+                      "context": ctx}
+    notify("llm", final_ev)
     text = [b for b in response.content if b.type == "text"]
     if text:
         messages.append({"role": "assistant", "content": text})

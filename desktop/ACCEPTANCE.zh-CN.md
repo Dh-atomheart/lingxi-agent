@@ -297,11 +297,12 @@ echo "$LINGXI_HOME"
 ### 5.2 启动应用
 
 最省事的方式：在文件资源管理器中打开项目根目录（例如
-`C:\Users\你的用户名\lingxi-agent`；当前这台机器是
-`D:\alma-project\lingxi-agent`），双击 `start-desktop.vbs`（不弹出命令行
-窗口）或 `start-desktop.cmd`。脚本会自动设置隔离目录并启动桌面窗口；如果
-编译产物不存在，它会先尝试编译。脚本会优先使用 release 版程序，并把最终
+`C:\Users\你的用户名\lingxi-agent`），双击 `start-desktop.vbs`（不弹出命令行
+窗口）或 `start-desktop.cmd`。脚本沿用与 CLI / Web 相同的用户 home，
+并启动桌面窗口；如果编译产物不存在，它会先尝试编译。脚本会优先使用 release 版程序，并把最终
 可执行文件复制到 `%LOCALAPPDATA%\Lingxi\bin\lingxi-desktop.exe` 后启动。
+如需隔离测试，请先在启动脚本的环境里显式设置 `LINGXI_HOME`（以及可选的
+`LINGXI_WEBVIEW_DATA_DIR`）；脚本会保留已有值，不会自动写入测试目录。
 
 当前这台自动构建机的工作区带有 Windows Low 完整性标签。直接双击或从
 Git Bash 运行工作区里的 `target\debug\lingxi-desktop.exe`，进程会被降为
@@ -718,10 +719,11 @@ desktop-research/swarm/e2e/acceptance-2026-12-20.md
 
 ### 怎么确认没有把真实个人数据混进来
 
-每次启动前执行 `echo "$LINGXI_HOME"`，确认路径里有
-`desktop-research/swarm/e2e/`。不要手动设置 `LINGXI_HOME` 为
-`C:\Users\你\.lingxi-agent`，不要在项目根目录创建 `.env`。如果不小心
-运行到了真实目录，停止测试并告诉助手，不要删除任何真实数据。
+隔离测试前先在启动它的终端里显式设置 `LINGXI_HOME`，再执行
+`echo "$LINGXI_HOME"`，确认路径里有 `desktop-research/swarm/e2e/`。
+`start-desktop.cmd` 不会覆盖你传入的 `LINGXI_HOME`；不设置时它会和用户日常的
+CLI / Web 共用同一个 home。不要在项目根目录创建 `.env`。如果不小心运行到了
+真实目录，停止测试并告诉助手，不要删除任何真实数据。
 
 ### 测试中断或想完全重新开始
 

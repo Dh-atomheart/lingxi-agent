@@ -79,7 +79,7 @@ def test_the_rail_every_label_a_person_clicks_has_an_entry():
     first thing anyone notices."""
     keys = _keys()
     labels = re.findall(r'<span class="lbl">([^<]+)</span>', INDEX)
-    assert len(labels) == 15, labels
+    assert len(labels) == 6, labels
     missing = [label for label in labels if label not in keys]
     assert not missing, f"rail labels with no Chinese entry: {missing}"
 
