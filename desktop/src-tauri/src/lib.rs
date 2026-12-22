@@ -11,6 +11,49 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+/// Native desktop chrome (tray menu, tooltip, recovery page) follows the same
+/// language choice as the rest of Lingxi: `LINGXI_LANG` first, then the OS UI
+/// locale. The dashboard's in-page language switch can differ until a restart;
+/// that is fine for browser content, but the tray is owned by the OS and is
+/// rebuilt on launch.
+fn lang_tag_is_zh(tag: &str) -> bool {
+    let lowered = tag.trim().to_ascii_lowercase();
+    lowered == "zh" || lowered.starts_with("zh-") || lowered.starts_with("zh_")
+}
+
+fn ui_lang_is_zh() -> bool {
+    if let Ok(explicit) = std::env::var("LINGXI_LANG") {
+        if !explicit.trim().is_empty() {
+            return lang_tag_is_zh(&explicit);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        let lcid = unsafe { GetUserDefaultUILanguage() };
+        // PRIMARYLANGID = low 10 bits; LANG_CHINESE = 0x04.
+        return (lcid & 0x3ff) == 0x04;
+    }
+    #[cfg(not(windows))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key) {
+                if !value.trim().is_empty() {
+                    return lang_tag_is_zh(&value);
+                }
+            }
+        }
+        false
+    }
+}
+
+fn tray_text<'a>(zh: bool, en: &'a str, cn: &'a str) -> &'a str {
+    if zh { cn } else { en }
+}
+
 /// One desktop window per user session. A second launch restores/focuses the
 /// existing window and exits before touching discovery or spawning anything.
 #[cfg(windows)]
@@ -187,15 +230,35 @@ fn focus_composer(app: &AppHandle) {
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Open Lingxi", true, None::<&str>)?;
+    let zh = ui_lang_is_zh();
+    let show = MenuItem::with_id(
+        app,
+        "show",
+        tray_text(zh, "Open Lingxi", "打开 Lingxi"),
+        true,
+        None::<&str>,
+    )?;
     let login_on = app.autolaunch().is_enabled().unwrap_or(false);
-    let login = CheckMenuItem::with_id(app, "login", "Start Lingxi at login", true, login_on, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Lingxi", true, None::<&str>)?;
+    let login = CheckMenuItem::with_id(
+        app,
+        "login",
+        tray_text(zh, "Start Lingxi at login", "登录时启动 Lingxi"),
+        true,
+        login_on,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        tray_text(zh, "Quit Lingxi", "退出 Lingxi"),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show, &login, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     let tray = TrayIconBuilder::with_id("lingxi-tray")
         .icon(icon)
-        .tooltip("Lingxi — your local assistant")
+        .tooltip(tray_text(zh, "Lingxi — your local assistant", "Lingxi —— 你的本地助理"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -410,5 +473,26 @@ mod close_policy_tests {
     fn close_to_tray_only_when_the_tray_is_registered() {
         assert!(should_hide_on_close(true));
         assert!(!should_hide_on_close(false));
+    }
+}
+
+#[cfg(test)]
+mod tray_language_tests {
+    use super::{lang_tag_is_zh, tray_text};
+
+    #[test]
+    fn zh_language_tags_are_recognised() {
+        for tag in ["zh", "zh-CN", "zh_CN", "ZH-Hans", " zh "] {
+            assert!(lang_tag_is_zh(tag), "{tag}");
+        }
+        for tag in ["", "en", "en-US", "de-DE", "zhx"] {
+            assert!(!lang_tag_is_zh(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn tray_menu_localises_only_in_chinese_mode() {
+        assert_eq!(tray_text(false, "Open Lingxi", "打开 Lingxi"), "Open Lingxi");
+        assert_eq!(tray_text(true, "Open Lingxi", "打开 Lingxi"), "打开 Lingxi");
     }
 }

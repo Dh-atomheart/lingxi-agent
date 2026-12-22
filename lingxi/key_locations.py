@@ -87,7 +87,8 @@ def _worktree_main(cwd: Path) -> Path | None:
 
 def model_key_locations(cwd: Path | None = None, env: Mapping[str, str] | None = None,
                         user_home: Path | None = None,
-                        startup_names: frozenset[str] | None = None) -> dict:
+                        startup_names: frozenset[str] | None = None,
+                        ui_lang: str | None = None) -> dict:
     """The places Lingxi reads a model key from, in the order they win, plus the
     .env files it knows about and does not read, and where a pasted key goes.
 
@@ -113,25 +114,25 @@ def model_key_locations(cwd: Path | None = None, env: Mapping[str, str] | None =
         return "found, with no model key in it.", False
 
     env_has = bool(startup_names & keys)
-    places = [{"where": lang.t("Environment variables"),
+    places = [{"where": lang.t("Environment variables", lang=ui_lang),
                "path": False,
-               "state": lang.t("a model key is set." if env_has else "no model key."),
+               "state": lang.t("a model key is set." if env_has else "no model key.", lang=ui_lang),
                "has_key": env_has}]
     found = config.find_env_upward(cwd)
     if found:
         state, has = file_state(Path(found))
-        places.append({"where": show(found), "path": True, "state": lang.t(state), "has_key": has})
+        places.append({"where": show(found), "path": True, "state": lang.t(state, lang=ui_lang), "has_key": has})
     else:
         places.append({"where": show(cwd / ".env"), "path": True,
-                       "state": lang.t("not found, and no folder above it has a .env."),
+                       "state": lang.t("not found, and no folder above it has a .env.", lang=ui_lang),
                        "has_key": False})
     if found and Path(found).resolve() == home_env.resolve():
         places.append({"where": show(home_env), "path": True,
-                       "state": lang.fmt("same_file") or "the same file as above.",
+                       "state": lang.fmt("same_file", lang=ui_lang) or "the same file as above.",
                        "has_key": False})
     else:
         state, has = file_state(home_env)
-        places.append({"where": show(home_env), "path": True, "state": lang.t(state),
+        places.append({"where": show(home_env), "path": True, "state": lang.t(state, lang=ui_lang),
                        "has_key": has})
 
     # .env files Lingxi knows about and does not read. Existence only.
@@ -139,14 +140,14 @@ def model_key_locations(cwd: Path | None = None, env: Mapping[str, str] | None =
     read_files = {Path(p).resolve() for p in (found, home_env) if p}
     main = _worktree_main(cwd)
     if main is not None and (main / ".env").is_file() and (main / ".env").resolve() not in read_files:
-        unread.append(lang.fmt("unread_worktree", main_env=show(main / ".env"),
+        unread.append(lang.fmt("unread_worktree", lang=ui_lang, main_env=show(main / ".env"),
                                main=show(main), home_env=show(home_env)) or
             f"This folder is a git worktree. Its main checkout has {show(main / '.env')}, "
             f"and Lingxi does not read that file from here. If your key is in that file, "
             f"start Lingxi in {show(main)}, or copy the key's line into {show(home_env)}.")
     legacy_env = cwd / ".lingxi-agent" / ".env"
     if legacy_env.is_file() and legacy_env.resolve() not in read_files:
-        unread.append(lang.fmt("unread_legacy", legacy_env=show(legacy_env),
+        unread.append(lang.fmt("unread_legacy", lang=ui_lang, legacy_env=show(legacy_env),
                                home=show(home.path), home_env=show(home_env)) or
             f"{show(legacy_env)} exists, and Lingxi does not read it, because Lingxi now keeps "
             f"its files in {show(home.path)}. If your key is in that file, copy the key's "
@@ -156,9 +157,9 @@ def model_key_locations(cwd: Path | None = None, env: Mapping[str, str] | None =
             and global_env.resolve() not in read_files | {legacy_env.resolve()}):
         why = ("LINGXI_HOME points Lingxi at" if home.rule == "LINGXI_HOME"
                else "the older memory in this folder makes Lingxi use")
-        unread.append(lang.fmt("unread_global", global_env=show(global_env),
+        unread.append(lang.fmt("unread_global", lang=ui_lang, global_env=show(global_env),
                                why=lang.fmt("global_why_env" if home.rule == "LINGXI_HOME"
-                                            else "global_why_legacy"),
+                                            else "global_why_legacy", lang=ui_lang),
                                home=show(home.path), home_env=show(home_env)) or
             f"{show(global_env)} exists, and Lingxi does not read it, because {why} "
             f"{show(home.path)}. If your key is in that file, copy the key's line "
@@ -171,20 +172,20 @@ def model_key_locations(cwd: Path | None = None, env: Mapping[str, str] | None =
                and not any(env.get(name) for name in keys))
     target, is_home = config.env_write_target(cwd=cwd, env=env, user_home=user_home)
     return {
-        "intro": (lang.fmt("intro_found") or
+        "intro": (lang.fmt("intro_found" if any_key else "intro_none", lang=ui_lang) or
                   ("Lingxi looked for a model key in these places, in this order:" if any_key
                    else "Lingxi looked for a model key in these places, in this order, "
                         "and found none:")),
         "places": places,
         "unread": unread,
-        "restart": (lang.fmt("restart") or
+        "restart": (lang.fmt("restart", lang=ui_lang) or
                     "A file above holds a model key that this running Lingxi has not read. "
                     "Restart Lingxi to read it.") if restart else "",
         "save_to": show(target),
-        "save_note": (lang.fmt("save_note_home", path=show(target)) or
+        "save_note": (lang.fmt("save_note_home", lang=ui_lang, path=show(target)) or
                       f"A key you paste here is written to {show(target)}, so Lingxi finds it "
                       f"from any folder.") if is_home else
-                     (lang.fmt("save_note_local", path=show(target),
+                     (lang.fmt("save_note_local", lang=ui_lang, path=show(target),
                                folder=show(target.parent)) or
                       f"A key you paste here is written to {show(target)}. Lingxi reads that "
                       f"file only when you start it in {show(target.parent)} or a folder "

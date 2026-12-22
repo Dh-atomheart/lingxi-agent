@@ -21,8 +21,13 @@
 
 const LANG_KEY = "lingxi-lang";
 const SKIP_TAGS = new Set(["CODE", "PRE", "SCRIPT", "STYLE", "TEXTAREA", "SVG", "KBD", "SAMP"]);
-// Containers whose text is data, not chrome.
-const SKIP_CLASSES = ["bubble", "r", "mdcode", "rblock", "chatlog", "dbcell", "sqlbox"];
+// Containers whose text is data, not chrome: chat text, tool output, session
+// titles, workspace/session previews and tool descriptions. A session literally
+// named "Settings" must stay "Settings"; product copy is translated at the
+// place it is rendered instead of being guessed from the DOM.
+const SKIP_CLASSES = ["bubble", "r", "mdcode", "rblock", "dbcell", "sqlbox",
+  "lx-ws-tname", "lx-ws-fname", "lx-entity-title", "lx-entity-desc", "lx-sched-err",
+  "lx-sched-meta", "lx-entity-src", "lx-fact-body", "lx-episode-body", "lx-outbox-full"];
 
 // Filled by i18n-zh.js. Keys are the EXACT text of the English UI (trimmed,
 // inner whitespace collapsed for containers); values are 简体中文. A value may
@@ -40,34 +45,54 @@ function langZh(){ return LANG === "zh"; }
 // own preference (a zh-* browser gets Chinese with no configuration), else
 // English. The server's LINGXI_LANG only fills in the "nothing to go on" case,
 // because the person's own choice on this machine is the better signal.
-function detectLang(){
-  try {
-    const saved = localStorage.getItem(LANG_KEY);
-    if (saved === "zh" || saved === "en") return saved;
-  } catch(e){ /* private mode: fall through to the browser's preference */ }
+function browserLang(){
   // `navigator` is absent outside a browser: the chat scripts are also loaded
   // in node by evals/deterministic/test_embed_chat.py, and a ReferenceError at
   // load time would take the whole embed with it.
   const nav = (typeof navigator === "undefined") ? ""
     : ((navigator.languages && navigator.languages[0]) || navigator.language || "");
   if (/^zh\b/i.test(nav)) return "zh";
+  if (/^en\b/i.test(nav)) return "en";
+  return null;
+}
+
+function detectLang(){
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === "zh" || saved === "en") return saved;
+  } catch(e){ /* private mode: fall through to the browser's preference */ }
+  const nav = browserLang();
+  if (nav) return nav;
   if (typeof D !== "undefined" && D && D.lang === "zh") return "zh";
   return "en";
 }
 
 let LANG = detectLang();
 
+// Whole-text lookup: undefined means "no entry, leave it". Templates built
+// across lines have indentation whitespace the catalog never spells, so a
+// whitespace-collapsed key is tried too.
+function _lookupKey(s){
+  const hit = ZH[s];
+  if (hit !== undefined) return hit;
+  const collapsed = s.replace(/\s+/g, " ");
+  return collapsed !== s ? ZH[collapsed] : undefined;
+}
+
 // Translate one string. Used by code that needs the value BEFORE it is in the
 // DOM (an attribute in a template string, a confirm() sentence, a title).
 function t(s){
   if (!langZh() || s == null) return s;
-  const hit = ZH[s];
-  return hit !== undefined ? hit : s;
+  const key = String(s).trim();
+  const hit = _lookupKey(key);
+  if (hit !== undefined) return hit;
+  const pat = tPattern(key);
+  return pat !== undefined ? pat : s;
 }
 
 // Whole-text lookup for the DOM pass: undefined means "no entry, leave it".
 function tExact(s){
-  return langZh() ? ZH[s] : undefined;
+  return langZh() ? _lookupKey(s) : undefined;
 }
 
 function tPattern(s){
@@ -78,11 +103,65 @@ function tPattern(s){
   return undefined;
 }
 
+// Server responses carry user-correctable error sentences built in Python.
+// The browser's language can differ from the daemon's env, so translate the
+// fixed shapes here centrally; arbitrary exception bodies stay after a
+// localized prefix.
+function serverTextZh(s){
+  if (!langZh() || typeof s !== "string") return s;
+  const fixed = {
+    "empty message": "消息不能为空。",
+    "Type a SELECT query.": "请输入 SELECT 查询。",
+    "Only SELECT (or WITH … SELECT) queries are allowed.": "只允许 SELECT（或 WITH … SELECT）查询。",
+    "One statement at a time (no semicolons).": "一次只能执行一条语句（不能有分号）。",
+    "this request came from another site": "此请求来自另一个站点，已拒绝。",
+    "SOUL cannot be empty": "SOUL 不能为空。",
+    "that episode is not in the folder": "该情景不在文件夹中。",
+    "invalid id": "无效的 id。",
+    "paste a key first": "请先粘贴密钥。",
+    "that key has a non-ASCII character in it -- check for a smart quote":
+      "该密钥含非 ASCII 字符 —— 检查是否用了弯引号。",
+    "unknown provider": "未知的供应商。",
+    "cannot disable the current provider — switch to another provider first":
+      "不能停用当前供应商 —— 请先切换到另一个供应商。",
+    "no audio received": "没有收到音频。",
+    "MCP presets can only be changed from this computer": "MCP 预设只能在这台电脑上修改。",
+    "can only edit SKILL.md files inside the skills folders": "只能编辑 skills 文件夹内的 SKILL.md 文件。",
+    "invalid SKILL.md — needs a name and description in the frontmatter": "无效的 SKILL.md —— frontmatter 需要 name 和 description。",
+    "gateway stopped unexpectedly": "网关意外停止。",
+    "starting": "启动中。",
+    "another instance is polling this token": "另一个实例正在轮询此令牌。",
+    "no channel given (result kept in the outbox)": "未指定渠道（结果保存在发件箱）。",
+    "Path not inside the .lingxi home folder": "路径不在 .lingxi 主目录内。",
+  };
+  if (fixed[s]) return fixed[s];
+  let m;
+  if ((m = s.match(/^unknown preset '([^']*)' — known: (.*)$/)))
+    return `未知预设「${m[1]}」—— 可用：${m[2]}`;
+  if ((m = s.match(/^(.+) is not valid JSON \((.+)\) — fix it by hand first$/)))
+    return `${m[1]} 不是有效的 JSON（${m[2]}）—— 请先手动修复`;
+  if ((m = s.match(/^(.+) does not exist$/))) return `${m[1]} 不存在。`;
+  if ((m = s.match(/^'([^']*)' is not in (.+)$/))) return `「${m[1]}」不在 ${m[2]} 中。`;
+  if ((m = s.match(/^unknown action '?([^']*)'?$/))) return `未知操作「${m[1]}」。`;
+  if ((m = s.match(/^no task #(\d+)$/))) return `没有任务 #${m[1]}。`;
+  if ((m = s.match(/^(.+) is not running right now, so nothing was pushed \(channels currently up: ([^;]*); the result is in the outbox\)$/)))
+    return `${m[1]} 当前未运行，因此没有推送（当前在线渠道：${m[2]}；结果保存在发件箱）。`;
+  if ((m = s.match(/^(.+) delivery failed: (.+)$/)))
+    return `${m[1]} 投递失败：${m[2]}`;
+  if ((m = s.match(/^(.+) is not installed — run: pip install -e '\[voice\]'$/)))
+    return `语音功能未安装 —— 请运行：pip install -e '.[voice]'`;
+  if ((m = s.match(/^transcription failed: (.+)$/)))
+    return `转写失败：${m[1]}`;
+  if ((m = s.match(/^no editor found and reveal is macOS-only — the path is (.+)$/)))
+    return `未找到可用编辑器，且「在文件管理器中定位」仅支持 macOS —— 路径为 ${m[1]}`;
+  return s;
+}
+
 // --- the DOM pass ----------------------------------------------------------
 function i18nSkipped(el){
   for (let n = el, i = 0; n && i < 8; n = n.parentElement, i++){
     if (n.nodeType !== 1) continue;
-    if (SKIP_TAGS.has(n.tagName)) return true;
+      if (SKIP_TAGS.has(String(n.tagName).toUpperCase())) return true;
     if (n.hasAttribute && n.hasAttribute("data-i18n-skip")) return true;
     if (n.classList && n.classList.length)
       for (const c of SKIP_CLASSES) if (n.classList.contains(c)) return true;
@@ -100,8 +179,8 @@ function translateTextNode(node){
   if (zh === undefined || zh === key) return;
   // Keep the surrounding whitespace: it is the only space between inline
   // elements in several labels.
-  const lead = raw.slice(0, raw.indexOf(key));
-  const tail = raw.slice(raw.indexOf(key) + key.length);
+  const lead = raw.slice(0, raw.search(/\S/));
+  const tail = raw.slice(raw.trimEnd().length);
   node.nodeValue = lead + zh + tail;
 }
 
@@ -148,12 +227,34 @@ function translateContainer(el){
 
 const I18N_ATTRS = ["placeholder", "title", "aria-label", "alt"];
 
+// Containers whose attributes are still chrome (the chat log's own aria-label,
+// a copy button's title) even though their body text is user/model data. A
+// data-only class on the element itself however means its title is data too.
+function i18nAttrSkipped(el){
+  for (let n = el.parentElement, i = 0; n && i < 8; n = n.parentElement, i++){
+    if (n.nodeType !== 1) continue;
+    if (SKIP_TAGS.has(String(n.tagName).toUpperCase())) return true;
+    if (n.hasAttribute && n.hasAttribute("data-i18n-skip")) return true;
+    if (n.classList && n.classList.length)
+      for (const c of SKIP_CLASSES) if (n.classList.contains(c)) return true;
+  }
+  if (el.hasAttribute && el.hasAttribute("data-i18n-skip")) return true;
+  if (el.classList && el.classList.length){
+    for (const c of SKIP_CLASSES){
+      if (c === "chatlog" || c === "rblock" || c === "mdcode") continue;
+      if (el.classList.contains(c)) return true;
+    }
+  }
+  return false;
+}
+
 function translateElement(el){
   if (el.nodeType !== 1) return;
+  if (i18nAttrSkipped(el)) return;
   for (const attr of I18N_ATTRS){
     const v = el.getAttribute && el.getAttribute(attr);
     if (!v) continue;
-    const zh = tExact(v.trim());
+    const zh = t(v);
     if (zh !== undefined && zh !== v) el.setAttribute(attr, zh);
   }
   // A rail link keeps its letter when the sidebar collapses. That letter has
@@ -253,7 +354,7 @@ function syncLangToggle(){
   const b = document.getElementById("lang-toggle");
   if (!b) return;
   b.textContent = langZh() ? "EN" : "中文";
-  b.title = langZh() ? "Switch to English" : "切换到中文";
+  b.title = langZh() ? "切换到英文" : "Switch to Chinese";
   b.setAttribute("aria-label", b.title);
 }
 
@@ -279,6 +380,10 @@ function adoptServerLang(d){
   try { saved = localStorage.getItem(LANG_KEY); } catch(e){ /* private mode */ }
   try { adopted = sessionStorage.getItem("lingxi-lang-adopted"); } catch(e){ /* same */ }
   if (saved || adopted) return;
+  // An explicit LINGXI_LANG on the server is an owner decision. Without it,
+  // the server's value is only a default (usually "en" on Windows, which has
+  // no LANG); never let that default overwrite a zh-CN browser's choice.
+  if (!d.lang_explicit && browserLang()) return;
   if (d.lang === LANG) return;
   try { sessionStorage.setItem("lingxi-lang-adopted", "1"); } catch(e){ /* same */ }
   setLang(d.lang);

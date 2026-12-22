@@ -7,8 +7,9 @@ let _palItems = [];
 let _palPrevFocus = null;
 let _wsCollapsed = {};
 let _wsExpanded = {};
-let _teleCache = { el: null, html: "" };
-let _inspCache = { el: null, html: "" };
+let _chatTeleCache = { el: null, html: "" };
+let _chatTeleOpen = null;
+let _chatTeleTrigger = null;
 
 function _isZh() {
   return typeof langZh === "function" && langZh();
@@ -222,7 +223,7 @@ function renderWorkspaces() {
         ? shown.map(s => {
             const on = !isAll && s.id === curSid;
             const title = String(s.title || s.id).replace(/\s+/g, " ").trim();
-            return `<button type="button" class="lx-ws-thread${on ? " on" : ""}" data-ws-action="open" data-ws-id="${esc(s.id)}" title="${esc(title)}">
+            return `<button type="button" class="lx-ws-thread${on ? " on" : ""}" data-ws-action="open" data-ws-id="${esc(s.id)}" title="${esc(title)}" data-i18n-skip>
               <span class="lx-ws-tdot" aria-hidden="true"></span>
               <span class="lx-ws-tname">${esc(title)}</span>
               ${s.messages ? `<span class="lx-ws-tcnt">${Number(s.messages) || 0}</span>` : ""}
@@ -246,7 +247,7 @@ function renderWorkspaces() {
   }).join("");
 
   html += `<button type="button" class="lx-ws-all${isAll ? " on" : ""}" data-ws-action="all">
-    <span>${zh ? "全部历史消息" : "All messages"}</span>
+    <span>${zh ? "全部消息" : "All messages"}</span>
   </button>`;
 
   el.innerHTML = html;
@@ -261,12 +262,12 @@ function toggleWorkspaceMenu(ev) {
   const sid = typeof SESSION !== "undefined" ? SESSION : "";
   const pick = key => `selectWorkspaceFolder(${_jsq(key)})${sid ? `;assignSessionToFolder(${_jsq(sid)},${_jsq(key)})` : ""}`;
   const items = [
-    uiMenuItem(esc(_homeFolderName()), {
+    uiMenuItem(`<span data-i18n-skip>${esc(_homeFolderName())}</span>`, {
       sub: zh ? "默认" : "default",
       on: store.active === "default",
       onclick: pick("default"),
     }),
-    ...store.folders.map(f => uiMenuItem(esc(f.name), {
+    ...store.folders.map(f => uiMenuItem(`<span data-i18n-skip>${esc(f.name)}</span>`, {
       on: store.active === f.id,
       onclick: pick(f.id),
     })),
@@ -275,7 +276,7 @@ function toggleWorkspaceMenu(ev) {
       onclick: "closeMenu();createWorkspaceFolder()",
     }),
   ];
-  openMenu(ev.currentTarget, uiMenuLabel(zh ? "切换或归类工作区" : "Workspace folder") + items.join(""));
+  openMenu(ev.currentTarget, uiMenuLabel(zh ? "切换或归类工作区" : "Workspace folder") + items.join(""), { align: "left", preferUp: true });
 }
 
 // Honest quick-insert popover: real skills plus two actions.
@@ -287,7 +288,7 @@ function toggleQuickInsertMenu(ev) {
   const skillItems = skills.length
     ? skills.slice(0, 8).map(sk => {
         const name = String((sk && (sk.name || sk.id)) || "");
-        return uiMenuItem(esc(name || "skill"), {
+        return uiMenuItem(`<span data-i18n-skip>${esc(name || "skill")}</span>`, {
           onclick: `insertComposerPrefix(${_jsq(name)})`,
         });
       }).join("")
@@ -298,7 +299,7 @@ function toggleQuickInsertMenu(ev) {
     + uiMenuItem(zh ? "打开命令面板" : "Open command palette", { sub: "Ctrl+K", onclick: "closeMenu();openPalette()" })
     + uiMenuItem(zh ? "管理工具与连接…" : "Manage tools & connections…", { onclick: "closeMenu();location.hash='#tools'" });
 
-  openMenu(ev.currentTarget, uiMenuLabel(zh ? "调用技能" : "Skills") + skillItems + actions, { width: "300px" });
+  openMenu(ev.currentTarget, uiMenuLabel(zh ? "调用技能" : "Skills") + skillItems + actions, { width: "300px", align: "left", preferUp: true });
 }
 
 function insertComposerPrefix(skillName) {
@@ -314,22 +315,12 @@ function insertComposerPrefix(skillName) {
 // ── Secondary Navigation & Header Sync ──────────────────────────────────────
 const LX_SUBNAV_GROUPS = [
   {
-    match: ["observability", "overview", "gateway", "loop", "graph"],
-    items: [
-      { view: "observability", href: "#observability", en: "Observability", zh: "运行与观测" },
-      { view: "overview", href: "#overview", en: "Overview", zh: "系统概览" },
-      { view: "gateway", href: "#gateway", en: "Gateway", zh: "入口网关" },
-      { view: "loop", href: "#loop", en: "Loop", zh: "主循环" },
-      { view: "graph", href: "#graph", en: "Graph", zh: "工作流图" },
-    ],
-  },
-  {
     match: ["evals", "compare", "judgment"],
     items: [
-      { view: "evals", href: "#evals", en: "Evals", zh: "评测总览" },
-      { view: "compare", sub: "models", href: "#compare/models", en: "Model race", zh: "模型竞赛" },
-      { view: "compare", sub: "memory", href: "#compare/memory", en: "Memory race", zh: "记忆竞赛" },
-      { view: "judgment", href: "#judgment", en: "Judgment race", zh: "判断竞赛" },
+      { view: "evals", href: "#evals", en: "Evals", zh: "评测" },
+      { view: "compare", sub: "models", href: "#compare/models", en: "Model race", zh: "模型竞速" },
+      { view: "compare", sub: "memory", href: "#compare/memory", en: "Memory race", zh: "记忆竞速" },
+      { view: "judgment", href: "#judgment", en: "Judgment race", zh: "评判竞速" },
     ],
   },
   {
@@ -377,12 +368,20 @@ function syncChatHeaderTitle() {
   const zh = _isZh();
   const wsMeta = _activeFolderMeta();
   const crumb = document.getElementById("lx-ws-crumb");
-  if (crumb) crumb.textContent = wsMeta.name;
+  if (crumb) {
+    crumb.textContent = wsMeta.name;
+    if (typeof crumb.setAttribute === "function") crumb.setAttribute("data-i18n-skip", "");
+  }
   const chipName = document.getElementById("lx-ws-chip-name");
-  if (chipName) chipName.textContent = wsMeta.name;
+  if (chipName) {
+    chipName.textContent = wsMeta.name;
+    if (typeof chipName.setAttribute === "function") chipName.setAttribute("data-i18n-skip", "");
+  }
 
   const el = document.getElementById("lx-chat-title");
   if (!el) return;
+  // The header carries a session title (or the folder name): both are data.
+  if (typeof el.setAttribute === "function") el.setAttribute("data-i18n-skip", "");
   if (typeof liveView !== "undefined" && liveView === "__all__") {
     el.textContent = zh ? "全部消息记录" : "All messages";
     return;
@@ -390,13 +389,10 @@ function syncChatHeaderTitle() {
   const sessions = (typeof D !== "undefined" && D && Array.isArray(D.sessions)) ? D.sessions : [];
   const sid = typeof SESSION !== "undefined" ? SESSION : "";
   const cur = sessions.find(s => s.id === sid);
-  el.textContent = (cur && cur.title) ? cur.title : (zh ? "新对话" : "Chat");
+  el.textContent = (cur && cur.title) ? cur.title : (zh ? "对话" : "Chat");
 }
 
-// ── Live Inspector ──────────────────────────────────────────────────────────
-// The documented chat-first layout keeps a 320px right rail. It prefers the
-// last LLM call's measured context (a provisional llm_start already carries
-// one); unknown values stay em-dashes instead of invented zeroes.
+// ── Below-Composer Centered Telemetry Bar (3 Clickable Upward Popovers) ─────
 function _palStage(rf) {
   if (!rf || typeof rf !== "object") return "idle";
   const valid = ["idle", "gate", "gateway", "llm", "tool", "done", "error"];
@@ -411,12 +407,13 @@ function _palStage(rf) {
 
 function _palLayers(layers) {
   if (!layers || typeof layers !== "object" || Array.isArray(layers)) return [];
+  const zh = _isZh();
   const defs = [
-    ["system", "system", "lx-seg-sys"],
-    ["tools", "tools", "lx-seg-tools"],
-    ["memory", "memory", "lx-seg-mem"],
-    ["results", "results", "lx-seg-res"],
-    ["chat", "chat", "lx-seg-chat"],
+    ["system", zh ? "系统" : "system", "lx-seg-sys"],
+    ["tools", zh ? "工具" : "tools", "lx-seg-tools"],
+    ["memory", zh ? "记忆" : "memory", "lx-seg-mem"],
+    ["results", zh ? "结果" : "results", "lx-seg-res"],
+    ["chat", zh ? "对话" : "chat", "lx-seg-chat"],
   ];
   const out = [];
   defs.forEach(([key, label, cls]) => {
@@ -429,274 +426,316 @@ function _palLayers(layers) {
   return out;
 }
 
-function _palInspectorHtml(rf) {
-  const zh = _isZh();
-  const st = (typeof D !== "undefined" && D && D.settings) || {};
-  const facts = (typeof D !== "undefined" && D && Array.isArray(D.facts)) ? D.facts : [];
-  const episodes = (typeof D !== "undefined" && D && Array.isArray(D.episodes)) ? D.episodes : [];
-  const stage = _palStage(rf);
-  const stageLabels = {
-    idle: zh ? "空闲" : "Idle", gate: zh ? "闸门" : "Gate", gateway: zh ? "网关" : "Gateway",
-    llm: zh ? "模型" : "LLM", tool: zh ? "工具" : "Tools", done: zh ? "完成" : "Done", error: zh ? "出错" : "Error",
-  };
-  const active = !!(rf && rf.active);
-  const inFlight = rf && rf.inFlight;
-  let flightText = "";
-  if (inFlight && inFlight.kind === "llm") flightText = `LLM #${Number(inFlight.iteration) || 1} in flight`;
-  else if (inFlight && inFlight.kind === "tool") flightText = `tool ${String(inFlight.tool || "tool")} #${Number(inFlight.iteration) || 0}`;
-  else if (active) flightText = zh ? "等待首次调用" : "Starting…";
-
-  const model = (rf && rf.model) || st.model || st.provider || "—";
-  const runId = (rf && rf.run_id) ? String(rf.run_id) : "—";
+function _computeChatTelemetry() {
+  const data = (typeof D !== "undefined" && D) ? D : {};
+  const st = data.settings || {};
+  const stats = data.stats || {};
+  const usage = data.usage || {};
+  const rf = (typeof RUNFLOW !== "undefined" && RUNFLOW) ? RUNFLOW : null;
+  const chat = (typeof CHAT !== "undefined" && Array.isArray(CHAT)) ? CHAT : [];
   const llms = (rf && Array.isArray(rf.llms)) ? rf.llms : [];
-  const last = llms.length ? llms[llms.length - 1] : null;
+  const finished = llms.filter(c => c && !c.pending);
+  const lastLl = llms.length ? llms[llms.length - 1] : null;
   const tools = (rf && Array.isArray(rf.tools)) ? rf.tools : [];
   const trimmed = (rf && Array.isArray(rf.trimmed)) ? rf.trimmed : [];
 
-  let lastText = zh ? "暂无回合上下文" : "No turn context yet";
-  if (last) {
-    const bits = [];
-    if (last.context_messages != null && Number.isFinite(Number(last.context_messages))) {
-      bits.push(`${Number(last.context_messages)} ${zh ? "条消息" : "messages"}`);
+  // Session turns: replies in the active thread, falling back to recorded total turns.
+  const chatReplies = chat.filter(m => m && m.role === "lingxi" && !m.pending).length;
+  const turnsCount = chatReplies > 0 ? chatReplies : (Number(stats.turns) || 0);
+  const stepsCount = llms.length > 0
+    ? llms.length
+    : (rf && Number(rf.iterations) > 0 ? Number(rf.iterations) : (Number(stats.tool_calls) || 0));
+
+  // Real output TPS computed from completed LLM calls in current run or latest recorded turn.
+  let tps = null;
+  const calcTps = (calls) => {
+    let outSum = 0;
+    let genMsSum = 0;
+    calls.forEach(c => {
+      if (!c) return;
+      const out = Number(c.out != null ? c.out : (c.usage && c.usage.out));
+      const dur = Number(c.duration_ms);
+      const ttft = Number(c.ttft_ms);
+      if (Number.isFinite(out) && out > 0 && Number.isFinite(dur) && dur > 0) {
+        const genMs = (Number.isFinite(ttft) && ttft > 0 && ttft < dur) ? (dur - ttft) : dur;
+        outSum += out;
+        genMsSum += genMs;
+      }
+    });
+    return genMsSum > 0 ? (outSum / (genMsSum / 1000)) : null;
+  };
+  tps = calcTps(finished);
+  if (tps == null && Array.isArray(data.turns) && data.turns.length) {
+    const latestTurn = data.turns[0];
+    if (latestTurn && Array.isArray(latestTurn.llm_calls)) {
+      tps = calcTps(latestTurn.llm_calls);
     }
-    if (last.context_chars != null && Number.isFinite(Number(last.context_chars))) {
-      bits.push(`${_palInt(last.context_chars)} ${zh ? "字符" : "chars"}`);
-    }
-    lastText = bits.length ? bits.join(" · ") : (zh ? "未上报上下文" : "No context reported");
   }
 
-  let accounting = null;
-  if (last && last.accounting === "estimated") accounting = zh ? "估算 · 字符" : "Estimated · chars";
-  else if (last && last.accounting === "counted") accounting = zh ? "已计数 · tok" : "Counted · tok";
+  // Tokens and cache hit rate (honest: null when provider did not report).
+  let runIn = 0, runOut = 0, hasRunTok = false;
+  let cacheRead = 0, cacheWrite = 0, hasCache = false;
+  finished.forEach(c => {
+    if (c.in != null && Number.isFinite(Number(c.in))) { runIn += Number(c.in); hasRunTok = true; }
+    if (c.out != null && Number.isFinite(Number(c.out))) { runOut += Number(c.out); hasRunTok = true; }
+    if (c.cache_read != null && Number.isFinite(Number(c.cache_read))) { cacheRead += Number(c.cache_read); hasCache = true; }
+    if (c.cache_write != null && Number.isFinite(Number(c.cache_write))) { cacheWrite += Number(c.cache_write); }
+  });
+  const totalIn = hasRunTok ? runIn : (Number.isFinite(Number(stats.tokens_in)) ? Number(stats.tokens_in) : null);
+  const totalOut = hasRunTok ? runOut : (Number.isFinite(Number(stats.tokens_out)) ? Number(stats.tokens_out) : null);
+  const totalTok = (totalIn != null || totalOut != null) ? ((totalIn || 0) + (totalOut || 0)) : null;
+  const cacheHitPct = (hasCache && (runIn + cacheRead) > 0)
+    ? Math.round((cacheRead / (runIn + cacheRead)) * 100)
+    : null;
 
-  const parts = _palLayers(last && last.context_layers);
-  const total = parts.reduce((s, p) => s + p.value, 0);
-  const bar = parts.length
-    ? `<div class="lx-ctx-bar" role="img" aria-label="context layers">${parts.map(p =>
-        `<i class="${p.cls}" style="width:${(p.value / total * 100).toFixed(2)}%"></i>`).join("")}</div>
-       <div class="meta">${parts.map(p => `${esc(p.label)} ${_palNum(p.value)}`).join(" · ")}</div>`
-    : `<div class="lx-ctx-bar lx-ctx-bar-empty" role="img" aria-label="context layers not reported"></div>
-       <div class="meta">${zh ? "未上报上下文分层" : "Context layer split not reported"}</div>`;
+  // Context usage from latest call.
+  const countedIn = lastLl && lastLl.in != null && Number.isFinite(Number(lastLl.in)) ? Number(lastLl.in) : null;
+  const ctxChars = lastLl && lastLl.context_chars != null && Number.isFinite(Number(lastLl.context_chars)) ? Number(lastLl.context_chars) : null;
+  const ctxMsgs = lastLl && lastLl.context_messages != null && Number.isFinite(Number(lastLl.context_messages)) ? Number(lastLl.context_messages) : null;
+  const ctxLayers = _palLayers(lastLl && lastLl.context_layers);
+  const accounting = lastLl && lastLl.accounting === "counted" ? "counted"
+    : (lastLl && lastLl.accounting === "estimated" ? "estimated" : (countedIn != null ? "counted" : (ctxChars != null ? "estimated" : "")));
 
-  const toolRows = tools.length
-    ? tools.slice(-6).reverse().map(t => {
-        const hasDur = t && t.duration_ms != null && Number.isFinite(Number(t.duration_ms));
-        const hasMs = t && t.ms != null && Number.isFinite(Number(t.ms));
-        const dur = hasDur ? `${Number(t.duration_ms)}ms` : (hasMs ? `${Number(t.ms)}ms` : "—");
-        return `<div class="lx-pop-kv"><span>${esc(t && t.tool || "tool")}</span><code>${esc(dur)}</code></div>`;
-      }).join("")
-    : `<div class="lx-insp-empty">${zh ? "尚未调用工具" : "No tools called yet"}</div>`;
+  return {
+    stage: _palStage(rf),
+    active: !!(rf && rf.active),
+    error: !!(rf && rf.error),
+    model: (rf && rf.model) || st.model || st.provider || "—",
+    turnsCount,
+    stepsCount,
+    toolCount: tools.length || (Number(stats.tool_calls) || 0),
+    lastLatencyMs: rf && rf.latency_ms != null ? Number(rf.latency_ms) : null,
+    avgLatencyMs: Number(stats.latency_avg) || null,
+    tps,
+    hasRunTok,
+    totalIn,
+    totalOut,
+    totalTok,
+    cacheRead: hasCache ? cacheRead : null,
+    cacheWrite: cacheWrite > 0 ? cacheWrite : null,
+    cacheHitPct,
+    totalCost: usage.total_cost != null && Number.isFinite(Number(usage.total_cost)) ? Number(usage.total_cost) : null,
+    countedIn,
+    ctxChars,
+    ctxMsgs,
+    ctxLayers,
+    accounting,
+    trimmed,
+  };
+}
 
-  const trimRows = trimmed.length
-    ? `<div class="lx-insp-section">
-         <div class="lx-insp-sec-head"><span>${zh ? "上下文裁剪" : "Trimmed"}</span><code>${trimmed.length}</code></div>
-         <div class="lx-insp-note">${esc(trimmed.slice(-3).reverse().map(t => `${t.reason || "trim"} -${_palNum(Math.max(0, (Number(t.before_chars) || 0) - (Number(t.after_chars) || 0)))}`).join(" · "))}</div>
-       </div>`
+function _chatTelePopoverHtml(key, m) {
+  const zh = _isZh();
+  const stageLabels = {
+    idle: zh ? "就绪" : "Ready",
+    gate: zh ? "检索闸门" : "Gate",
+    gateway: zh ? "网关" : "Gateway",
+    llm: zh ? "生成中" : "LLM",
+    tool: zh ? "工具调用" : "Tools",
+    done: zh ? "已完成" : "Done",
+    error: zh ? "出错" : "Error",
+  };
+  const fmtMs = (ms) => ms == null ? "—" : (ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : Math.round(ms) + "ms");
+  const fmtCost = (c) => c == null ? "—" : (typeof money === "function" ? money(c) : "$" + c.toFixed(4));
+
+  if (key === "session") {
+    return `
+      <div class="lx-pop-head">
+        <span>${zh ? "会话统计" : "Session Stats"}</span>
+        <code>${esc(stageLabels[m.stage] || m.stage)}</code>
+      </div>
+      <div class="lx-pop-kv"><span>${zh ? "对话轮次" : "Turns"}</span><code>${_palInt(m.turnsCount)}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "执行步数" : "Steps"}</span><code>${_palInt(m.stepsCount)}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "输出速度" : "Output speed (TPS)"}</span><code>${m.tps != null ? m.tps.toFixed(1) + " tok/s" : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "工具调用" : "Tool calls"}</span><code>${_palInt(m.toolCount)}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "最近 / 平均耗时" : "Last / Avg latency"}</span><code>${fmtMs(m.lastLatencyMs)} / ${fmtMs(m.avgLatencyMs)}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "当前模型" : "Active model"}</span><code>${esc(m.model)}</code></div>
+      <a class="lx-pop-link" href="#observability" onclick="closeChatTelePop()">${zh ? "打开可观测性" : "Open Observability"} &rarr;</a>
+    `;
+  }
+
+  if (key === "tokens") {
+    return `
+      <div class="lx-pop-head">
+        <span>${zh ? "Token 用量" : "Token Usage"}</span>
+        <code>${m.hasRunTok ? (zh ? "本轮" : "This run") : (zh ? "累计" : "Total")}</code>
+      </div>
+      <div class="lx-pop-kv"><span>${zh ? "总 Token" : "Total tokens"}</span><code>${m.totalTok != null ? _palInt(m.totalTok) : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "输入 Token" : "Input tokens"}</span><code>${m.totalIn != null ? _palInt(m.totalIn) : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "输出 Token" : "Output tokens"}</span><code>${m.totalOut != null ? _palInt(m.totalOut) : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "缓存命中率" : "Cache hit rate"}</span><code>${m.cacheHitPct != null ? m.cacheHitPct + "%" : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "缓存读取 Token" : "Cache read"}</span><code>${m.cacheRead != null ? _palInt(m.cacheRead) : "—"}</code></div>
+      <div class="lx-pop-kv"><span>${zh ? "累计费用" : "All-time spend"}</span><code>${esc(fmtCost(m.totalCost))}</code></div>
+      <a class="lx-pop-link" href="#observability/spend" onclick="closeChatTelePop()">${zh ? "查看花费明细" : "Inspect Spend"} &rarr;</a>
+    `;
+  }
+
+  // key === "context"
+  const accTag = m.accounting === "counted" ? (zh ? "已计数 · Token" : "Counted · tok")
+    : (m.accounting === "estimated" ? (zh ? "估算 · 字符" : "Estimated · chars") : (zh ? "待对话" : "Idle"));
+  const totalLayers = m.ctxLayers.reduce((s, p) => s + p.value, 0);
+  const barHtml = m.ctxLayers.length
+    ? `<div class="lx-ctx-bar" role="img" aria-label="${zh ? "上下文分层" : "context layers"}">${m.ctxLayers.map(p =>
+        `<i class="${p.cls}" style="width:${(p.value / totalLayers * 100).toFixed(2)}%"></i>`).join("")}</div>
+       <div class="lx-pop-layers">${m.ctxLayers.map(p =>
+        `<div class="lx-pop-kv"><span><i class="lx-cv-sw ${p.cls}"></i>${esc(p.label)}</span><code>${_palInt(p.value)}</code></div>`).join("")}</div>`
+    : `<div class="lx-ctx-bar lx-ctx-bar-empty" role="img" aria-label="${zh ? "未报告上下文分层" : "context layers not reported"}"></div>
+       <div class="lx-pop-empty">${zh ? "发送消息后展示上下文分层占比" : "Context layer breakdown appears after a turn"}</div>`;
+  const trimHtml = m.trimmed.length
+    ? `<div class="lx-pop-kv"><span>${zh ? "上下文裁剪" : "Trimmed"}</span><code>${m.trimmed.length} ${zh ? "次" : "events"}</code></div>`
     : "";
 
   return `
-    <div class="lx-insp-top">
-      <i class="lx-insp-dot${active ? " live" : (rf && rf.error ? " err" : "")}"></i>
-      <span>Run flow</span>
-      <span class="lx-insp-state">${esc(stageLabels[stage] || stage)}</span>
+    <div class="lx-pop-head">
+      <span>${zh ? "上下文用量" : "Context Usage"}</span>
+      <code>${esc(accTag)}</code>
     </div>
-    ${flightText ? `<div class="lx-insp-sub">${esc(flightText)}</div>` : ""}
-    <div class="lx-insp-kv"><span>Stage</span><code>${esc(stageLabels[stage] || stage)}</code></div>
-    <div class="lx-insp-kv"><span>Run</span><code>${esc(runId)}</code></div>
-    <div class="lx-insp-kv"><span>Model</span><code>${esc(model)}</code></div>
-    <div class="lx-insp-section">
-      <div class="lx-insp-sec-head"><span>${zh ? "上下文" : "Context"}</span>${accounting ? `<span class="lx-insp-pill">${esc(accounting)}</span>` : ""}</div>
-      <div class="lx-insp-kv"><span>Last call</span>
-        <code>${esc(lastText)}</code>
-      </div>
-      <div class="lx-insp-kv"><span>chars</span><code>${esc(last && last.context_chars != null ? _palInt(last.context_chars) : "—")}</code></div>
-      ${bar}
-    </div>
-    <div class="lx-insp-section">
-      <div class="lx-insp-sec-head"><span>${zh ? "工具" : "Tools"}</span><code>${tools.length}</code></div>
-      ${toolRows}
-    </div>
-    <div class="lx-insp-section">
-      <div class="lx-insp-sec-head"><span>${zh ? "记忆" : "Memory"}</span><code>${facts.length + episodes.length}</code></div>
-    </div>
-    ${trimRows}
-    <a class="lx-insp-link" href="#observability">${zh ? "打开运行与观测" : "Open Observability"} &rarr;</a>
+    <div class="lx-pop-kv"><span>${zh ? "消息条数" : "Messages"}</span><code>${m.ctxMsgs != null ? _palInt(m.ctxMsgs) : "—"}</code></div>
+    <div class="lx-pop-kv"><span>${zh ? "输入 Token" : "Input tokens"}</span><code>${m.countedIn != null ? _palInt(m.countedIn) : "—"}</code></div>
+    <div class="lx-pop-kv"><span>${zh ? "字符长度" : "Measured chars"}</span><code>${m.ctxChars != null ? _palInt(m.ctxChars) : "—"}</code></div>
+    ${trimHtml}
+    ${barHtml}
+    <a class="lx-pop-link" href="#observability" onclick="closeChatTelePop()">${zh ? "查看上下文分布" : "Open Context Breakdown"} &rarr;</a>
   `;
 }
 
-function updateInspector() {
-  if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return;
-  const body = document.getElementById("lx-inspector-body");
-  if (!body) {
-    // Older/embedded layouts may still carry the compact telemetry strip.
-    if (typeof updateTelemetryStrip === "function") updateTelemetryStrip();
+function _positionChatTelePop(pop, trigger) {
+  if (!pop || !trigger || typeof trigger.getBoundingClientRect !== "function") return;
+  const r = trigger.getBoundingClientRect();
+  const gap = 8;
+  const margin = 12;
+  const vw = typeof innerWidth === "number" ? innerWidth : 1200;
+  const vh = typeof innerHeight === "number" ? innerHeight : 800;
+  const pw = pop.offsetWidth || 300;
+  const ph = pop.offsetHeight || 220;
+  const maxH = Math.max(140, r.top - gap - margin);
+  if (ph > maxH) {
+    pop.style.maxHeight = maxH + "px";
+    pop.style.overflowY = "auto";
+  }
+  const actualH = Math.min(ph, maxH);
+  const top = Math.max(margin, r.top - gap - actualH);
+  const centeredLeft = r.left + (r.width / 2) - (pw / 2);
+  const left = Math.max(margin, Math.min(centeredLeft, vw - pw - margin));
+  pop.style.top = top + "px";
+  pop.style.left = left + "px";
+}
+
+function closeChatTelePop() {
+  _chatTeleOpen = null;
+  _chatTeleTrigger = null;
+  if (typeof document === "undefined" || !document) return;
+  const pop = document.getElementById("lx-tele-popover");
+  if (pop) pop.remove();
+  document.removeEventListener("click", _chatTeleOutside);
+  document.removeEventListener("keydown", _chatTeleKey);
+  const bar = document.getElementById("lx-chat-telemetry");
+  if (bar && typeof bar.querySelectorAll === "function") {
+    bar.querySelectorAll(".lx-ct-pill").forEach(btn => {
+      btn.classList.remove("open");
+      btn.setAttribute("aria-expanded", "false");
+    });
+  }
+}
+
+function _chatTeleOutside(e) {
+  const pop = document.getElementById("lx-tele-popover");
+  if (pop && !pop.contains(e.target) && !(_chatTeleTrigger && _chatTeleTrigger.contains(e.target))) {
+    closeChatTelePop();
+  }
+}
+
+function _chatTeleKey(e) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeChatTelePop();
+  }
+}
+
+function toggleChatTelePop(key, ev) {
+  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+  if (typeof closeMenu === "function") closeMenu();
+  if (_chatTeleOpen === key) {
+    closeChatTelePop();
     return;
   }
-  if (typeof D === "undefined" || !D) return;
-  const rf = (typeof RUNFLOW !== "undefined" && RUNFLOW) ? RUNFLOW : null;
-  const html = _palInspectorHtml(rf);
-  const toggle = document.getElementById("lx-insp-toggle");
-  if (toggle && document.body && document.body.classList) {
-    toggle.setAttribute("aria-pressed", String(!document.body.classList.contains("inspector-closed")));
-  }
-  if (_inspCache.el === body && _inspCache.html === html) return;
-  body.innerHTML = html;
-  _inspCache = { el: body, html };
-}
-
-function applyInspectorPref() {
+  closeChatTelePop();
   if (typeof document === "undefined" || !document || !document.body) return;
-  let closed = false;
-  try { closed = localStorage.getItem("lxInspectorClosed") === "1"; } catch (e) { /* ignore */ }
-  document.body.classList.toggle("inspector-closed", closed);
-  updateInspector();
+  const trigger = (ev && ev.currentTarget) || document.querySelector(`.lx-ct-pill[data-tele="${key}"]`);
+  if (!trigger) return;
+  _chatTeleOpen = key;
+  _chatTeleTrigger = trigger;
+  trigger.classList.add("open");
+  trigger.setAttribute("aria-expanded", "true");
+
+  const pop = document.createElement("div");
+  pop.id = "lx-tele-popover";
+  pop.className = "lx-ct-popover";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", typeof langZh === "function" && langZh()
+    ? ({ session: "会话统计", tokens: "Token 用量", context: "上下文用量" }[key] || key) : key);
+  pop.innerHTML = _chatTelePopoverHtml(key, _computeChatTelemetry());
+  document.body.appendChild(pop);
+  _positionChatTelePop(pop, trigger);
+  setTimeout(() => document.addEventListener("click", _chatTeleOutside), 0);
+  document.addEventListener("keydown", _chatTeleKey);
 }
 
-function toggleInspector() {
-  if (typeof document === "undefined" || !document || !document.body) return;
-  const cl = document.body.classList;
-  if (!cl || !cl.contains("mode-chat")) return;
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function"
-      && window.matchMedia("(max-width: 1080px)").matches) return;
-  const closed = cl.toggle("inspector-closed");
-  try { localStorage.setItem("lxInspectorClosed", closed ? "1" : "0"); } catch (e) { /* ignore */ }
-  updateInspector();
-}
-
-// ── Compact telemetry strip (optional alternate surface) ────────────────────
-function updateTelemetryStrip() {
+function updateChatTelemetry() {
   if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return;
   syncChatHeaderTitle();
-  const strip = document.getElementById("lx-telemetry-strip");
-  if (!strip || typeof D === "undefined" || !D) return;
+  const bar = document.getElementById("lx-chat-telemetry");
+  if (!bar) return;
   const zh = _isZh();
-  const st = D.settings || {};
-  const stats = D.stats || {};
-  const rf = (typeof RUNFLOW !== "undefined" && RUNFLOW) ? RUNFLOW : null;
-  const isLive = !!(rf && rf.active);
-  const llms = (rf && Array.isArray(rf.llms)) ? rf.llms : [];
-  const lastLl = llms.length ? llms[llms.length - 1] : null;
-  const inflightCtx = (rf && rf.inFlight && rf.inFlight.context) ? rf.inFlight.context : null;
-  const ctxChars = lastLl && lastLl.context_chars != null ? lastLl.context_chars
-    : (inflightCtx && inflightCtx.chars != null ? inflightCtx.chars : null);
-  const ctxMsgs = lastLl && lastLl.context_messages != null ? lastLl.context_messages
-    : (inflightCtx && inflightCtx.messages != null ? inflightCtx.messages : null);
-  const ctxLayers = (lastLl && lastLl.context_layers) || (inflightCtx && inflightCtx.layers) || null;
-  const stage = _palStage(rf);
-  const tools = (rf && Array.isArray(rf.tools)) ? rf.tools : [];
-  const lastTools = tools.slice(-4).reverse();
-  const runTag = (rf && rf.run_id) ? ` · ${String(rf.run_id).slice(0, 10)}` : "";
-  const statusTxt = isLive ? ((zh ? "运行中" : "Live") + runTag)
-    : (rf && rf.error ? (zh ? "出错" : "Error") : (zh ? "就绪" : "Ready"));
+  const m = _computeChatTelemetry();
 
-  const countedIn = lastLl && lastLl.in != null ? lastLl.in : null;
-  const accountingTag = countedIn != null ? (zh ? "已计数 · tok" : "Counted · tok")
-    : (ctxChars != null ? (zh ? "估算 · chars" : "Estimated · chars") : (zh ? "暂无" : "Idle"));
-  const ctxShort = countedIn != null
-    ? `${_palInt(countedIn)} tok`
-    : (ctxChars != null ? `${_palInt(ctxChars)} chars` : (zh ? "待对话" : "No context"));
-  const ttftShort = lastLl && lastLl.ttft_ms != null ? `TTFT ${lastLl.ttft_ms}ms` : "";
-  const toolsShort = tools.length
-    ? `${tools.length} ${zh ? "工具" : "tools"}`
-    : (zh ? "0 工具" : "0 tools");
-  const memCount = (D.facts || []).length + (D.episodes || []).length;
-  const gateDecision = rf && rf.gate ? (rf.gate.decision || "—") : "—";
+  const tpsText = m.tps != null ? `${m.tps.toFixed(1)} ${zh ? "tok/s" : "t/s"}` : "—";
+  const sessVal = zh
+    ? `${m.turnsCount} 轮 · ${m.stepsCount} 步 · ${tpsText}`
+    : `${m.turnsCount} turns · ${m.stepsCount} steps · ${tpsText}`;
 
-  const flowNodes = [
-    { label: "Gateway", hot: isLive && (stage === "gateway" || stage === "gate") },
-    { label: "LLM", hot: isLive && stage === "llm" },
-    { label: "Tools", hot: isLive && stage === "tool" },
-    { label: "Model", hot: stage === "done" },
-  ];
+  const tokText = m.totalTok != null ? _palNum(m.totalTok) : "—";
+  const cacheText = m.cacheHitPct != null ? `${m.cacheHitPct}%` : "—";
+  const tokVal = zh
+    ? `${tokText} · 缓存 ${cacheText}`
+    : `${tokText} · cache ${cacheText}`;
 
-  const parts = _palLayers(ctxLayers);
-  let ctxBarHtml = `<div class="lx-ctx-bar-empty" role="img" aria-label="context bar"></div>`;
-  let layerRows = "";
-  if (parts.length) {
-    const total = parts.reduce((s, p) => s + p.value, 0);
-    ctxBarHtml = `<svg class="lx-ctx-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="context layers">${parts.map(p =>
-      `<rect class="${p.cls}" x="${(parts.slice(0, parts.indexOf(p)).reduce((s, q) => s + q.value, 0) / total * 100).toFixed(2)}" y="0" width="${Math.max(0.5, p.value / total * 100).toFixed(2)}" height="6"></rect>`).join("")}</svg>`;
-    layerRows = parts.map(p =>
-      `<div class="lx-pop-kv"><span><i class="lx-cv-sw ${p.cls}"></i>${esc(p.label)}</span><code>${_palInt(p.value)} chars</code></div>`
-    ).join("");
-  }
-
-  const toolsRows = lastTools.length
-    ? lastTools.map(t => {
-        const hasDur = t.duration_ms != null && Number.isFinite(Number(t.duration_ms));
-        const hasMs = t.ms != null && Number.isFinite(Number(t.ms));
-        const ms = hasDur ? Number(t.duration_ms) : (hasMs ? Number(t.ms) : null);
-        return `<div class="lx-pop-kv"><span>${esc(t.tool || t.name || "tool")}</span><code>${ms != null ? ms + "ms" : "—"}</code></div>`;
-      }).join("")
-    : `<div class="lx-pop-kv"><span>${zh ? "本轮暂无工具调用" : "No tools called yet"}</span><code>—</code></div>`;
+  const ctxVal = m.countedIn != null
+    ? `${_palNum(m.countedIn)} ${zh ? "Token" : "tok"}`
+    : (m.ctxChars != null ? `${_palNum(m.ctxChars)} ${zh ? "字符" : "chars"}` : "—");
 
   const html = `
-    <div class="lx-tele-left">
-      <div class="lx-tele-item" tabindex="0">
-        <span class="lx-tele-chip${isLive ? " is-live" : ""}">
-          <span class="lx-tele-dot${isLive ? " live" : (rf && rf.error ? " err" : "")}"></span>
-          <span>${esc(statusTxt)}</span>
-        </span>
-        <div class="lx-hover-card" role="tooltip">
-          <div class="lx-pop-head"><span>${zh ? "实时运行链路" : "Live Run Flow"}</span><code>${esc((rf && rf.model) || st.model || "—")}</code></div>
-          <div class="lx-flow-mini">
-            ${flowNodes.map((n, i) => `${i ? '<span class="lx-flow-arrow">&rarr;</span>' : ""}<div class="lx-flow-node${n.hot ? " hot" : ""}">${esc(n.label)}</div>`).join("")}
-          </div>
-          <div class="lx-pop-kv lx-insp-kv-top"><span>${zh ? "首字耗时 (TTFT)" : "TTFT"}</span><code>${lastLl && lastLl.ttft_ms != null ? lastLl.ttft_ms + "ms" : "—"}</code></div>
-          <div class="lx-pop-kv"><span>${zh ? "累计回合" : "Total turns"}</span><code>${stats.turns ?? 0}</code></div>
-          <a class="lx-pop-link" href="#observability">${zh ? "打开完整运行观测 &rarr;" : "Open full observability &rarr;"}</a>
-        </div>
-      </div>
-
-      <div class="lx-tele-item" tabindex="0">
-        <span class="lx-tele-chip">
-          <span class="lx-tele-k">${zh ? "上下文" : "Context"}</span>
-          <code>${esc(ctxShort)}</code>
-        </span>
-        <div class="lx-hover-card" role="tooltip">
-          <div class="lx-pop-head"><span>${zh ? "上下文占用" : "Context Breakdown"}</span><code>${esc(accountingTag)}</code></div>
-          ${ctxBarHtml}
-          <div class="lx-pop-kv lx-insp-kv-top"><span>${zh ? "消息数" : "Messages"}</span><code>${ctxMsgs != null ? ctxMsgs : "—"}</code></div>
-          ${layerRows}
-          <a class="lx-pop-link" href="#observability">${zh ? "查看瓦片 / 400格分布 &rarr;" : "Open Tiles / 400-cell view &rarr;"}</a>
-        </div>
-      </div>
-
-      <div class="lx-tele-item" tabindex="0">
-        <span class="lx-tele-chip">
-          <span class="lx-tele-k">${zh ? "工具" : "Tools"}</span>
-          <code>${esc(toolsShort)}${ttftShort ? " · " + esc(ttftShort) : ""}</code>
-        </span>
-        <div class="lx-hover-card" role="tooltip">
-          <div class="lx-pop-head"><span>${zh ? "本轮工具调用" : "Recent Tool Calls"}</span><code>${tools.length}</code></div>
-          ${toolsRows}
-          <a class="lx-pop-link" href="#observability/tools">${zh ? "查看全部工具统计 &rarr;" : "Inspect tool stats &rarr;"}</a>
-        </div>
-      </div>
-
-      <div class="lx-tele-item" tabindex="0">
-        <span class="lx-tele-chip">
-          <span class="lx-tele-k">${zh ? "记忆" : "Memory"}</span>
-          <code>${memCount}</code>
-        </span>
-        <div class="lx-hover-card" role="tooltip">
-          <div class="lx-pop-head"><span>${zh ? "记忆与检索闸门" : "Memory & Gate"}</span><code>${esc(gateDecision)}</code></div>
-          <div class="lx-pop-kv"><span>${zh ? "语义事实" : "Facts"}</span><code>${(D.facts || []).length}</code></div>
-          <div class="lx-pop-kv"><span>${zh ? "情景记忆" : "Episodes"}</span><code>${(D.episodes || []).length}</code></div>
-          <a class="lx-pop-link" href="#memory">${zh ? "管理记忆库 &rarr;" : "Open Memory &rarr;"}</a>
-        </div>
-      </div>
-    </div>
-
-    <div class="lx-tele-right">
-      <button type="button" class="lx-tele-cmd" onclick="openPalette()" title="Command palette">
-        <span class="lx-kbd">Ctrl+K</span>
-      </button>
-    </div>
+    <button type="button" class="lx-ct-pill${m.active ? " is-live" : ""}${_chatTeleOpen === "session" ? " open" : ""}" data-tele="session" aria-expanded="${_chatTeleOpen === "session" ? "true" : "false"}" onclick="toggleChatTelePop('session', event)">
+      <span class="lx-ct-dot${m.active ? " live" : (m.error ? " err" : "")}" aria-hidden="true"></span>
+      <span class="lx-ct-lbl">${zh ? "会话" : "Session"}</span>
+      <code class="lx-ct-val">${esc(sessVal)}</code>
+    </button>
+    <button type="button" class="lx-ct-pill${_chatTeleOpen === "tokens" ? " open" : ""}" data-tele="tokens" aria-expanded="${_chatTeleOpen === "tokens" ? "true" : "false"}" onclick="toggleChatTelePop('tokens', event)">
+      <span class="lx-ct-lbl">${zh ? "Token" : "Tokens"}</span>
+      <code class="lx-ct-val">${esc(tokVal)}</code>
+    </button>
+    <button type="button" class="lx-ct-pill${_chatTeleOpen === "context" ? " open" : ""}" data-tele="context" aria-expanded="${_chatTeleOpen === "context" ? "true" : "false"}" onclick="toggleChatTelePop('context', event)">
+      <span class="lx-ct-lbl">${zh ? "上下文" : "Context"}</span>
+      <code class="lx-ct-val">${esc(ctxVal)}</code>
+    </button>
   `;
-  if (_teleCache.el === strip && _teleCache.html === html) return;
-  strip.innerHTML = html;
-  _teleCache = { el: strip, html };
+
+  if (_chatTeleCache.el !== bar || _chatTeleCache.html !== html) {
+    bar.innerHTML = html;
+    _chatTeleCache = { el: bar, html };
+  }
+
+  if (_chatTeleOpen) {
+    const pop = document.getElementById("lx-tele-popover");
+    if (pop) {
+      pop.innerHTML = _chatTelePopoverHtml(_chatTeleOpen, m);
+      const trigger = bar.querySelector(`.lx-ct-pill[data-tele="${_chatTeleOpen}"]`);
+      if (trigger) {
+        _chatTeleTrigger = trigger;
+        _positionChatTelePop(pop, trigger);
+      }
+    }
+  }
 }
 
 // ── Empty-State Quick-Start Prompts ─────────────────────────────────────────
@@ -731,7 +770,7 @@ function renderChatWelcome() {
   div.className = "lx-welcome";
   div.innerHTML = `
     <h2>${zh ? "今天想做什么？" : "How can I help today?"}</h2>
-    <p class="lx-welcome-hint">${zh ? "按 Ctrl+K 打开命令" : "Press Ctrl+K for commands"}</p>
+    <p class="lx-welcome-hint">${zh ? "按 Ctrl+K 打开命令面板" : "Press Ctrl+K for commands"}</p>
     <div class="lx-starters">
       ${starters.map(([title, prompt]) =>
         `<button type="button" class="lx-starter" onclick="useStarterPrompt(this)" data-prompt="${esc(prompt)}">${esc(title)}</button>`
@@ -753,27 +792,29 @@ function useStarterPrompt(btn) {
 function _buildPaletteItems() {
   const zh = _isZh();
   const items = [];
-  const add = (group, label, sub, run, keys) => {
-    items.push({ group, label, sub: sub || "", run, search: (label + " " + (sub || "") + " " + (keys || "")).toLowerCase() });
+  const add = (group, label, sub, run, keys, rawLabel, rawSub) => {
+    items.push({ group, label, sub: sub || "", run,
+      search: (label + " " + (sub || "") + " " + (keys || "")).toLowerCase(),
+      rawLabel: !!rawLabel, rawSub: !!rawSub });
   };
 
   const gAct = zh ? "快捷操作" : "Quick actions";
   add(gAct, zh ? "新建对话" : "New chat", "", () => { startWorkspaceChat(); }, "new chat reset");
-  add(gAct, zh ? "显示 / 隐藏实时透视" : "Toggle inspector", "Ctrl+I", () => { toggleInspector(); }, "inspector hide show panel context telemetry");
+  add(gAct, zh ? "打开设置中心" : "Open Settings", "", () => { if (typeof openSettingsModal === "function") openSettingsModal("general"); }, "settings preferences theme language models");
   add(gAct, zh ? "新建工作区文件夹" : "New workspace folder", "", createWorkspaceFolder, "workspace folder create");
   add(gAct, zh ? "切换明暗主题" : "Cycle theme (system / light / dark)", "", () => { if (typeof cycleTheme === "function") cycleTheme(); }, "theme dark light mode");
-  add(gAct, zh ? "切换界面语言 (中 / EN)" : "Toggle language (EN / 中文)", "", () => { if (typeof toggleLang === "function") toggleLang(); }, "language chinese english i18n");
+  add(gAct, zh ? "切换界面语言" : "Toggle language (EN / 中文)", "", () => { if (typeof toggleLang === "function") toggleLang(); }, "language chinese english i18n");
 
   const gNav = zh ? "前往视图" : "Navigate";
-  add(gNav, zh ? "对话工作台" : "Chat", "#chat", () => { location.hash = "#chat"; }, "chat talk home");
+  add(gNav, zh ? "对话" : "Chat", "#chat", () => { location.hash = "#chat"; }, "chat talk home");
   add(gNav, zh ? "工具与技能" : "Tools & Skills", "#tools", () => { location.hash = "#tools"; }, "tools skills mcp plugins");
   add(gNav, zh ? "MCP 与电脑操作" : "MCP & computer use", "#tools/mcp", () => { location.hash = "#tools/mcp"; }, "mcp computer use windows playwright automation desktop control");
   add(gNav, zh ? "定时任务" : "Schedule", "#tools/schedule", () => { location.hash = "#tools/schedule"; }, "schedule tasks automation cron recurring");
-  add(gNav, zh ? "记忆库" : "Memory", "#memory", () => { location.hash = "#memory"; }, "memory facts soul");
-  add(gNav, zh ? "运行与观测 · 实时链路与瓦片图" : "Observability · RunFlow & Context", "#observability", () => { location.hash = "#observability"; }, "observability runflow turns trace treemap");
-  add(gNav, zh ? "系统概览（架构图）" : "Overview (Architecture)", "#overview", () => { location.hash = "#overview"; }, "overview arch diagram");
-  add(gNav, zh ? "评测竞技场" : "Evals & Arena", "#evals", () => { location.hash = "#evals"; }, "evals compare arena race judgment");
-  add(gNav, zh ? "设置 · 模型与运行行为" : "Settings · Models & Behaviour", "#settings", () => { location.hash = "#settings"; }, "settings models behaviour connections database");
+  add(gNav, zh ? "记忆" : "Memory", "#memory", () => { location.hash = "#memory"; }, "memory facts soul");
+  add(gNav, zh ? "可观测性 · 运行链路与上下文" : "Observability · Live Architecture & Context", "#observability", () => { location.hash = "#observability"; }, "observability overview arch diagram runflow turns trace treemap");
+  add(gNav, zh ? "工作流图" : "Graph Workflows (modal)", "#graph", () => { location.hash = "#graph"; }, "graph workflows topology");
+  add(gNav, zh ? "评测与竞技场" : "Evals & Arena", "#evals", () => { location.hash = "#evals"; }, "evals compare arena race judgment");
+  add(gNav, zh ? "设置 · 模型与运行行为" : "Settings · Models & Behaviour", "", () => { if (typeof openSettingsModal === "function") openSettingsModal("general"); else location.hash = "#settings"; }, "settings models behaviour connections database");
 
   if (typeof D !== "undefined" && D && D.settings) {
     const st = D.settings;
@@ -791,7 +832,7 @@ function _buildPaletteItems() {
       const active = p.provider === st.provider && p.model === st.model;
       add(gMod, p.model, active ? (zh ? "当前" : "active") : p.provider, () => {
         if (typeof switchTo === "function") switchTo(p.provider, p.model);
-      }, `model provider ${p.provider} ${p.model}`);
+      }, `model provider ${p.provider} ${p.model}`, true, !active);
     });
   }
 
@@ -800,7 +841,7 @@ function _buildPaletteItems() {
     D.sessions.slice(0, 6).forEach(s => {
       add(gSes, s.title || s.id, s.id === SESSION ? (zh ? "当前" : "open") : "", () => {
         openWorkspaceThread(s.id);
-      }, `session history thread ${s.title || ""} ${s.id}`);
+      }, `session history thread ${s.title || ""} ${s.id}`, true);
     });
   }
 
@@ -825,8 +866,8 @@ function _renderPalette() {
       html += `<div class="lx-pal-group" role="presentation">${esc(it.group)}</div>`;
     }
     html += `<button type="button" role="option" id="lx-pal-opt-${idx}" aria-selected="${idx === _palIdx ? "true" : "false"}" class="lx-pal-item${idx === _palIdx ? " active" : ""}" data-idx="${idx}" onclick="execPaletteItem(${idx})">
-      <span>${esc(it.label)}</span>
-      ${it.sub ? `<span class="lx-pal-item-sub">${esc(it.sub)}</span>` : ""}
+      <span${it.rawLabel ? " data-i18n-skip" : ""}>${esc(it.label)}</span>
+      ${it.sub ? `<span class="lx-pal-item-sub"${it.rawSub ? " data-i18n-skip" : ""}>${esc(it.sub)}</span>` : ""}
     </button>`;
   });
   list.innerHTML = html;
@@ -931,11 +972,6 @@ function wirePalette() {
       if (e.isComposing) return;
       e.preventDefault();
       togglePalette();
-    } else if (mod && key === "i" && !e.altKey && !e.shiftKey) {
-      if (e.isComposing || _palOpen) return;
-      if (typeof document.querySelector === "function" && document.querySelector("dialog[open]")) return;
-      e.preventDefault();
-      toggleInspector();
     } else if (e.key === "Escape" && _palOpen) {
       e.preventDefault();
       closePalette();
@@ -952,5 +988,5 @@ function wirePalette() {
       }
     }
   });
-  updateInspector();
+  updateChatTelemetry();
 }

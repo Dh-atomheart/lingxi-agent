@@ -78,9 +78,10 @@ function setupChoice(p){
 }
 
 VIEWS.setup = function(d){
+  const zh = (typeof langZh === "function" && langZh());
   const providers = d.providers || [];
   const byKey = k => providers.find(p => p.key === k);
-  const suggested = (langZh() ? SETUP_SUGGESTED_ZH : SETUP_SUGGESTED)
+  const suggested = (zh ? SETUP_SUGGESTED_ZH : SETUP_SUGGESTED)
     .map(byKey).filter(Boolean);
   // A deployment can ship with none of the three -- the suggestion list is a
   // preference, not an assumption. Fall back to whatever it does have rather
@@ -96,27 +97,29 @@ VIEWS.setup = function(d){
   const offered = setupShowAll ? first.concat(rest) : first;
   const more = rest.length
     ? `<p class="setup-note"><button class="btn btn-tertiary" data-slot="button"
-         onclick="toggleSetupAll()">${setupShowAll ? t("show fewer")
-         : (langZh() ? `显示全部 ${providers.length} 个提供商`
-                     : `show all ${providers.length} providers`)}</button></p>`
+         onclick="toggleSetupAll()">${setupShowAll ? (zh ? "收起" : t("show fewer"))
+         : (zh ? `显示全部 ${providers.length} 个提供商`
+               : `show all ${providers.length} providers`)}</button></p>`
     : "";
   const orphaned = setupIsOrphaned(d);
   const named = (d.settings || {}).provider || "";
   const lede = orphaned
-    ? (langZh()
+    ? (zh
         ? `当前提供商 <code>${esc(named)}</code> 无法完成一轮对话：它不在这个版本里，或者没有密钥。
            你已经有可用的提供商了，选一个来使用。`
         : `Your current provider, <code>${esc(named)}</code>, cannot answer a turn:
            it is not in this build, or it has no key. You already have a working
            provider. Pick the one to use.`)
-    : (langZh() ? "Lingxi 需要一个模型来思考。选一个提供商，填入 API Key。"
+    : (zh ? "Lingxi 需要一个模型来思考。选一个提供商，填入 API Key。"
                 : "Lingxi needs a model to think with. Pick a provider and paste an API key.");
   // WHERE LINGXI LOOKED. On 2026-10-04 the maintainer opened the dashboard from a git
   // worktree with no .env, while his keys sat in the main checkout's .env, and
   // this page told him to paste a key without naming a single place it had
   // read. key_locations (lingxi/key_locations.py) lists them in the order they
   // win, with paths and yes-or-no only; it never carries a key's value.
-  const kl = d.key_locations || null;
+  const kl = (zh
+    ? (d.key_locations_zh || d.key_locations)
+    : (d.key_locations_en || d.key_locations)) || null;
   const looked = (!orphaned && kl) ? `<div class="setup-looked">
     <p class="setup-note">${esc(kl.intro)}</p>
     <ul class="setup-places">${(kl.places || []).map(p =>
@@ -125,7 +128,7 @@ VIEWS.setup = function(d){
     ${(kl.unread || []).map(u => `<p class="setup-note">${esc(u)}</p>`).join("")}
     ${kl.restart ? `<p class="setup-note">${esc(kl.restart)}</p>` : ""}</div>` : "";
   const saveNote = kl ? esc(kl.save_note)
-    : (langZh() ? "你填入的密钥会写入本机的 <code>.env</code> 文件。"
+    : (zh ? "你填入的密钥会写入本机的 <code>.env</code> 文件。"
                 : "A key you paste here is written to a <code>.env</code> file on this machine.");
   // No card title: the page header's h1 is already "Set up Lingxi", and a card
   // that repeats its own page's heading is the shape of a screen assembled
@@ -134,11 +137,11 @@ VIEWS.setup = function(d){
     <p class="setup-lede">${lede}</p>
     ${looked}
     <div class="setup-choices">${offered.map(setupChoice).join("")}</div>
-    <p class="setup-note">${saveNote} <span>${langZh()
+    <p class="setup-note">${saveNote} <span>${zh
       ? "Lingxi 只在调用该提供商时读取密钥，除此之外不会发送到任何地方。"
       : "Lingxi reads the key only when it calls that provider, and nothing here sends it anywhere else."}</span></p>
     ${more}
-    <p class="setup-note">${langZh()
+    <p class="setup-note">${zh
       ? `可选（有了模型之后）：在对话框输入 <code>/connect lingxi-memory</code>，
          让你的多个智能体共用一份记忆；输入 <code>/connect treg</code>，
          让它在调研时拿到实时数据。两者都只需在浏览器里登录一次。`

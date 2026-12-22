@@ -94,6 +94,10 @@ The tray menu also has a checked **Start Lingxi at login** item backed by
 Tauri's autostart plugin: it reflects the per-user startup registration and
 toggles it on click (a failure to change it is logged to stderr and does not
 stop the app). Nothing is added to startup unless the user checks that item.
+The tray labels (打开 Lingxi / 登录时启动 Lingxi / 退出 Lingxi, plus the tooltip)
+switch to Simplified Chinese when `LINGXI_LANG` starts with `zh` or the Windows
+UI language is Chinese; otherwise they are English. The static recovery page in
+`ui/index.html` follows the WebView's browser language.
 
 Global quick-ask shortcut: **Ctrl+Shift+L** (registered through Tauri's
 global-shortcut plugin) restores the window from hidden/minimized and focuses

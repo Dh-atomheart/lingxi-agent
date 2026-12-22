@@ -21,8 +21,23 @@ const TITLES = {chat:"Chat & watch",
                 "compare/memory":"Memory race — one brain, five places to put facts",
                 settings:"Behaviour — how a turn runs",
                 database:"Database — everything Lingxi stores (state.db)"};
+const TITLES_ZH = {chat:"对话与追踪",
+                   observability:"可观测性 —— 每一轮做了什么、花了多少、记住了什么",
+                   evals:"评测 —— 一轮对话或一次发布到底好不好",
+                   graph:"工作流 —— 循环之外的结构",
+                   compare:"竞技场 —— 让模型和记忆跑同一个循环比一比",
+                   "compare/models":"模型竞速 —— 十个大脑，同一个骨架",
+                   "compare/memory":"记忆竞速 —— 同一个大脑，五个放事实的地方",
+                   settings:"行为 —— 一轮对话怎么跑",
+                   database:"数据库 —— Lingxi 存下的一切（state.db）"};
+const VIEW_NAMES_ZH = {overview:"概览", gateway:"网关", loop:"主循环", graph:"工作流图",
+                       memory:"记忆", tools:"工具", connections:"连接", models:"模型",
+                       database:"数据库", settings:"行为", judgment:"评判",
+                       observability:"可观测性", evals:"评测", compare:"竞技场", chat:"对话"};
 function render(){
   if (!D) return;
+  const zh = typeof langZh === "function" && langZh();
+  const titles = zh ? TITLES_ZH : TITLES;
   let [hashView, subRaw] = (location.hash||"#chat").slice(1).split("/");
   // #ops is the Observability page's old name (spec 012); it still opens it.
   // Evals were a tab there and are a page of their own now, so the old
@@ -49,13 +64,64 @@ function render(){
   if (needsSetup(D)){
     document.body.classList.add("first-run");
     document.body.classList.remove("mode-chat");
-    document.getElementById("title").textContent = "Set up Lingxi";
+    document.getElementById("title").textContent = zh ? "初始化 Lingxi" : "Set up Lingxi";
     document.getElementById("view").innerHTML = VIEWS.setup(D);
     activeView = "setup"; activeSub = null;
     return;
   }
   document.body.classList.remove("first-run");
   const isChatMode = v === "chat" || !v;
+  // Direct hash visits to #settings or #models open the secondary Settings modal
+  // over the current workspace rather than interrupting Chat.
+  if (v === "settings" || v === "models"){
+    const tab = v === "models" ? "models" : "behaviour";
+    if (typeof openSettingsModal === "function") openSettingsModal(tab);
+    history.replaceState(null, "", activeView && activeView !== "settings" && activeView !== "models" ? `#${activeView}` : "#chat");
+    if (!activeView) {
+      document.body.classList.add("mode-chat");
+      document.querySelectorAll("#nav a[data-v]").forEach(a => a.classList.toggle("on", a.dataset.v === "chat"));
+      activeView = "chat"; activeSub = null;
+      if (typeof renderWorkspaces === "function") renderWorkspaces();
+      if (typeof syncChatHeaderTitle === "function") syncChatHeaderTitle();
+      if (typeof updateChatTelemetry === "function") updateChatTelemetry();
+      if (typeof renderChatWelcome === "function") renderChatWelcome();
+    }
+    return;
+  }
+  // Legacy observability sub-routes (#overview, #gateway, #loop, #graph) land on
+  // the unified Observability workbench and open the matching secondary detail modal.
+  const OBS_MODAL_ROUTES = { gateway: "gateway", loop: "loop", graph: "graph" };
+  if (v === "overview" || OBS_MODAL_ROUTES[v]){
+    const modalSec = OBS_MODAL_ROUTES[v] || null;
+    history.replaceState(null, "", "#observability");
+    document.body.classList.remove("mode-chat");
+    if (typeof syncPrimaryNav === "function") syncPrimaryNav("observability");
+    if (typeof renderSubnav === "function") renderSubnav("observability", null);
+    if (typeof renderWorkspaces === "function") renderWorkspaces();
+    if (typeof renderChatWelcome === "function") renderChatWelcome();
+    document.getElementById("title").textContent = titles.observability;
+    if (activeView !== "observability" || !animating){
+      document.getElementById("view").innerHTML = VIEWS.observability(D, null);
+    }
+    activeView = "observability"; activeSub = null;
+    if (modalSec && typeof openObsModal === "function") openObsModal(modalSec);
+    return;
+  }
+  if (v === "observability" && sub && ["turns", "tools", "memory", "spend", "gateway", "loop", "graph"].includes(sub)){
+    document.body.classList.remove("mode-chat");
+    if (typeof syncPrimaryNav === "function") syncPrimaryNav("observability");
+    if (typeof renderSubnav === "function") renderSubnav("observability", null);
+    if (typeof renderWorkspaces === "function") renderWorkspaces();
+    if (typeof renderChatWelcome === "function") renderChatWelcome();
+    document.getElementById("title").textContent = titles.observability;
+    if (activeView !== "observability" || !animating){
+      document.getElementById("view").innerHTML = VIEWS.observability(D, null);
+    }
+    activeView = "observability"; activeSub = null;
+    history.replaceState(null, "", "#observability");
+    if (typeof openObsModal === "function") openObsModal(sub);
+    return;
+  }
   document.body.classList.toggle("mode-chat", isChatMode);
   const view = VIEWS[v] ? v : "overview";
   const subChanged = sub !== activeSub || view !== activeView;
@@ -68,7 +134,7 @@ function render(){
     activeView = "chat"; activeSub = null;
     if (typeof renderWorkspaces === "function") renderWorkspaces();
     if (typeof syncChatHeaderTitle === "function") syncChatHeaderTitle();
-    if (typeof updateInspector === "function") updateInspector();
+    if (typeof updateChatTelemetry === "function") updateChatTelemetry();
     if (typeof renderChatWelcome === "function") renderChatWelcome();
   } else {
     if (typeof syncPrimaryNav === "function") syncPrimaryNav(view);
@@ -76,11 +142,12 @@ function render(){
     if (typeof renderWorkspaces === "function") renderWorkspaces();
     // Remove a welcome card left in the dock by a previous #chat visit.
     if (typeof renderChatWelcome === "function") renderChatWelcome();
-    document.getElementById("title").textContent =
-      TITLES[`${view}/${effSub}`] || TITLES[view] || view[0].toUpperCase()+view.slice(1);
-    if (view === "overview" || view === "graph"){
+    document.getElementById("title").textContent = zh
+      ? (TITLES_ZH[`${view}/${effSub}`] || TITLES_ZH[view] || VIEW_NAMES_ZH[view] || view)
+      : (TITLES[`${view}/${effSub}`] || TITLES[view] || view[0].toUpperCase()+view.slice(1));
+    if (view === "overview" || view === "graph" || view === "observability"){
       // don't rebuild mid-animation or the glowing SVG gets wiped
-      if (activeView !== view || !animating){ document.getElementById("view").innerHTML = VIEWS[view](D); }
+      if (activeView !== view || !animating){ document.getElementById("view").innerHTML = VIEWS[view](D, sub); }
     } else if ((view === "memory" || view === "settings" || view === "database" || view === "compare" || view === "models" || view === "connections" || view === "judgment") && editing && !subChanged){
       // don't wipe an in-progress edit on the 5s refresh — but DO switch sub-tabs
       // ("judgment" is here for hover: rebuilding the table mid-hover destroys the
@@ -134,16 +201,16 @@ function deferBg(load){
 }
 let paused = false, pausedMsg = "";   // set by a "paused" reply; see handleNotOk
 function tickLive(){
-  if (!D) return;
+  const sub = document.getElementById("sub");
+  if (!sub || !D) return;
   if (paused){
-    // Keep showing the sentence a "paused" reply sent, not the live/updated
-    // line — this 1s tick has no fetch of its own, so it can't overwrite it.
-    document.getElementById("sub").innerHTML = `<span class="live paused">${esc(pausedMsg)}</span>`;
+    // Only surface the status line when a hosted container is paused.
+    sub.hidden = false;
+    sub.innerHTML = `<span class="live paused">${esc(pausedMsg)}</span>`;
     return;
   }
-  const ago = Math.round((Date.now()-lastFetch)/1000);
-  document.getElementById("sub").innerHTML =
-    `<span class="live"><span class="dot"></span>live</span> · updated ${ago}s ago · ${esc(D.home)}`;
+  sub.hidden = true;
+  if (sub.innerHTML) sub.innerHTML = "";
 }
 let dockRestored = false;
 async function restoreDock(background = false){
@@ -168,7 +235,9 @@ async function handleNotOk(res){
   try { body = await res.json(); } catch(e){ /* not JSON — nothing to read */ }
   if (body && body.code === "paused"){
     paused = true;
-    pausedMsg = body.error || "Paused. Send a message to wake it.";
+    pausedMsg = body.error || ((typeof langZh === "function" && langZh())
+      ? "已暂停。发一条消息唤醒它。"
+      : "Paused. Send a message to wake it.");
     stopTimers();
   }
   tickLive();
@@ -194,6 +263,8 @@ async function refresh(background = false){
     adoptServerLang(D);   // 中文: LINGXI_LANG=zh fills in when the browser has no preference
     resumeLive();   // a real reply: whatever paused us is over
     render(); tickLive();
+    if (typeof refreshSettingsModalIfOpen === "function") refreshSettingsModalIfOpen();
+    if (typeof refreshObsModalIfOpen === "function") refreshObsModalIfOpen();
     syncModelChip();  // keep the dock's model pill in sync with the active brain
     applyTele();      // reflect the stats on/off choice (default on)
     syncLiveView(background);   // live-update an opened conversation (e.g. new phone messages)
@@ -250,8 +321,11 @@ function wireChrome(){
   wireResizer("dock-resizer", "--dock-w", "dockW", true, 260, dockMax);
   if (btn) btn.onclick = () => {
     const c = rail.classList.toggle("collapsed");
+    const zh = typeof langZh === "function" && langZh();
     btn.setAttribute("aria-expanded", String(!c));
-    btn.setAttribute("aria-label", c ? "Expand the sidebar" : "Collapse the sidebar");
+    btn.setAttribute("aria-label", c
+      ? (zh ? "展开侧栏" : "Expand the sidebar")
+      : (zh ? "收起侧栏" : "Collapse the sidebar"));
     btn.innerHTML = c ? "&#8250;" : "&#8249;";
     // collapsed, the letter alone is on screen, so the name goes in the tooltip
     rail.querySelectorAll("a[data-v]").forEach(a => { a.title = c ? a.getAttribute("aria-label") : ""; });
@@ -266,13 +340,20 @@ function wireChrome(){
 // ("transcription failed [Errno …]"). WAV is trivially decodable server-side.
 let micCtx = null, micStream = null, micNode = null, micBuf = [], micOn = false;
 const micHint = (msg) => { const i = document.getElementById("dmsg");
-  if (i){ i.placeholder = msg; setTimeout(()=>{ i.placeholder = "Message Lingxi…"; }, 8000); } };
+  if (i){
+    i.placeholder = msg;
+    const restore = (typeof langZh === "function" && langZh()) ? "给 Lingxi 发消息…" : "Message Lingxi…";
+    setTimeout(()=>{ i.placeholder = restore; }, 8000);
+  } };
 
 async function toggleMic(){
+  const zh = typeof langZh === "function" && langZh();
   const btn = document.getElementById("mic");
   if (micOn){ await stopMic(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    micHint("voice needs a normal browser tab at localhost:7777 — not the IDE preview pane");
+    micHint(zh
+      ? "语音需要在普通浏览器标签页中打开 localhost:7777 —— 不支持 IDE 预览窗格"
+      : "voice needs a normal browser tab at localhost:7777 — not the IDE preview pane");
     return;
   }
   try {
@@ -286,13 +367,18 @@ async function toggleMic(){
     micOn = true; btn.classList.add("rec");
   } catch(e){
     console.warn("mic error:", e);
-    micHint(e && e.name === "NotAllowedError"
-      ? "mic blocked — click the lock icon in the address bar → allow Microphone → reload (macOS: also System Settings ▸ Privacy ▸ Microphone ▸ your browser)"
-      : "mic unavailable: " + (e && e.message || e));
+    micHint(zh
+      ? (e && e.name === "NotAllowedError"
+          ? "麦克风已被阻止 —— 点击地址栏的锁形图标 → 允许使用麦克风 → 刷新页面（macOS 还需在「系统设置 ▸ 隐私与安全性 ▸ 麦克风」中允许你的浏览器）"
+          : "麦克风不可用：" + (e && e.message || e))
+      : (e && e.name === "NotAllowedError"
+          ? "mic blocked — click the lock icon in the address bar → allow Microphone → reload (macOS: also System Settings ▸ Privacy ▸ Microphone ▸ your browser)"
+          : "mic unavailable: " + (e && e.message || e)));
   }
 }
 
 async function stopMic(){
+  const zh = typeof langZh === "function" && langZh();
   const btn = document.getElementById("mic"), input = document.getElementById("dmsg");
   micOn = false; btn.classList.remove("rec");
   try { micNode.disconnect(); } catch(e){}
@@ -300,14 +386,14 @@ async function stopMic(){
   const rate = micCtx.sampleRate;
   micCtx.close();
   const wav = encodeWAV(micBuf, rate);
-  const hold = input.placeholder; input.placeholder = "transcribing…";
+  const hold = input.placeholder; input.placeholder = zh ? "转写中…" : "transcribing…";
   let r; try { r = await (await fetch("/api/voice", {method:"POST", body:wav})).json(); }
   catch(e){ r = {error:String(e)}; }
   input.placeholder = hold;
   // Both branches set .value from code, and a textarea never resizes itself -
   // without autogrow a dictated sentence lands in a one-row box, which is the
   // sideways-scrolling bug all over again, reached through the mic.
-  if (r.error){ input.value = ""; autogrow(input); micHint("voice: " + r.error); return; }
+  if (r.error){ input.value = ""; autogrow(input); micHint((zh ? "语音：" : "voice: ") + r.error); return; }
   if (r.text){ input.value = r.text; autogrow(input); input.focus(); }
 }
 
@@ -356,7 +442,6 @@ applyTheme(currentTheme());
 watchSlots();
 watchI18n();   // 中文: translate the shell now and every node that appears later
 wireDock(); wireChrome(); wireMic();
-if (typeof applyInspectorPref === "function") applyInspectorPref();
 if (typeof wirePalette === "function") wirePalette();
 refresh().then(() => { if (window.lingxiDaemonMode && typeof resumeDaemonRun === "function") resumeDaemonRun(); });
 pollEvents();   // initial load: a real user action, no header

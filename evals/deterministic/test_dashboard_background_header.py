@@ -385,7 +385,7 @@ DECLARED_TIMERS = {
     # NETWORK_CALLERS and receives the captured flag
     ("main.js", "deferBg", "setTimeout"): {"() => load(bg)"},
     # the voice hint restoring its placeholder
-    ("main.js", "<top level>", "setTimeout"): {'()=>{ i.placeholder = "Message Lingxi…"; }'},
+    ("main.js", "<top level>", "setTimeout"): {'()=>{ i.placeholder = restore; }'},
     ("palette.js", "openPalette", "setTimeout"): {"() => { if (_palOpen) input.focus(); }"},
     # the two timer-driven polls, the reason this file exists
     ("main.js", "startTimers", "setInterval"): {"() => refresh(true)", "() => pollEvents(true)"},
@@ -400,7 +400,8 @@ DECLARED_TIMERS = {
     # release the object URL a download was pointed at. Both are chrome.
     ("render.js", "toast", "setTimeout"): {'() => el.classList.remove("on")'},
     ("render.js", "exportConversation", "setTimeout"): {"() => URL.revokeObjectURL(a.href)"},
-    # menu/copy-button chrome
+    # menu/popover/copy-button chrome
+    ("palette.js", "toggleChatTelePop", "setTimeout"): {'() => document.addEventListener("click", _chatTeleOutside)'},
     ("ui.js", "openMenu", "setTimeout"): {'() => document.addEventListener("click", _menuOutside)'},
     ("util.js", "copyCode", "setTimeout"):
         {'() => { btn.textContent = orig; btn.classList.remove("copied"); }'},

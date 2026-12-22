@@ -23,6 +23,11 @@ function rfNum(n){
   return String(Math.round(n));
 }
 function rfZh(){ return typeof langZh === "function" && langZh(); }
+// The gate's decision is one of two words the memory layer writes; show the
+// Chinese word in a Chinese label, and keep any unknown value verbatim.
+function rfGateWord(decision){
+  return decision === "retrieve" ? "检索" : decision === "skip" ? "跳过" : decision;
+}
 function rfFiniteNumber(value){
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string" && value.trim() !== ""){
@@ -191,6 +196,13 @@ function runFlowOnEvent(ev){
     const usage = (ev.usage && typeof ev.usage === "object") ? ev.usage : {};
     const inTok = rfFiniteNumber(usage.in);
     const outTok = rfFiniteNumber(usage.out);
+    const cacheRead = rfFiniteNumber(
+      usage.cache_read != null ? usage.cache_read
+        : (usage.cache_read_input_tokens != null ? usage.cache_read_input_tokens : usage.cached_tokens)
+    );
+    const cacheWrite = rfFiniteNumber(
+      usage.cache_creation != null ? usage.cache_creation : usage.cache_creation_input_tokens
+    );
     const stopReason = ev.stop_reason || (ev.final_answer ? "final" : "");
     const duration = rfFiniteNumber(ev.duration_ms);
     const ttft = rfFiniteNumber(ev.ttft_ms);
@@ -206,6 +218,8 @@ function runFlowOnEvent(ev){
       call.stop_reason = stopReason;
       call.in = inTok;
       call.out = outTok;
+      call.cache_read = cacheRead;
+      call.cache_write = cacheWrite;
       call.duration_ms = duration;
       call.ttft_ms = ttft;
       if (model) call.model = model;
@@ -215,6 +229,7 @@ function runFlowOnEvent(ev){
       call = {
         pending: false, iteration: iteration, model: model,
         stop_reason: stopReason, in: inTok, out: outTok,
+        cache_read: cacheRead, cache_write: cacheWrite,
         duration_ms: duration, ttft_ms: ttft,
         context_messages: ctx ? ctx.messages : null,
         context_chars: ctx ? ctx.chars : null,
@@ -267,7 +282,7 @@ function rfContextSvg(){
   const completed = calls.filter(c => c && !c.pending);
   const lastCall = calls[calls.length - 1] || null;
   const sizeSpan = lastCall && lastCall.context_chars != null
-    ? `<span class="rf-ctx-label">${rfZh() ? "最后发送：" : "last sent: "}${lastCall.context_messages != null ? lastCall.context_messages + (rfZh() ? " 条消息 · " : " messages · ") : ""}${rfNum(lastCall.context_chars)} ${rfZh() ? "字符（字符数，非 token 估算）" : "chars (characters, not a token estimate)"}</span>`
+    ? `<span class="rf-ctx-label">${rfZh() ? "最后发送：" : "last sent: "}${lastCall.context_messages != null ? lastCall.context_messages + (rfZh() ? " 条消息 · " : " messages · ") : ""}${rfNum(lastCall.context_chars)} ${rfZh() ? "字符（字符数，非 Token 估算）" : "chars (characters, not a token estimate)"}</span>`
     : "";
   if (!calls.length) return `<span class="meta">${rfZh() ? "尚无模型调用计数" : "no LLM call counted yet"}</span>`;
   if (!completed.length){
@@ -278,7 +293,7 @@ function rfContextSvg(){
   // so it must not appear as an unknown (or fake zero) data point.
   const values = completed.map(c => c.in == null ? null : c.in);
   const known = values.map((v, i) => ({ v: v, i: i })).filter(x => x.v != null);
-  if (!known.length) return `<span class="meta">${rfZh() ? "供应商未回报输入 token" : "provider did not report input tokens"}</span>` + sizeSpan;
+  if (!known.length) return `<span class="meta">${rfZh() ? "供应商未回报输入 Token" : "provider did not report input tokens"}</span>` + sizeSpan;
   const knownValues = known.map(x => x.v);
   const unknownCount = values.length - knownValues.length;
   const max = Math.max(1, ...knownValues);
@@ -307,7 +322,7 @@ function rfContextSvg(){
   const shown = values.map(v => v == null ? "?" : rfNum(v)).join(" → ");
   const suffix = unknownCount ? (rfZh() ? `，${unknownCount} 次未回报` : `, ${unknownCount} unknown`) : "";
   const label = rfZh()
-    ? `每次 LLM 调用的输入 token：${shown}${suffix}（共 ${values.length} 次）`
+    ? `每次 LLM 调用的输入 Token：${shown}${suffix}（共 ${values.length} 次）`
     : `input tokens by LLM call: ${shown}${suffix} (${values.length} calls)`;
   return `<svg class="rf-ctx-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${rfEsc(label)}" preserveAspectRatio="none">
     <title>${rfEsc(label)}</title>
@@ -334,8 +349,9 @@ function rfFields(){
   }[status];
   const routeName = RUNFLOW.route && (RUNFLOW.route.workflow || RUNFLOW.route.target);
   const routeSuffix = routeName ? (rfZh() ? ` · 路由 ${routeName}` : ` · route ${routeName}`) : "";
+  const gateWord = RUNFLOW.gate ? (rfZh() ? rfGateWord(RUNFLOW.gate.decision || "?") : (RUNFLOW.gate.decision || "?")) : "";
   const gateLine = (RUNFLOW.gate
-    ? `${rfZh() ? "记忆闸门" : "Memory gate"} · ${RUNFLOW.gate.decision || "?"}`
+    ? `${rfZh() ? "检索闸门" : "Memory gate"} · ${gateWord}`
     : (rfZh() ? "等待闸门决定" : "waiting for gate decision")) + routeSuffix;
   const failedTools = RUNFLOW.tools.filter(t => t.status === "denied" || t.status === "error").length;
   const toolSummary = RUNFLOW.tools.length
@@ -350,14 +366,18 @@ function rfFields(){
     : (flightToolText || (rfZh() ? "尚未调用工具" : "no tool call yet"));
   const model = RUNFLOW.model || (rfZh() ? "由完成事件回报" : "reported by done event");
   const latency = (RUNFLOW.latency_ms != null ? ` · ${(RUNFLOW.latency_ms / 1000).toFixed(1)}s` : "")
-    + (!RUNFLOW.active && RUNFLOW.iterations ? ` · ${RUNFLOW.iterations} ${rfZh() ? "轮" : "iter"}` : "");
+    + (!RUNFLOW.active && RUNFLOW.iterations ? ` · ${RUNFLOW.iterations} ${rfZh() ? "次迭代" : "iter"}` : "");
   let llmLine = "";
   if (RUNFLOW.active && lastLl && lastLl.pending){
     // A provisional call has started but has no result yet. It is counted as a
     // call in flight, never as a completed call or a token data point.
     llmLine = calls.length === 1
-      ? `first LLM call in flight #${lastLl.iteration != null ? lastLl.iteration : 1}`
-      : `${calls.length} call(s) · LLM #${lastLl.iteration != null ? lastLl.iteration : 1} in flight`;
+      ? (rfZh()
+          ? `首次 LLM 调用进行中 #${lastLl.iteration != null ? lastLl.iteration : 1}`
+          : `first LLM call in flight #${lastLl.iteration != null ? lastLl.iteration : 1}`)
+      : (rfZh()
+          ? `${calls.length} 次调用 · LLM #${lastLl.iteration != null ? lastLl.iteration : 1} 进行中`
+          : `${calls.length} call(s) · LLM #${lastLl.iteration != null ? lastLl.iteration : 1} in flight`);
   } else if (lastDone){
     llmLine = `${finished.length} ${rfZh() ? "次调用" : "call(s)"}${lastDone.stop_reason ? " · " + lastDone.stop_reason : ""}${lastDone.duration_ms != null ? " · " + lastDone.duration_ms + "ms" + (lastDone.ttft_ms != null ? (rfZh() ? " · 首字 " : " · first token ") + lastDone.ttft_ms + "ms" : "") : ""}`;
   } else if (calls.length){
@@ -370,7 +390,7 @@ function rfFields(){
 
 function runFlowInner(){
   const f = rfFields();
-  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
+  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入：" : "prompt: "}${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
   const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
     : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
   const streamOn = !!(RUNFLOW.active && RUNFLOW.stream);
@@ -379,10 +399,10 @@ function runFlowInner(){
   return `<div class="rf-head"><b>${rfZh() ? "实时运行链路" : "Live run flow"}</b>
       <span class="rf-status rf-${f.status}" id="rf-status" role="status" aria-live="polite" aria-atomic="true">${f.statusText}</span>
       <span class="meta" id="rf-headmeta">${rfEsc(RUNFLOW.gateway + f.latency)}</span></div>
-    <div class="meta rf-prompt" id="rf-prompt"${promptText ? "" : " hidden"}>${rfEsc(promptText)}</div>
-    <div class="meta rf-prompt" id="rf-reason"${reasonText ? "" : " hidden"}>${reasonText ? rfEsc((rfZh() ? "路由原因：" : "route reason: ") + reasonText.slice(0, 240)) : ""}</div>
+    <div class="meta rf-prompt" id="rf-prompt" data-i18n-skip${promptText ? "" : " hidden"}>${rfEsc(promptText)}</div>
+    <div class="meta rf-prompt" id="rf-reason" data-i18n-skip${reasonText ? "" : " hidden"}>${reasonText ? rfEsc((rfZh() ? "路由原因：" : "route reason: ") + reasonText.slice(0, 240)) : ""}</div>
     <div class="rf-grid">
-      <div class="rf-node" data-rf="gateway"><span class="meta">${rfZh() ? "入口" : "Gateway"}</span><b id="rf-gateway-b">${rfEsc(RUNFLOW.gateway)}</b><small id="rf-gate">${rfEsc(f.gateLine)}</small></div>
+      <div class="rf-node" data-rf="gateway"><span class="meta">${rfZh() ? "网关" : "Gateway"}</span><b id="rf-gateway-b" data-i18n-skip>${rfEsc(RUNFLOW.gateway)}</b><small id="rf-gate">${rfEsc(f.gateLine)}</small></div>
       <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" id="rf-arrow-1" aria-hidden="true"><i></i></div>
       <div class="rf-loop">
         <div class="rf-node" data-rf="llm"><span class="meta">${rfZh() ? "思考" : "Reason"}</span><b>LLM</b><small id="rf-llm">${rfEsc(f.llmLine)}</small></div>
@@ -390,11 +410,11 @@ function runFlowInner(){
         <div class="rf-node" data-rf="tools"><span class="meta">${rfZh() ? "行动" : "Act"}</span><b>${rfZh() ? "工具" : "Tools"}</b><small id="rf-tool">${rfEsc(f.toolLine)}</small></div>
       </div>
       <div class="rf-arrow ${RUNFLOW.active ? "rf-live" : ""}" id="rf-arrow-2" aria-hidden="true"><i></i></div>
-      <div class="rf-node" data-rf="provider"><span class="meta">${rfZh() ? "供应商 / 模型" : "Provider / model"}</span><b id="rf-model-b">${rfEsc(f.model)}</b><small>${rfZh() ? "来自事件回报，不猜测回退" : "from event records, no guessed fallback"}</small></div>
+      <div class="rf-node" data-rf="provider"><span class="meta">${rfZh() ? "供应商 / 模型" : "Provider / model"}</span><b id="rf-model-b" data-i18n-skip>${rfEsc(f.model)}</b><small>${rfZh() ? "来自事件回报，不猜测回退" : "from event records, no guessed fallback"}</small></div>
     </div>
     <div class="rf-context" id="rf-context" data-rf="context">${rfContextSvg()}</div>
     <div class="meta rf-foot">${rfZh() ? "每个数字来自本次运行的事件记录；窗口大小未知时不显示百分比。" : "Every number comes from this run's recorded events; no window percentage when the window size is unknown."}</div>
-    <div class="meta rf-error" id="rf-error"${errOn ? "" : " hidden"}>${errOn ? rfEsc(RUNFLOW.error) : ""}</div>
+    <div class="meta rf-error" id="rf-error" data-i18n-skip${errOn ? "" : " hidden"}>${errOn ? rfEsc(RUNFLOW.error) : ""}</div>
     <div class="rf-stream" id="rf-stream"${streamOn ? "" : " hidden"}><span class="meta">${rfZh() ? "回复流" : "reply stream"}</span><div class="r rf-stream-body" id="rf-stream-body">${streamOn ? renderMarkdown(RUNFLOW.stream) : ""}</div></div>
     <div class="rf-stream" id="rf-final"${finalOn ? "" : " hidden"}><span class="meta">${rfZh() ? "最终回复" : "final reply"}</span><div class="r" id="rf-final-body">${finalOn ? renderMarkdown(RUNFLOW.reply) : ""}</div></div>`;
 }
@@ -415,7 +435,7 @@ function runFlowPatch(){
   const st = q("rf-status");
   if (st){ const cls = "rf-status rf-" + f.status; if (st.className !== cls) st.className = cls; if (st.textContent !== f.statusText) st.textContent = f.statusText; }
   text("rf-headmeta", RUNFLOW.gateway + f.latency);
-  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入" : "prompt"}: ${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
+  const promptText = RUNFLOW.prompt ? `${rfZh() ? "输入：" : "prompt: "}${RUNFLOW.prompt.slice(0, 180)}${RUNFLOW.prompt.length > 180 ? "…" : ""}` : "";
   const pr = q("rf-prompt"); if (pr){ pr.hidden = !promptText; if (promptText) text("rf-prompt", promptText); else if (pr.textContent) pr.textContent = ""; }
   const reasonText = RUNFLOW.route && RUNFLOW.route.reason ? String(RUNFLOW.route.reason)
     : (RUNFLOW.gate && RUNFLOW.gate.reason ? String(RUNFLOW.gate.reason) : "");
@@ -470,8 +490,8 @@ function runFlowPatch(){
 function runFlowNotifyPeers(){
   try {
     if (typeof document !== "undefined" && document && document.body && document.body.classList
-        && document.body.classList.contains("mode-chat") && typeof updateInspector === "function"){
-      updateInspector();
+        && document.body.classList.contains("mode-chat") && typeof updateChatTelemetry === "function"){
+      updateChatTelemetry();
     }
   } catch (e) { /* one observer must not break the run card or the other observer */ }
   try {

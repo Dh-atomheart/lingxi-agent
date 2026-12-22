@@ -7,6 +7,11 @@
 // before the first paint, so a reader who chose dark never sees a light flash.
 const THEMES = ["system", "light", "dark"];
 const THEME_LABEL = {system: "Theme: following the system", light: "Theme: light", dark: "Theme: dark"};
+const THEME_LABEL_ZH = {system: "主题：跟随系统", light: "主题：浅色", dark: "主题：深色"};
+function themeLabel(t){
+  if (typeof langZh === "function" && langZh()) return THEME_LABEL_ZH[t] || THEME_LABEL[t];
+  return THEME_LABEL[t];
+}
 // The icon is the state (contrast, sun, moon), drawn at Memory's 16px / 1.5 stroke.
 const THEME_ICON = {
   system: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
@@ -22,13 +27,19 @@ function applyTheme(t){
   else document.documentElement.dataset.theme = t;
   const b = document.getElementById("theme-toggle");
   if (b){
-    b.setAttribute("aria-label", THEME_LABEL[t]);
-    b.title = THEME_LABEL[t];
+    const label = themeLabel(t);
+    b.setAttribute("aria-label", label);
+    b.title = label;
     b.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${THEME_ICON[t]}</svg>`;
   }
+  if (typeof syncSettingsThemeUI === "function") syncSettingsThemeUI(t);
+}
+function setTheme(t){
+  const next = THEMES.includes(t) ? t : "system";
+  try { localStorage.setItem("lingxi-theme", next); } catch (e) {}
+  applyTheme(next);
 }
 function cycleTheme(){
   const next = THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length];
-  try { localStorage.setItem("lingxi-theme", next); } catch (e) {}
-  applyTheme(next);
+  setTheme(next);
 }

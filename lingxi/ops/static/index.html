@@ -44,23 +44,14 @@
   </div>
   <div id="lx-workspaces" class="lx-workspaces" aria-label="Workspaces and threads"></div>
 
-  <a href="#settings" data-v="settings" data-short="S" aria-label="Settings" class="lx-nav-settings"><span class="lx-nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="lbl">Settings</span><span class="lx-settings-chev" aria-hidden="true">&#8250;</span></a>
-  <div class="lx-nav-footer">
-    <div class="r-bottom">
-      <!-- 中文/English. The label shows the language you would switch TO, which
-           is the only reading that needs no explanation. -->
-      <button id="lang-toggle" class="r-lang" onclick="toggleLang()"
-              aria-label="切换到中文">中文</button>
-      <button id="theme-toggle" onclick="cycleTheme()"></button>
-    </div>
-  </div>
+  <a href="#settings" data-v="settings" data-short="S" aria-label="Settings" class="lx-nav-settings" onclick="openSettingsModal('general');return false;"><span class="lx-nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="lbl">Settings</span><span class="lx-settings-chev" aria-hidden="true">&#8250;</span></a>
 </nav>
 <main>
   <header class="pagehead">
     <div class="ph-row"><h1 id="title">Overview</h1><div id="ph-actions" class="ph-actions"></div></div>
     <div class="ph-meta-row">
       <nav id="lx-subnav" class="lx-subnav" aria-label="Section views" hidden></nav>
-      <div class="sub" id="sub"></div>
+      <div class="sub" id="sub" hidden></div>
     </div>
   </header>
   <div id="view"></div>
@@ -75,9 +66,6 @@
       <span class="arch-status"></span>
     </div>
     <div class="sesshead">
-      <button class="btn btn-secondary btn-sm sessbtn lx-insp-toggle" id="lx-insp-toggle" type="button" onclick="toggleInspector()" title="Toggle inspector (Ctrl+I)" aria-label="Toggle inspector">Inspector</button>
-      <button class="btn btn-secondary btn-sm sessbtn" onclick="startWorkspaceChat()">+ New chat</button>
-      <button class="btn btn-secondary btn-sm sessbtn" onclick="toggleSessMenu(event)">History &#9662;</button>
       <button id="dock-close" title="Collapse chat">&rsaquo;</button>
     </div>
   </div>
@@ -94,7 +82,6 @@
         <div class="lx-comp-meta">
           <button class="modelchip" id="modelchip" onclick="toggleModelMenu(event)" title="Switch the model for this chat">&hellip;</button>
           <button type="button" class="lx-comp-pill" id="lx-ws-chip" onclick="toggleWorkspaceMenu(event)" title="Active workspace folder"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg><span id="lx-ws-chip-name">Workspace</span></button>
-          <button class="btn btn-secondary btn-sm sessbtn teletoggle" id="teletoggle" onclick="toggleTele()" title="Show/hide per-turn stats: gate decision, seconds, iterations, tools">stats</button>
           <button type="button" class="lx-comp-pill lx-comp-attach" onclick="toggleQuickInsertMenu(event)" title="Insert skill or quick action"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="lx-attach-lbl">Skills</span></button>
         </div>
         <div class="chatbar-actions">
@@ -106,13 +93,7 @@
       </div>
     </div>
   </div>
-</aside>
-<aside id="lx-inspector" class="lx-inspector" aria-label="Live inspector">
-  <div class="lx-insp-head">
-    <span class="lx-insp-heading">Inspector</span>
-    <button type="button" class="lx-insp-close" onclick="toggleInspector()" title="Hide inspector (Ctrl+I)" aria-label="Hide inspector">&rsaquo;</button>
-  </div>
-  <div id="lx-inspector-body" class="lx-insp-body"></div>
+  <div id="lx-chat-telemetry" class="lx-chat-telemetry" aria-label="Session telemetry"></div>
 </aside>
 <div id="lx-palette" class="lx-pal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Command palette" inert>
   <div class="lx-pal">
@@ -149,6 +130,7 @@
 <script src="/static/js/judgment.js"></script>
 <script src="/static/js/setup.js"></script>
 <script src="/static/js/memorychoice.js"></script>
+<script src="/static/js/settings-modal.js"></script>
 <script src="/static/js/dock.js"></script>
 <script src="/static/js/palette.js"></script>
 <script src="/static/js/main.js"></script></body></html>

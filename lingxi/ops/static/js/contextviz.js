@@ -117,17 +117,19 @@ function lxHeroFlowInner(){
   const gate = rf && rf.gate ? rf.gate : null;
   const model = (rf && rf.model) || (typeof D !== "undefined" && D && D.settings && D.settings.model) || "—";
   const runId = rf && rf.run_id ? rf.run_id.slice(0, 10) : "";
+  const gwName = zh && gw === "dashboard" ? "仪表盘" : gw;
+  const gateWord = d => zh ? ({retrieve: "检索", skip: "跳过"}[d] || d || "?") : (d || "?");
   const statusLabel = active
     ? (zh ? "实时" : "Live") + (runId ? ` · ${runId}` : "")
     : (rf && rf.error ? (zh ? "出错" : "Error") : (zh ? "空闲" : "Idle"));
 
   const llmMeta = llms.length
-    ? `LLM #${llms.length}${lastLl && lastLl.ttft_ms != null ? ` · TTFT ${lastLl.ttft_ms}ms` : (lastLl && lastLl.duration_ms != null ? ` · ${lastLl.duration_ms}ms` : "")}`
-    : (active && rf.inFlight && rf.inFlight.kind === "llm" ? `LLM #${rf.inFlight.iteration || 1}…` : (zh ? "等待调用" : "Idle"));
+    ? `${zh ? "模型" : "LLM"} #${llms.length}${lastLl && lastLl.ttft_ms != null ? ` · TTFT ${lastLl.ttft_ms}ms` : (lastLl && lastLl.duration_ms != null ? ` · ${lastLl.duration_ms}ms` : "")}`
+    : (active && rf.inFlight && rf.inFlight.kind === "llm" ? `${zh ? "模型" : "LLM"} #${rf.inFlight.iteration || 1}…` : (zh ? "空闲" : "Idle"));
   const toolMeta = tools.length
     ? `${tools.length} · ${(lastTool && lastTool.tool) || "tool"}${lastTool && lastTool.duration_ms != null ? ` · ${lastTool.duration_ms}ms` : ""}`
     : (active && rf.inFlight && rf.inFlight.kind === "tool" ? `${rf.inFlight.tool || "tool"}…` : (zh ? "无工具调用" : "No tools"));
-  const memMeta = gate ? `gate: ${gate.decision || "?"}` : (zh ? "等待检索闸门" : "Gate idle");
+  const memMeta = gate ? (zh ? `闸门：${gateWord(gate.decision)}` : `gate: ${gate.decision || "?"}`) : (zh ? "闸门空闲" : "Gate idle");
 
   const errCls = rf && rf.error ? " lx-hf-err" : "";
   const linkCls = active ? " live" : "";
@@ -144,25 +146,25 @@ function lxHeroFlowInner(){
     <div class="lx-hf-stage${errCls}">
       <div class="lx-hf-nodes">
         <div class="lx-hf-node${active && (stage === "gateway" || stage === "gate") ? " hot" : ""}">
-          <span class="lx-hf-k">Gateway</span>
-          <b>${_cvEsc(gw)}</b>
+          <span class="lx-hf-k">${zh ? "网关" : "Gateway"}</span>
+          <b>${_cvEsc(gwName)}</b>
           ${gatewaySmall}
         </div>
         <div class="lx-hf-link${linkCls}" aria-hidden="true"></div>
         <div class="lx-hf-node lx-hf-node-wide${active && (stage === "llm" || stage === "tool") ? " hot" : ""}">
-          <span class="lx-hf-k">Loop</span>
+          <span class="lx-hf-k">${zh ? "主循环" : "Loop"}</span>
           <b>${_cvEsc(llmMeta)}</b>
           <small>${_cvEsc(toolMeta)}</small>
         </div>
         <div class="lx-hf-link${linkCls}" aria-hidden="true"></div>
         <div class="lx-hf-node${active && stage === "gate" ? " hot" : ""}">
-          <span class="lx-hf-k">Memory</span>
+          <span class="lx-hf-k">${zh ? "记忆" : "Memory"}</span>
           <b>${_cvEsc(memMeta)}</b>
           ${memorySmall}
         </div>
         <div class="lx-hf-link${linkCls}" aria-hidden="true"></div>
         <div class="lx-hf-node${stage === "done" ? " hot" : ""}">
-          <span class="lx-hf-k">Provider</span>
+          <span class="lx-hf-k">${zh ? "供应商" : "Provider"}</span>
           <b>${_cvEsc(model)}</b>
           ${providerSmall ? `<small>${_cvEsc(providerSmall)}</small>` : ""}
         </div>
@@ -175,16 +177,24 @@ function lxContextCardInner(){
   const zh = _cvZh();
   const {layers, chars, countedIn} = _cvCurrentState();
   const badge = countedIn != null
-    ? `${zh ? "已计数" : "Counted"} · ${_cvNum(countedIn)} tok`
-    : (chars != null ? `${zh ? "估算" : "Estimated"} · ${_cvNum(chars)} chars` : (zh ? "暂无数据" : "No context yet"));
+    ? (zh ? `已计数 · ${_cvNum(countedIn)} Token` : `Counted · ${_cvNum(countedIn)} tok`)
+    : (chars != null ? (zh ? `估算 · ${_cvNum(chars)} 字符` : `Estimated · ${_cvNum(chars)} chars`) : (zh ? "暂无上下文" : "No context yet"));
 
-  const defs = [
-    {key: "system",  label: "system",  cls: "lx-seg-sys"},
-    {key: "tools",   label: "tools",   cls: "lx-seg-tools"},
-    {key: "memory",  label: "memory",  cls: "lx-seg-mem"},
-    {key: "results", label: "results", cls: "lx-seg-res"},
-    {key: "chat",    label: "chat",    cls: "lx-seg-chat"},
-  ];
+  const defs = zh
+    ? [
+        {key: "system",  label: "系统",     cls: "lx-seg-sys"},
+        {key: "tools",   label: "工具",     cls: "lx-seg-tools"},
+        {key: "memory",  label: "记忆",     cls: "lx-seg-mem"},
+        {key: "results", label: "结果", cls: "lx-seg-res"},
+        {key: "chat",    label: "对话",     cls: "lx-seg-chat"},
+      ]
+    : [
+        {key: "system",  label: "system",  cls: "lx-seg-sys"},
+        {key: "tools",   label: "tools",   cls: "lx-seg-tools"},
+        {key: "memory",  label: "memory",  cls: "lx-seg-mem"},
+        {key: "results", label: "results", cls: "lx-seg-res"},
+        {key: "chat",    label: "chat",    cls: "lx-seg-chat"},
+      ];
   const items = layers
     ? defs.map(d => ({...d, value: Math.max(0, Number(layers[d.key] || 0))})).filter(d => d.value > 0)
     : [];
@@ -198,7 +208,7 @@ function lxContextCardInner(){
       const col = idx % 50, row = Math.floor(idx / 50);
       return `<rect class="${c.cls}" x="${col * 8 + 1}" y="${row * 10 + 1}" width="6" height="8" rx="1"><title>${_cvEsc(c.label)}</title></rect>`;
     }).join("");
-    body = `<svg class="lx-grid400-svg" viewBox="0 0 400 80" role="img" aria-label="400-cell context breakdown">${rects}</svg>`;
+    body = `<svg class="lx-grid400-svg" viewBox="0 0 400 80" role="img" aria-label="${zh ? "400 格上下文窗口分布" : "400-cell context breakdown"}">${rects}</svg>`;
   } else {
     const rects = lxSquarify(items, 400, 88);
     const total = items.reduce((s, it) => s + it.value, 0);
@@ -206,11 +216,11 @@ function lxContextCardInner(){
       const pct = Math.round((r.value / total) * 100);
       return `<g>
         <rect class="lx-tm-rect ${r.cls}" x="${(r.x + 1).toFixed(1)}" y="${(r.y + 1).toFixed(1)}" width="${Math.max(2, r.w - 2).toFixed(1)}" height="${Math.max(2, r.h - 2).toFixed(1)}" rx="3">
-          <title>${_cvEsc(r.label)}: ${_cvNum(r.value)} chars (${pct}% of measured layers)</title>
+          <title>${zh ? `${_cvEsc(r.label)}：${_cvNum(r.value)} 字符（占已计量分层的 ${pct}%）` : `${_cvEsc(r.label)}: ${_cvNum(r.value)} chars (${pct}% of measured layers)`}</title>
         </rect>
       </g>`;
     }).join("");
-    body = `<svg class="lx-treemap-svg" viewBox="0 0 400 88" role="img" aria-label="Squarified context treemap">${svgRects}</svg>`;
+    body = `<svg class="lx-treemap-svg" viewBox="0 0 400 88" role="img" aria-label="${zh ? "上下文窗口瓦片图" : "Squarified context treemap"}">${svgRects}</svg>`;
   }
 
   const legend = items.length
@@ -222,9 +232,9 @@ function lxContextCardInner(){
       <div class="lx-card-title">${zh ? "上下文窗口分布" : "Context Breakdown"}</div>
       <div class="lx-cv-actions">
         <span class="lx-insp-pill">${_cvEsc(badge)}</span>
-        <div class="lx-seg-toggle" role="group" aria-label="Context view mode">
+        <div class="lx-seg-toggle" role="group" aria-label="${zh ? "上下文视图模式" : "Context view mode"}">
           <button type="button" class="${_cvMode === "treemap" ? "on" : ""}" aria-pressed="${_cvMode === "treemap" ? "true" : "false"}" onclick="setContextVizMode('treemap')">${zh ? "瓦片" : "Tiles"}</button>
-          <button type="button" class="${_cvMode === "grid400" ? "on" : ""}" aria-pressed="${_cvMode === "grid400" ? "true" : "false"}" onclick="setContextVizMode('grid400')">${zh ? "400格" : "400-cell"}</button>
+          <button type="button" class="${_cvMode === "grid400" ? "on" : ""}" aria-pressed="${_cvMode === "grid400" ? "true" : "false"}" onclick="setContextVizMode('grid400')">${zh ? "400 格" : "400-cell"}</button>
         </div>
       </div>
     </div>
@@ -237,20 +247,24 @@ function lxTrendCardInner(){
   const zh = _cvZh();
   const {rf, llms} = _cvCurrentState();
   let series = llms.map(l => l.in);
-  let unit = "tok";
-  let sourceLabel = zh ? "本次运行调用序列" : "Current run calls";
+  let unit = zh ? "Token" : "tok";
+  let sourceLabel = zh ? "本次运行的调用序列" : "Current run calls";
   if (!series.length && typeof OBS !== "undefined" && OBS && OBS.data && Array.isArray(OBS.data.turns)){
     series = OBS.data.turns.slice(0, 12).reverse().map(t => (t.tokens_in > 0 ? t.tokens_in : null));
-    sourceLabel = zh ? "近期回合输入 token" : "Recent turns input tokens";
+    sourceLabel = zh ? "近期轮次的输入 Token" : "Recent turns input tokens";
   }
   const known = series.map((v, i) => ({v, i})).filter(x => x.v != null && Number.isFinite(x.v));
   const trimmed = (rf && Array.isArray(rf.trimmed)) ? rf.trimmed : [];
   const trimSaved = trimmed.reduce((s, r) => s + Math.max(0, (r.before_chars || 0) - (r.after_chars || 0)), 0);
+  const reasonWord = r => zh ? ({shrink_seen: "裁剪已见结果", shrink_read: "裁剪已读结果", trim: "裁剪"}[r] || r) : r;
+  const reasons = trimmed.map(r => reasonWord(r.reason)).filter((v, i, a) => a.indexOf(v) === i);
   const trimNote = trimSaved > 0
-    ? `-${_cvNum(trimSaved)} chars trimmed (${trimmed.map(r => r.reason).filter((v, i, a) => a.indexOf(v) === i).join(", ")})`
+    ? (zh
+        ? `已裁剪 ${_cvNum(trimSaved)} 字符（${reasons.join("、")}）`
+        : `-${_cvNum(trimSaved)} chars trimmed (${reasons.join(", ")})`)
     : "";
 
-  let chart = `<div class="lx-cv-empty">${zh ? "尚无可用的跨请求 token 计数。" : "No reported input token counts yet."}</div>`;
+  let chart = `<div class="lx-cv-empty">${zh ? "尚无已上报的输入 Token 计数。" : "No reported input token counts yet."}</div>`;
   if (known.length){
     const w = 360, h = 88, pad = 8;
     const maxV = Math.max(1, ...known.map(x => x.v));
@@ -281,14 +295,15 @@ function lxTrendCardInner(){
     </div>
     ${chart}
     <div class="lx-cv-foot">
-      <span>${known.length ? `${zh ? "峰值" : "Peak"}: ${_cvNum(Math.max(...known.map(x => x.v)))} ${unit}` : "—"}</span>
+      <span>${known.length ? (zh ? `峰值：${_cvNum(Math.max(...known.map(x => x.v)))} ${unit}` : `Peak: ${_cvNum(Math.max(...known.map(x => x.v)))} ${unit}`) : "—"}</span>
       ${trimNote ? `<span>${_cvEsc(trimNote)}</span>` : ""}
     </div>
   `;
 }
 
 function lxObservabilityHero(){
-  return `<section class="lx-obs-hero" id="lx-context-viz" aria-label="Live routing and context observability">
+  const zh = _cvZh();
+  return `<section class="lx-obs-hero" id="lx-context-viz" aria-label="${zh ? "实时运行链路与上下文可观测性" : "Live routing and context observability"}">
     <div class="lx-hero-card" id="lx-hero-flow">${lxHeroFlowInner()}</div>
     <div class="lx-ctx-split">
       <div class="lx-hero-card" id="lx-hero-ctx">${lxContextCardInner()}</div>

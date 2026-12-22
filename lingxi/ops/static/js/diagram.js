@@ -1,171 +1,251 @@
-// lingxi dashboard — the architecture SVG (archSVG, byte-frozen except the LLM Ops panel, spec 016) + its live animation.
-// Split out of app.js: classic <script>, shared global scope (no build
-// step, no modules). Load order + rules: static/README.md.
+// lingxi dashboard — Interactive, data-driven Architecture Diagram + live stage animation.
+// Classic <script>, shared global scope (no build step, no modules).
 
-// --- Architecture: a calm live SVG that mirrors the whiteboard's structure
-// (Harness wraps the ephemeral run · Loop is a cycle · memory feeds up through
-// the gate · LLM Ops is a separate loop). Deliberately few arrows + lots of
-// air — the detail lives in each tab. Every node is live and clickable.
-// DO NOT rewrite this chart. The data-node/data-edge ids each box emits drive
-// the live animation via the STAGE map below — keep the two in sync.
-function archSVG(d){
-  const s = d.stats;
-  const box = (x,y,w,h,title,sub,view,cls="",nid="") =>
-    `<g class="node ${cls}" ${nid?`data-node="${nid}"`:""} ${view?`onclick="location.hash='${view}'"`:""}>
-       <rect class="bx" x="${x}" y="${y}" width="${w}" height="${h}" rx="9"/>
-       <text class="nt" x="${x+13}" y="${y+24}">${title}</text>
-       ${sub?`<text class="ns" x="${x+13}" y="${y+42}">${sub}</text>`:""}
-     </g>`;
-  const lbl = (x,y,t) => `<text class="grp" x="${x}" y="${y}">${t}</text>`;
-  const flow = (d2,cls="",eid="") => `<path class="flow ${cls}" ${eid?`data-edge="${eid}"`:""} d="${d2}"/>`;
-  const flowLbl = (x,y,t,anchor="start") => `<text class="fl" x="${x}" y="${y}" text-anchor="${anchor}">${t}</text>`;
-
-  return `<div style="overflow-x:auto"><svg viewBox="0 -16 1044 680" class="arch" role="img">
-    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0 0 L10 5 L0 10 z" class="head"/></marker></defs>
-
-    <!-- HARNESS container: everything runs on your laptop, including the
-         offline LLM Ops loop (tinted sub-panel) -->
-    <!-- border at y=10 so the arc's label at y=28 sits clear of the dashes -->
-    <rect class="container" x="12" y="10" width="1020" height="638" rx="16"/>
-    ${lbl(16,-2,"HARNESS — runs on your laptop · the turn inside is ephemeral")}
-
-    <!-- the turn: gateway → working memory → loop → reply -->
-    ${box(32,72,128,56,"Gateway","cli · voice · web","chat","","gateway")}
-    ${flow("M160 100 L192 100","","e-gw-wm")}
-    ${box(192,72,144,56,"Working memory","assembled per turn","memory/overview","","wm")}
-
-    <rect class="loopbox" x="370" y="56" width="168" height="166" rx="12"/>
-    ${lbl(384,48,"LOOP")}
-    ${box(384,72,140,50,"LLM agent","reason","loop","","llm")}
-    ${box(384,152,140,52,"Tools","create_event…","tools","","tools")}
-    ${flow("M448 122 L448 152")}${flow("M470 152 L470 122")}
-    ${flowLbl(456,141,"act")}
-    ${flow("M336 100 L370 100","","e-wm-loop")}
-    ${flow("M538 100 L558 106")}${flowLbl(542,93,"reply")}
-    ${box(558,84,104,52,"Reply","→ back to you","loop","","reply")}
-    <!-- The gateway is the door IN and OUT: the reply leaves through the very
-         gateway it arrived at (Telegram sends it, the CLI prints it, voice
-         speaks it, the dashboard streams it). A clean over-the-top arc. -->
-    <path class="flow" data-edge="e-reply-gw" d="M610 84 C610 40 596 34 566 34 L130 34 C104 34 96 44 96 72" marker-end="url(#arr)"/>
-    ${flowLbl(348,28,"reply, out the same gateway","middle")}
-    <!-- every turn is saved for consolidation: down a clear right lane,
-         then left into the consolidation box -->
-    <path class="flow dash" data-edge="e-reply-save" d="M650 136 C660 150 660 200 660 600 L430 600" marker-end="url(#arr)"/>
-    ${flowLbl(668,214,"save chats",'start')}
-
-    <!-- retrieval gate feeding working memory (the hero) -->
-    <path class="gate node" data-node="gate" onclick="location.hash='memory/overview'" d="M264 250 L340 296 L264 342 L188 296 Z"/>
-    <text class="nt" x="264" y="292" text-anchor="middle" style="pointer-events:none">Retrieval gate</text>
-    <text class="ns" x="264" y="310" text-anchor="middle" style="pointer-events:none">${s.gate_skips} skip · ${s.gate_retrieves} retrieve</text>
-    ${flow("M264 250 L264 128","dash","e-gate-wm")}${flowLbl(274,196,"only if needed")}
-
-    <!-- MEMORY: grouped section with a direct link from the gate to each pillar -->
-    ${lbl(40,404,"MEMORY — three pillars")}
-    <rect class="memgroup" x="28" y="414" width="600" height="128" rx="12"/>
-    ${flow("M148 452 L246 336","dash","e-gate-proc")}
-    ${flow("M340 452 L272 344","dash","e-gate-sem")}
-    ${flow("M542 452 L286 338","dash","e-gate-epi")}
-    ${flowLbl(356,392,"the gate reads all three",'middle')}
-    ${box(44,452,208,72,"Procedural","how to act · SKILL.md · "+d.skills.length+" skill(s)","memory/skills","","procedural")}
-    ${box(264,452,204,72,"Semantic · FTS5","durable facts · "+d.facts.length+" facts","memory/semantic","","semantic")}
-    ${box(480,452,132,72,"Episodic",d.episodes.length+" episodes","memory/episodic","","episodic")}
-
-    <!-- consolidation writes back into memory -->
-    ${box(44,576,384,52,"Consolidation · every "+d.consolidate_every+" exchanges",d.chat_pending+"/"+d.consolidate_every*2+" queued → distilled into facts","memory/consolidation","","consolidation")}
-    ${flow("M340 576 L340 528","","e-consol-sem")}${flowLbl(350,560,"distill")}
-
-    <!-- LLM OPS (spec 016): watch, judge, ship. Four boxes in the loop's
-         order, matching the sidebar's pages: Trace, Observability, Evals
-         (whose second line is the release gate's verdict) and Release, whose
-         arrow ends on the LOOP box, so the loop visibly closes. This panel
-         is the one part of the chart spec 016 allowed to change. -->
-    <rect class="container ops" x="736" y="40" width="280" height="372" rx="14"/>
-    ${lbl(752,64,"LLM OPS — watch, judge, ship")}
-    ${flowLbl(752,80,"observes each run · improves the agent",'start')}
-    <!-- every turn crosses the gap to feed the trace -->
-    <path class="flow" data-edge="e-reply-trace" d="M660 104 C700 100 726 100 752 106" marker-end="url(#arr)"/>
-    ${flowLbl(688,96,"each turn")}
-    ${box(752,92,250,50,"Trace",s.trace_files+" file(s) · always on","observability/turns","","trace")}
-    <path class="flow" data-edge="e-trace-observe" d="M878 142 L878 156" marker-end="url(#arr)"/>
-    ${box(752,156,250,50,"Observability",archObserveTabs(),"observability","","observe")}
-    <path class="flow" data-edge="e-observe-evals" d="M878 206 L878 220" marker-end="url(#arr)"/>
-    ${box(752,220,250,50,"Evals",archEvalsLine(d),"evals","","evals")}
-    <path class="flow" data-edge="e-evals-release" d="M878 270 L878 284" marker-end="url(#arr)"/>
-    ${box(752,284,250,50,"Release","new prompt · model · config","evals/release","","release")}
-    <!-- the return: Release ends on the LOOP box's right edge beside the
-         LLM agent, crossing the "save chats" lane once -->
-    <path class="flow dash" data-edge="e-release-loop" d="M752 309 L600 309 C572 309 560 296 560 270 L560 214 C560 198 552 190 538 190" marker-end="url(#arr)"/>
-    ${flowLbl(568,248,"new prompt",'start')}${flowLbl(568,261,"model · config",'start')}
-  </svg></div>`;
+function _archZh(){
+  return typeof langZh === "function" && langZh();
 }
 
-// The Observability box's second line: each word opens its own tab. A click
-// on a word stops there, so the box's own click (#observability) does not
-// run after it.
+function archSVG(d){
+  const zh = _archZh();
+  const s = (d && d.stats) || {gate_skips: 0, gate_retrieves: 0, trace_files: 0, tool_calls: 0, turns: 0};
+  const skillsN = (d && Array.isArray(d.skills)) ? d.skills.length : 0;
+  const factsN = (d && Array.isArray(d.facts)) ? d.facts.length : 0;
+  const epiN = (d && Array.isArray(d.episodes)) ? d.episodes.length : 0;
+  const toolCatalogN = (d && d.tools && Array.isArray(d.tools.catalog)) ? d.tools.catalog.length : 0;
+  const every = (d && d.consolidate_every) || 5;
+  const pending = (d && d.chat_pending) || 0;
+  const sessionsN = (d && Array.isArray(d.sessions)) ? d.sessions.length : 0;
+
+  const nodeCard = (x, y, w, h, title, sub, badge, onclickExpr, cls = "", nid = "") => `
+    <g class="node lx-an ${cls}" ${nid ? `data-node="${nid}"` : ""} ${onclickExpr ? `onclick="${onclickExpr}"` : ""}>
+      <rect class="bx lx-an-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="11"/>
+      <rect class="lx-an-bar" x="${x}" y="${y}" width="4" height="${h}" rx="2"/>
+      <text class="nt lx-an-title" x="${x + 16}" y="${y + 24}">${title}</text>
+      ${badge ? `<text class="lx-an-badge" x="${x + w - 12}" y="${y + 23}" text-anchor="end">${badge}</text>` : ""}
+      ${sub ? `<text class="ns lx-an-sub" x="${x + 16}" y="${y + 44}">${sub}</text>` : ""}
+    </g>`;
+
+  const groupLbl = (x, y, text) => `<text class="grp lx-an-grp" x="${x}" y="${y}">${text}</text>`;
+  const edge = (pathD, cls = "", eid = "") =>
+    `<path class="flow lx-ae ${cls}" ${eid ? `data-edge="${eid}"` : ""} d="${pathD}" marker-end="url(#lx-arr)"/>`;
+  const edgeLbl = (x, y, text, anchor = "start") =>
+    `<text class="fl lx-ae-lbl" x="${x}" y="${y}" text-anchor="${anchor}">${text}</text>`;
+
+  const gateTotal = (s.gate_skips || 0) + (s.gate_retrieves || 0);
+  const gateSub = `${s.gate_skips || 0} ${zh ? "跳过" : "skip"} · ${s.gate_retrieves || 0} ${zh ? "检索" : "retrieve"}`;
+  const consolPct = Math.min(100, Math.round((pending / Math.max(1, every * 2)) * 100));
+
+  return `
+  <div class="lx-arch-shell">
+    <div class="lx-arch-toolbar">
+      <div class="lx-arch-legend">
+        <span class="lx-arch-leg"><i class="lx-arch-dot lx-arch-dot-live"></i>${zh ? "实时事件流" : "Live event pulse"}</span>
+        <span class="lx-arch-leg"><i class="lx-arch-dot lx-arch-dot-mem"></i>${zh ? "按需记忆检索" : "Gated memory path"}</span>
+        <span class="lx-arch-leg"><i class="lx-arch-dot lx-arch-dot-ops"></i>${zh ? "可观测与评测闭环" : "Ops &amp; Evals feedback"}</span>
+      </div>
+      <div class="lx-arch-tools">
+        <span class="arch-status"></span>
+        ${typeof uiButton === "function"
+          ? uiButton(zh ? "工作流图" : "Graph workflows", {level: "secondary", size: "sm", onclick: "archOpenNode('graph','graph')"})
+          : `<button type="button" class="btn btn-secondary btn-sm" onclick="archOpenNode('graph','graph')">Graph workflows</button>`}
+        ${typeof uiButton === "function"
+          ? uiButton(zh ? "演示运行链路" : "Simulate flow", {level: "secondary", size: "sm", onclick: "archPreviewPulse()"})
+          : `<button type="button" class="btn btn-secondary btn-sm" onclick="archPreviewPulse()">Simulate flow</button>`}
+      </div>
+    </div>
+    <div class="lx-arch-canvas">
+      <svg viewBox="0 0 1060 616" class="arch lx-arch-svg" role="img" aria-label="${zh ? "灵犀系统动态架构图" : "Lingxi live architecture diagram"}">
+        <defs>
+          <marker id="lx-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0 1.2 L9 5 L0 8.8 z" class="head"/>
+          </marker>
+        </defs>
+
+        <!-- HARNESS CONTAINER -->
+        <rect class="container lx-an-zone" x="14" y="24" width="690" height="576" rx="16"/>
+        ${groupLbl(28, 46, zh ? "运行时 —— 本地执行 · 单轮即时装配" : "HARNESS — runs locally · ephemeral turn runtime")}
+
+        <!-- TOP EXECUTION PIPELINE: Gateway -> Working Memory -> Loop -> Reply -->
+        ${nodeCard(32, 78, 134, 62, zh ? "网关" : "Gateway", zh ? "桌面端 · 命令行 · 语音" : "desktop · cli · voice", `${sessionsN}`, "archOpenNode('gateway','gateway')", "lx-an-primary", "gateway")}
+        ${edge("M166 109 L196 109", "", "e-gw-wm")}
+        ${nodeCard(198, 78, 150, 62, zh ? "工作记忆" : "Working memory", zh ? "每轮动态装配" : "assembled per turn", "", "archOpenNode('memory','memory/overview')", "", "wm")}
+
+        <!-- LOOP GROUP -->
+        <rect class="loopbox lx-an-loop" x="374" y="64" width="182" height="176" rx="14"/>
+        ${groupLbl(388, 82, zh ? "主循环" : "LOOP")}
+        ${nodeCard(388, 92, 154, 58, zh ? "模型推理" : "LLM agent", zh ? "规划与思考" : "reason & plan", `${s.turns || 0}`, "archOpenNode('loop','loop')", "lx-an-accent", "llm")}
+        ${nodeCard(388, 168, 154, 58, zh ? "工具调用" : "Tools", zh ? "执行动作" : "act & invoke", `${toolCatalogN || s.tool_calls || 0}`, "archOpenNode('tools','tools')", "", "tools")}
+        ${edge("M452 150 L452 166", "lx-ae-loop", "")}
+        ${edge("M478 168 L478 152", "lx-ae-loop", "")}
+        ${edgeLbl(486, 162, zh ? "执行" : "act")}
+        ${edge("M348 109 L374 109", "", "e-wm-loop")}
+
+        <!-- REPLY -->
+        ${edge("M556 112 L578 112", "", "")}
+        ${nodeCard(580, 82, 108, 60, zh ? "最终回复" : "Reply", zh ? "流式返回" : "back to you", "", "archOpenNode('turns','loop')", "", "reply")}
+
+        <!-- Reply returns through the same Gateway -->
+        <path class="flow lx-ae lx-ae-return" data-edge="e-reply-gw" d="M634 82 C634 52 622 46 588 46 L132 46 C104 46 99 54 99 78" marker-end="url(#lx-arr)"/>
+        ${edgeLbl(366, 40, zh ? "经原渠道返回" : "reply out same gateway", "middle")}
+
+        <!-- Reply saved for consolidation -->
+        <path class="flow lx-ae dash" data-edge="e-reply-save" d="M666 142 C680 160 680 210 680 546 L466 546" marker-end="url(#lx-arr)"/>
+        ${edgeLbl(674, 290, zh ? "归档" : "save", "end")}
+
+        <!-- RETRIEVAL GATE (HERO DECISION) -->
+        <g class="gate node lx-an-gate" data-node="gate" onclick="archOpenNode('memory','memory/overview')">
+          <path class="lx-gate-diamond" d="M273 226 L360 274 L273 322 L186 274 Z"/>
+          <text class="nt lx-an-title" x="273" y="269" text-anchor="middle">${zh ? "检索闸门" : "Retrieval gate"}</text>
+          <text class="ns lx-an-sub" x="273" y="288" text-anchor="middle">${esc(gateSub)}</text>
+          ${gateTotal ? `<text class="lx-an-badge" x="273" y="305" text-anchor="middle">${zh ? `命中率 ${Math.round((s.gate_retrieves || 0) / gateTotal * 100)}%` : `${Math.round((s.gate_retrieves || 0) / gateTotal * 100)}% hit`}</text>` : ""}
+        </g>
+        ${edge("M273 226 L273 142", "dash", "e-gate-wm")}
+        ${edgeLbl(282, 188, zh ? "仅在需要时注入" : "only if needed")}
+
+        <!-- MEMORY THREE PILLARS -->
+        <rect class="memgroup lx-an-memzone" x="32" y="366" width="626" height="122" rx="14"/>
+        ${groupLbl(46, 388, zh ? "记忆 —— 三大支柱" : "MEMORY — three pillars")}
+        ${edge("M138 404 L244 310", "dash", "e-gate-proc")}
+        ${edge("M342 404 L278 322", "dash", "e-gate-sem")}
+        ${edge("M548 404 L302 310", "dash", "e-gate-epi")}
+        ${nodeCard(48, 404, 186, 68, zh ? "程序记忆" : "Procedural", zh ? "SKILL.md · 行动指南" : "SKILL.md · how to act", `${skillsN}`, "archOpenNode('memory','memory/skills')", "", "procedural")}
+        ${nodeCard(250, 404, 188, 68, zh ? "语义记忆 · FTS5" : "Semantic · FTS5", zh ? "长期稳定事实" : "durable facts", `${factsN}`, "archOpenNode('memory','memory/semantic')", "", "semantic")}
+        ${nodeCard(454, 404, 188, 68, zh ? "情景记忆" : "Episodic", zh ? "按日摘要沉淀" : "dated summaries", `${epiN}`, "archOpenNode('memory','memory/episodic')", "", "episodic")}
+
+        <!-- CONSOLIDATION -->
+        ${nodeCard(48, 514, 416, 64, zh ? `记忆整理 · 每 ${every} 轮` : `Consolidation · every ${every}`, `${pending}/${every * 2} ${zh ? "待整理" : "queued"} · ${consolPct}%`, `${pending}`, "archOpenNode('memory','memory/consolidation')", "", "consolidation")}
+        ${edge("M344 514 L344 474", "", "e-consol-sem")}
+        ${edgeLbl(354, 498, zh ? "提炼写入" : "distill")}
+
+        <!-- LLM OPS PANEL -->
+        <rect class="container ops lx-an-opszone" x="726" y="24" width="318" height="414" rx="16"/>
+        ${groupLbl(744, 50, zh ? "模型运维 —— 观测 · 评判 · 发布" : "LLM OPS — watch, judge, ship")}
+        ${edgeLbl(744, 68, zh ? "观测每轮运行 · 持续迭代系统" : "observes each run · improves the agent", "start")}
+        <path class="flow lx-ae" data-edge="e-reply-trace" d="M688 112 C710 112 720 112 744 112" marker-end="url(#lx-arr)"/>
+        ${nodeCard(744, 86, 282, 62, zh ? "追踪" : "Trace", zh ? `${s.trace_files || 0} 个文件 · 始终开启` : `${s.trace_files || 0} file(s) · always on`, `${s.trace_files || 0}`, "archOpenNode('turns','observability/turns')", "", "trace")}
+        <path class="flow lx-ae" data-edge="e-trace-observe" d="M885 148 L885 166" marker-end="url(#lx-arr)"/>
+        ${nodeCard(744, 168, 282, 62, zh ? "可观测性" : "Observability", archObserveTabs(), "", "location.hash='observability'", "lx-an-primary", "observe")}
+        <path class="flow lx-ae" data-edge="e-observe-evals" d="M885 230 L885 248" marker-end="url(#lx-arr)"/>
+        ${nodeCard(744, 250, 282, 62, zh ? "评测" : "Evals", archEvalsLine(d), "", "location.hash='evals'", "", "evals")}
+        <path class="flow lx-ae" data-edge="e-evals-release" d="M885 312 L885 330" marker-end="url(#lx-arr)"/>
+        ${nodeCard(744, 332, 282, 62, zh ? "发布迭代" : "Release", zh ? "新提示词 · 新模型 · 新配置" : "new prompt · model · config", "", "location.hash='evals/release'", "", "release")}
+        <path class="flow lx-ae dash" data-edge="e-release-loop" d="M744 363 L602 363 C578 363 568 352 568 328 L568 216 C568 202 562 196 556 196" marker-end="url(#lx-arr)"/>
+        ${edgeLbl(578, 290, zh ? "新提示词 · 新模型" : "prompt · model", "start")}
+      </svg>
+    </div>
+  </div>`;
+}
+
 function archObserveTabs(){
-  return [["turns","Turns"],["tools","Tools"],["memory","Memory"],["spend","Spend"]].map(([k, label]) =>
+  const zh = _archZh();
+  return [["turns", zh ? "轮次" : "Turns"], ["tools", zh ? "工具" : "Tools"],
+          ["memory", zh ? "记忆" : "Memory"], ["spend", zh ? "花费" : "Spend"]].map(([k, label]) =>
     `<tspan class="nlink" data-tab="${k}" onclick="archGo(event,'observability/${k}')">${label}</tspan>`).join(" · ");
 }
-function archGo(e, view){ e.stopPropagation(); location.hash = view; }
-// The Evals box's second line: the last release gate's verdict, led by
-// "your turns n/m" (spec 015) once the Observability data has loaded: n of
-// the last 7 days' graded turns passed every turn check.
-function archEvalsLine(d){
-  const r = d.eval_report;
-  const yt = typeof OBS !== "undefined" && OBS.data && ((OBS.data.evals || {}).your_turns || {})["7d"];
-  if (typeof OBS !== "undefined" && !OBS.data && !OBS.loading) deferBg(loadObservability);
-  if (yt && yt.turns_scored){
-    const gate = r ? `det ${esc(String(r.deterministic))} · judge ${esc(String(r.judge))}` : "run make gate";
-    return `your turns ${yt.turns_passed}/${yt.turns_scored} · ${gate}`;
+
+function archOpenNode(section, fallbackHash){
+  if (typeof openObsModal === "function"){
+    openObsModal(section, fallbackHash);
+    return;
   }
-  return r ? `release gate: det ${esc(String(r.deterministic))} · judge ${esc(String(r.judge))}` : "release gate: run make gate";
+  if (fallbackHash) location.hash = fallbackHash;
 }
 
-// ---- Live harness animation: light up the diagram as a turn flows through,
-// driven by the trace stream so ANY gateway (browser, phone, CLI) triggers it.
-// The node/edge ids below MUST match the data-node="…"/data-edge="…" ids that
-// archSVG emits above — change one, change the other (that's why both live in
-// this file). test_static_assets.py won't catch a mismatch here; the animation
-// just silently stops lighting a box.
+function archGo(e, view){
+  e.stopPropagation();
+  if (typeof view === "string" && view.startsWith("observability/") && typeof openObsModal === "function"){
+    openObsModal(view.slice("observability/".length), view);
+    return;
+  }
+  location.hash = view;
+}
+
+function archEvalsLine(d){
+  const zh = _archZh();
+  const r = d && d.eval_report;
+  const yt = typeof OBS !== "undefined" && OBS.data && ((OBS.data.evals || {}).your_turns || {})["7d"];
+  if (typeof OBS !== "undefined" && !OBS.data && !OBS.loading && typeof deferBg === "function") deferBg(loadObservability);
+  const word = v => zh
+    ? esc({pass:"通过", fail:"失败", skipped:"跳过", missing:"缺失"}[String(v)] || String(v))
+    : esc(String(v));
+  if (yt && yt.turns_scored){
+    if (!zh){
+      const gate = r ? `det ${esc(String(r.deterministic))} · judge ${esc(String(r.judge))}` : "run make gate";
+      return `your turns ${yt.turns_passed}/${yt.turns_scored} · ${gate}`;
+    }
+    const gate = r ? `确定性评测 ${word(r.deterministic)} · 模型评判 ${word(r.judge)}` : "运行 make gate";
+    return `你的轮次 ${yt.turns_passed}/${yt.turns_scored} · ${gate}`;
+  }
+  if (!zh){
+    return r ? `release gate: det ${esc(String(r.deterministic))} · judge ${esc(String(r.judge))}` : "release gate: run make gate";
+  }
+  return r ? `发布闸门：确定性评测 ${word(r.deterministic)} · 模型评判 ${word(r.judge)}` : "发布闸门：运行 make gate";
+}
+
+// Live harness animation: light up the diagram as a turn flows through.
 const STAGE = {
-  turn_start:    {nodes:["gateway","wm"],            edges:["e-gw-wm"],                 label:"message in"},
-  gate:          {nodes:["gate"],                    edges:["e-gate-wm"],               label:"retrieval gate"},
-  llm:           {nodes:["llm"],                     edges:["e-wm-loop"],               label:"agent reasons"},
-  tool:          {nodes:["tools"],                   edges:[],                          label:"tool runs"},
-  turn_end:      {nodes:["reply","trace"],           edges:["e-reply-trace","e-reply-save"], label:"reply"},
-  consolidation: {nodes:["consolidation","semantic"],edges:["e-consol-sem"],            label:"consolidating memory"},
+  turn_start:    {nodes:["gateway","wm"],             edges:["e-gw-wm"],                                   label:"message in"},
+  gate:          {nodes:["gate"],                     edges:["e-gate-wm"],                                 label:"retrieval gate"},
+  llm:           {nodes:["llm"],                      edges:["e-wm-loop"],                                 label:"agent reasons"},
+  tool:          {nodes:["tools"],                    edges:[],                                            label:"tool runs"},
+  turn_end:      {nodes:["reply","trace","observe"],  edges:["e-reply-gw","e-reply-trace","e-reply-save"], label:"reply & trace"},
+  consolidation: {nodes:["consolidation","semantic"], edges:["e-consol-sem"],                              label:"consolidating memory"},
 };
 let evCursor = null, evQueue = [], playing = false, animating = false;
 
 function hot(sel, cls, ms){
-  document.querySelectorAll(sel).forEach(el => {   // every diagram copy lights up
+  document.querySelectorAll(sel).forEach(el => {
     el.classList.add(cls);
     setTimeout(()=>el.classList.remove(cls), ms);
   });
 }
+
 function animateStage(ev){
-  if (GRAPH_KINDS.has(ev.type)) return animateGraphStage(ev);   // graph.js owns these
+  if (typeof GRAPH_KINDS !== "undefined" && GRAPH_KINDS.has(ev.type)) return animateGraphStage(ev);
   const spec = STAGE[ev.type];
   if (!spec || !document.querySelector(".arch")) return;
-  document.querySelectorAll(".arch-status").forEach(st => st.innerHTML = `<span class="live-dot"></span>${spec.label}`);
+  const zh = _archZh();
+  const labels = zh ? {
+    turn_start: "收到消息", gate: "检索闸门", llm: "智能体推理", tool: "工具执行",
+    turn_end: "回复并写入追踪", consolidation: "整理记忆",
+  } : {};
+  const label = zh ? (labels[ev.type] || spec.label) : spec.label;
+  document.querySelectorAll(".arch-status").forEach(st => st.innerHTML = `<span class="live-dot"></span>${label}`);
   spec.nodes.forEach(n => hot(`[data-node="${n}"]`, "hot", 1000));
   spec.edges.forEach(e => hot(`[data-edge="${e}"]`, "live", 1000));
-  if (ev.type==="gate" && ev.decision==="retrieve"){
-    ["procedural","semantic","episodic"].forEach(n => hot(`[data-node="${n}"]`,"hot",1000));
-    ["e-gate-proc","e-gate-sem","e-gate-epi"].forEach(e => hot(`[data-edge="${e}"]`,"live",1000));
+  if (ev.type === "gate" && ev.decision === "retrieve"){
+    ["procedural","semantic","episodic"].forEach(n => hot(`[data-node="${n}"]`, "hot", 1000));
+    ["e-gate-proc","e-gate-sem","e-gate-epi"].forEach(e => hot(`[data-edge="${e}"]`, "live", 1000));
   }
 }
+
+function archPreviewPulse(){
+  if (playing) return;
+  evQueue.push(
+    {type: "turn_start"},
+    {type: "gate", decision: "retrieve"},
+    {type: "llm"},
+    {type: "tool"},
+    {type: "turn_end"},
+    {type: "consolidation"},
+  );
+  playNext();
+}
+
 function playNext(){
-  if (!evQueue.length){ playing=false; animating=false;
-    document.querySelectorAll(".arch-status").forEach(st => st.innerHTML=""); return; }
+  if (!evQueue.length){
+    playing = false; animating = false;
+    document.querySelectorAll(".arch-status").forEach(st => st.innerHTML = "");
+    return;
+  }
   playing = true; animating = true;
   animateStage(evQueue.shift());
-  setTimeout(playNext, 620);   // stagger so stages light up in sequence
+  setTimeout(playNext, 620);
 }
+
 async function pollEvents(background = false){
-  try{
-    const r = await (await fetch("/api/events" + (evCursor==null?"":"?cursor="+evCursor),
+  try {
+    const r = await (await fetch("/api/events" + (evCursor == null ? "" : "?cursor=" + evCursor),
       background ? {headers: BG} : undefined)).json();
     if (evCursor != null && r.events.length){
       evQueue.push(...r.events);
@@ -174,4 +254,3 @@ async function pollEvents(background = false){
     evCursor = r.cursor;
   } catch(e){ /* server busy */ }
 }
-

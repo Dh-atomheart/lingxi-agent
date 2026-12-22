@@ -25,6 +25,7 @@ function mdInline(s){   // s is already HTML-escaped
     .replace(/`([^`]+?)`/g, "<code>$1</code>");
 }
 function renderMarkdown(text){
+  const zh = typeof langZh === "function" && langZh();
   const lines = esc(text).split(/\r?\n/);
   // The same lines unescaped, for the JSON in a report's fenced blocks. esc()
   // never adds or removes a line break, so the two line up index for index.
@@ -68,7 +69,7 @@ function renderMarkdown(text){
       const block = closed && /^lingxi-/.test(lang) ? reportBlock(lang, rawLines.slice(start, start + codeLines.length).join("\n")) : null;
       if (block){ out.push(block); continue; }
       const langLabel = lang ? `<span class="mdcode-lang">${lang}</span>` : "";
-      out.push(`<div class="mdcode"><div class="mdcode-head">${langLabel}${uiButton("Copy", {level: "tertiary", size: "sm", cls: "mdcode-copy", onclick: "copyCode(this)"})}</div><pre><code>${codeLines.join("\n")}</code></pre></div>`);
+      out.push(`<div class="mdcode"><div class="mdcode-head">${langLabel}${uiButton(zh ? "复制" : "Copy", {level: "tertiary", size: "sm", cls: "mdcode-copy", onclick: "copyCode(this)"})}</div><pre><code>${codeLines.join("\n")}</code></pre></div>`);
       continue;
     }
     if (/^\s*[-*_]{3,}\s*$/.test(l)){ out.push("<hr class='mdhr'>"); i++; continue; } // hr
@@ -86,7 +87,8 @@ function copyCode(btn){
   const code = btn.closest(".mdcode").querySelector("pre code");
   navigator.clipboard.writeText(code.textContent).then(() => {
     const orig = btn.textContent;
-    btn.textContent = "Copied!"; btn.classList.add("copied");
+    btn.textContent = (typeof langZh === "function" && langZh()) ? "已复制" : "Copied!";
+    btn.classList.add("copied");
     setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 2000);
   });
 }
@@ -94,7 +96,8 @@ function copyMsg(btn){
   const text = btn.getAttribute("data-text") || "";
   navigator.clipboard.writeText(text).then(() => {
     const orig = btn.textContent;
-    btn.textContent = "Copied!"; btn.classList.add("copied");
+    btn.textContent = (typeof langZh === "function" && langZh()) ? "已复制" : "Copied!";
+    btn.classList.add("copied");
     setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 2000);
   });
 }
@@ -110,7 +113,13 @@ let editing = false;
 async function postJSON(url, body, headers = {}){
   const res = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
   noteStatus(res.status);
-  return res.json();
+  const out = await res.json();
+  // User-correctable server errors are shown in toasts/alerts: localize the
+  // fixed shapes when the page is in Chinese mode. Arbitrary exception text
+  // survives after a localized prefix.
+  if (out && typeof out === "object" && typeof out.error === "string"
+      && typeof serverTextZh === "function") out.error = serverTextZh(out.error);
+  return out;
 }
 // Every chat call reports its HTTP status here (the helper above, sendChat and
 // the embedded chat's state read). Nobody listens on the dashboard; the
@@ -136,7 +145,9 @@ const gwTags = s => (s.sources||[]).map(src =>
 
 // "12 msg · 2026-07-26 21:56" — a session's size and when it last moved.
 const sessionMeta = s =>
-  `${s.messages} msg · ${esc((s.last_at||"").slice(0,16).replace("T"," "))}`;
+  (typeof langZh === "function" && langZh())
+    ? `${s.messages} 条消息 · ${esc((s.last_at||"").slice(0,16).replace("T"," "))}`
+    : `${s.messages} msg · ${esc((s.last_at||"").slice(0,16).replace("T"," "))}`;
 
 // One tool in a stage strip. Shared by the chat dock's harness strip
 // (render.js) and the arena's per-card strip (compare.js) — those two strips
@@ -145,7 +156,10 @@ const sessionMeta = s =>
 // call appears to be two different things.
 // Tool names run long (lingxi_memory_memory_search), and in a narrow chat dock the
 // badge is cut to fit, so the full name rides along as the hover title.
-const toolChip = name => uiBadge("tool · " + esc(name), "ok", "tool · " + name);
+const toolChip = name => {
+  const prefix = (typeof langZh === "function" && langZh()) ? "工具 · " : "tool · ";
+  return uiBadge(prefix + esc(name), "ok", prefix + name);
+};
 
 // --- data-slot: how Lingxi Memory's controls.css finds a control.
 //

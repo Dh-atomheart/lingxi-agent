@@ -5,9 +5,22 @@
 const money = n => "$" + (n < 0.01 ? n.toFixed(4) : n.toFixed(2));
 const secs = ms => ms==null ? "—" : (ms/1000).toFixed(1)+"s";
 
-const gateBadge = g => !g ? "" :
-  uiBadge("gate · " + esc(g.decision), g.decision === "retrieve" ? "live" : "neutral")
-  + `<span class="meta" style="margin:0">${esc(g.reason||"")}</span>`;
+// Chinese mode is a display concern only: the helpers below read the same
+// state and return the same ids/classes/handlers, with 简体中文 chrome.
+function _uiZh(){ return typeof langZh === "function" && langZh(); }
+// Gate decisions and graph routes are small closed vocabularies the harness
+// writes; show them in the reader's language instead of leaving a raw word in
+// the middle of a Chinese label. Unknown values pass through untouched.
+function _gateWord(d){ return d === "retrieve" ? "检索" : d === "skip" ? "跳过" : d; }
+function _routeWord(r){ return r === "quick" ? "快速" : r === "full" ? "完整" : r; }
+
+const gateBadge = g => {
+  if (!g) return "";
+  const zh = _uiZh();
+  return uiBadge((zh ? "闸门 · " : "gate · ") + esc(zh ? _gateWord(g.decision) : g.decision),
+      g.decision === "retrieve" ? "live" : "neutral")
+    + `<span class="meta" style="margin:0" data-i18n-skip>${esc(g.reason||"")}</span>`;
+};
 
 // Spec 009 C: what a tool call cost and who served it, when its result says
 // so. treg's call answers with cost_usd and endpoint_id, through the hosted
@@ -35,9 +48,12 @@ const toolsCost = tools => (tools || []).reduce((sum, x) => sum + ((toolCost(x) 
 function toolSummary(x){
   try {
     const out = JSON.parse(x.output);
-    if (out && Array.isArray(out.entries))
+    if (out && Array.isArray(out.entries)){
+      if (_uiZh())
+        return `${out.entries.length} 条记忆` + (x.read_first ? "，本轮开始前已读取" : "");
       return `${out.entries.length} ${out.entries.length === 1 ? "memory" : "memories"} found`
         + (x.read_first ? ", read before the turn" : "");
+    }
   } catch(e){ /* not JSON: the first sentence below */ }
   return x.summary;
 }
@@ -45,12 +61,13 @@ function toolSummary(x){
 // A tool call renders as a status row (dot + one-line summary); the raw output
 // hides behind a disclosure so an ugly osascript error never floods the page.
 const toolRow = x => {
+  const zh = _uiZh();
   const cost = toolCost(x), summary = toolSummary(x);
   return `<div class="tool ${x.status||"ok"}">
   <div class="tool-head"><span class="dot ${x.status||"ok"}"></span><code>${esc(x.tool)}</code>
-    ${summary?`<span style="color:var(--text-muted)">${esc(summary)}</span>`:""}
-    ${cost?`<span class="tool-cost">${money(cost.usd)}${cost.provider?` · ${esc(cost.provider)}`:""}</span>`:""}</div>
-  ${x.output!==undefined?`<details><summary>args &amp; raw output</summary>
+    ${summary?`<span style="color:var(--text-muted)" data-i18n-skip>${esc(summary)}</span>`:""}
+    ${cost?`<span class="tool-cost" data-i18n-skip>${money(cost.usd)}${cost.provider?` · ${esc(cost.provider)}`:""}</span>`:""}</div>
+  ${x.output!==undefined?`<details><summary>${zh ? "参数与原始输出" : "args &amp; raw output"}</summary>
     <pre>${esc(x.tool)}(${esc(JSON.stringify(x.args,null,1))})\n\n${esc(x.output)}</pre>
   </details>`:""}
 </div>`;
@@ -80,17 +97,23 @@ function histItem(m){
   return {role:"lingxi", reply, historical:true};
 }
 
-const turnCard = t => uiCard(`
-  <div class="u">${esc(t.user_message)}</div>
+const turnCard = t => {
+  const zh = _uiZh();
+  return uiCard(`
+  <div class="u" data-i18n-skip>${esc(t.user_message)}</div>
   <div class="meta" style="margin-top:var(--spacing)">${gateBadge(t.gate)}</div>
   ${(t.tools||[]).map(toolRow).join("")}
   <div class="r">${renderMarkdown(t.reply)}</div>
-  <div class="meta">${esc((t.ts||"").replace("T"," ").slice(0,19))} · ${secs(t.latency_ms)} · ${t.iterations??"?"} iter · ${money(t.cost||0)}${t.consolidation?` · consolidated ${t.consolidation.new_facts} fact(s)`:""}</div>`);
+  <div class="meta">${esc((t.ts||"").replace("T"," ").slice(0,19))} · ${secs(t.latency_ms)} · ${t.iterations??"?"} ${zh ? "次迭代" : "iter"} · ${money(t.cost||0)}${t.consolidation?` · ${zh ? `已整理 ${t.consolidation.new_facts} 条事实` : `consolidated ${t.consolidation.new_facts} fact(s)`}`:""}</div>`);
+};
 
 // The reply's copy button. It sits inside the card, and CSS shows it only
 // while the card is hovered (.card:hover .msg-copy).
-const msgCopy = text => uiButton("Copy", {level: "tertiary", size: "sm", cls: "msg-copy",
-  onclick: "copyMsg(this)", title: "Copy reply", attrs: `data-text="${esc(text)}"`});
+const msgCopy = text => {
+  const zh = _uiZh();
+  return uiButton(zh ? "复制" : "Copy", {level: "tertiary", size: "sm", cls: "msg-copy",
+    onclick: "copyMsg(this)", title: zh ? "复制回复" : "Copy reply", attrs: `data-text="${esc(text)}"`});
+};
 
 // uiTable takes rows as arrays of cell HTML. A row may still arrive as a
 // "<tr><td>…</td></tr>" string; parse it into its cells (a <td class> is kept
@@ -102,7 +125,7 @@ const rowCells = r => {
   return [...t.content.querySelectorAll("td")].map(td =>
     td.className ? `<span class="${td.className}">${td.innerHTML}</span>` : td.innerHTML);
 };
-const table = (heads, rows) => uiTable(heads, rows.map(rowCells), {empty: "nothing here yet"});
+const table = (heads, rows) => uiTable(heads, rows.map(rowCells), {empty: _uiZh() ? "暂无内容" : "nothing here yet"});
 
 // Two figures over a thin bar in the chart ramp. Shared by the retrieval gate
 // (skip / retrieve) and the graph panel (quick / full); a and b are counts.
@@ -120,12 +143,17 @@ function splitFigures(aLabel, a, bLabel, b, ofText){
 }
 
 const gateSplit = s => {
+  const zh = _uiZh();
   const tot = s.gate_skips + s.gate_retrieves;
-  const figs = splitFigures("Skip", s.gate_skips, "Retrieve", s.gate_retrieves, `of ${tot} turns`);
+  const figs = zh
+    ? splitFigures("跳过", s.gate_skips, "检索", s.gate_retrieves, `共 ${tot} 轮`)
+    : splitFigures("Skip", s.gate_skips, "Retrieve", s.gate_retrieves, `of ${tot} turns`);
   if (!tot)
-    return figs + `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">no turns yet — send a message and the gate starts deciding</div>`;
+    return figs + `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">${zh ? "还没有对话 —— 发一条消息，闸门就开始判断" : "no turns yet — send a message and the gate starts deciding"}</div>`;
   const skipPct = Math.round(s.gate_skips/tot*100);
-  return figs + `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">the retrieval gate skipped memory on ${skipPct}% of turns — that's latency and bias saved</div>`;
+  return figs + `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">${zh
+    ? `检索闸门在 ${skipPct}% 的轮次中跳过了记忆 —— 省下了延迟，也少了偏差`
+    : `the retrieval gate skipped memory on ${skipPct}% of turns — that's latency and bias saved`}</div>`;
 };
 
 // --- Chat gateway: type here, watch the harness run (turns kept in memory)
@@ -136,6 +164,7 @@ const CHAT = [];
 // every stage is done and the strip carries the .tele class (hidden by the
 // stats toggle). (.stages is flexbox, so inter-span whitespace is irrelevant.)
 function stagesRow(t, live){
+  const zh = _uiZh();
   // A stage that is running is "live", a finished one "ok", one not reached yet "neutral".
   const gateVariant = live && !t.gate ? "live" : "ok";
   const replyVariant = live ? (t.stream ? "live" : "neutral") : "ok";
@@ -143,22 +172,25 @@ function stagesRow(t, live){
   // graph chip first — the front door. A quick graph turn has NO gate stage
   // (memory retrieval never ran), so the gate chip is honest and disappears.
   const graph = (t.graph && t.graph.route)
-    ? uiBadge("graph · " + esc(t.graph.route), "ok") : "";
+    ? uiBadge((zh ? "工作流 · " : "graph · ") + esc(zh ? _routeWord(t.graph.route) : t.graph.route), "ok") : "";
   const gate = (t.graph && t.graph.route === "quick") ? ""
-    : uiBadge(`gate${t.gate?` · ${esc(t.gate.decision)}`:""}`, gateVariant);
+    : uiBadge(zh
+        ? `闸门${t.gate && t.gate.decision ? ` · ${esc(_gateWord(t.gate.decision))}` : ""}`
+        : `gate${t.gate?` · ${esc(t.gate.decision)}`:""}`, gateVariant);
   return `<div class="stages${live?"":" tele"}">`
-    + graph + gate + tools + uiBadge("reply", replyVariant) + `</div>`;
+    + graph + gate + tools + uiBadge(zh ? "回复" : "reply", replyVariant) + `</div>`;
 }
 // The per-turn telemetry footer: seconds · iterations · model · what the
 // turn's tools cost (spec 009 C, when any said) · consolidation. A turn with
 // a receipt (spec 011) keeps only seconds and iterations here: the receipt
 // line below it says the model, the costs and what memory kept.
 const teleFooter = t => {
-  if (t.receipt) return `<div class="meta tele">${secs(t.latency_ms)} · ${t.iterations??"?"} iter</div>`;
+  const zh = _uiZh();
+  if (t.receipt) return `<div class="meta tele">${secs(t.latency_ms)} · ${t.iterations??"?"} ${zh ? "次迭代" : "iter"}</div>`;
   const spent = toolsCost(t.tools);
-  return `<div class="meta tele">${secs(t.latency_ms)} · ${t.iterations??"?"} iter${
-    t.model?` · ${esc(t.model)}`:""}${spent > 0 ? ` · tools ${money(spent)}` : ""}${
-    t.consolidation?` · consolidated ${t.consolidation.new_facts} fact(s)`:""}</div>`;
+  return `<div class="meta tele">${secs(t.latency_ms)} · ${t.iterations??"?"} ${zh ? "次迭代" : "iter"}${
+    t.model?` · <span data-i18n-skip>${esc(t.model)}</span>`:""}${spent > 0 ? ` · ${zh ? "工具" : "tools"} ${money(spent)}` : ""}${
+    t.consolidation?` · ${zh ? `已整理 ${t.consolidation.new_facts} 条事实` : `consolidated ${t.consolidation.new_facts} fact(s)`}`:""}</div>`;
 };
 
 // --- What a turn saved, drawn in the chat itself.
@@ -169,22 +201,31 @@ const teleFooter = t => {
 // site (or to nothing) is worse than the title and the summary it already
 // shows. If you run a memory server with a web UI, this is the one place to
 // link to it.
-const reportCard = r => !r ? "" : `<div class="report-card">
-  <div class="report-kicker">Report saved</div>
-  <div class="report-title">${esc(r.title || "Research report")}</div>
-  ${(r.summary||[]).length ? `<ul class="mdlist">${r.summary.slice(0, 3).map(b => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
+const reportCard = r => {
+  if (!r) return "";
+  const zh = _uiZh();
+  return `<div class="report-card">
+  <div class="report-kicker">${zh ? "报告已保存" : "Report saved"}</div>
+  <div class="report-title" data-i18n-skip>${esc(r.title || (zh ? "研究报告" : "Research report"))}</div>
+  ${(r.summary||[]).length ? `<ul class="mdlist" data-i18n-skip>${r.summary.slice(0, 3).map(b => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
 </div>`;
+};
 
 // Spec 009 A: what the company brain already knew, read before a research
 // turn: each memory with the date it was saved. A report
 // reads as its title and first Summary line, a fact as its prose: brain.py
 // builds both, never a raw window into a report's Sources block.
-const usedLabel = u => u.report
-  ? `Report${u.title ? ` "${u.title}"` : ""}${u.text ? `: ${u.text}` : ""}`
-  : (u.text || "Memory");
+const usedLabel = u => {
+  if (_uiZh()) return u.report
+    ? `报告${u.title ? `「${u.title}」` : ""}${u.text ? `：${u.text}` : ""}`
+    : (u.text || "记忆");
+  return u.report
+    ? `Report${u.title ? ` "${u.title}"` : ""}${u.text ? `: ${u.text}` : ""}`
+    : (u.text || "Memory");
+};
 const usedList = used => !(used || []).length ? "" : `<div class="kept">
-  <div class="report-kicker">Used from memory</div>
-  <ul class="mdlist">${used.map(u => {
+  <div class="report-kicker">${_uiZh() ? "从记忆中读取" : "Used from memory"}</div>
+  <ul class="mdlist" data-i18n-skip>${used.map(u => {
     const label = usedLabel(u);
     const short = label.length > 160 ? label.slice(0, 159) + "\u2026" : label;
     return `<li>${u.created_at ? `<span class="meta">${esc(u.created_at)}</span> ` : ""}${u.id
@@ -198,6 +239,10 @@ const usedList = used => !(used || []).length ? "" : `<div class="kept">
 // rather than claiming it was kept there. The agent sends it again later.
 function keptNote(missed, total){
   if (!missed) return "";
+  if (_uiZh()){
+    const which = missed === total ? "这些事实" : `其中 ${missed} 条（共 ${total} 条）`;
+    return `<p class="kept-note">Lingxi Memory 未响应，因此本机先保存${which}，下次保存记忆时会重新发送。</p>`;
+  }
   const which = missed === total ? "these facts" : `${missed} of these ${total} facts`;
   return `<p class="kept-note">Lingxi Memory did not answer, so this agent keeps ${which} on its own `
     + `and sends them again the next time it saves memory.</p>`;
@@ -205,10 +250,11 @@ function keptNote(missed, total){
 function keptList(c){
   const kept = (c && c.kept) || [];
   if (!kept.length) return "";
+  const zh = _uiZh();
   const missed = kept.filter(k => k.sent === false).length;
   return `<div class="kept${missed ? " kept-failed" : ""}">
-  <div class="report-kicker">${missed === kept.length ? "Kept on this agent only" : "Kept in memory"}</div>
-  <ul class="mdlist">${kept.map(k => `<li>${k.memory_id && memoryUrl(k.memory_id)
+  <div class="report-kicker">${missed === kept.length ? (zh ? "仅保存在本机" : "Kept on this agent only") : (zh ? "已写入记忆" : "Kept in memory")}</div>
+  <ul class="mdlist" data-i18n-skip>${kept.map(k => `<li>${k.memory_id && memoryUrl(k.memory_id)
     ? `<a href="${esc(memoryUrl(k.memory_id))}" target="_blank" rel="noopener noreferrer">${esc(k.content)}</a>`
     : esc(k.content)}</li>`).join("")}</ul>
   ${keptNote(missed, kept.length)}
@@ -217,7 +263,8 @@ function keptList(c){
 // The receipt's word for kept facts, with how many Lingxi Memory did not take.
 function keptSaid(kept){
   const missed = kept.filter(k => k.sent === false).length;
-  return missed ? `, ${missed} on this agent only` : "";
+  if (!missed) return "";
+  return _uiZh() ? `，其中 ${missed} 条仅保存在本机` : `, ${missed} on this agent only`;
 }
 
 // --- Spec 011: the turn receipt, one quiet line under every reply.
@@ -249,65 +296,88 @@ const receiptLink = (label, href) =>
 // The four parts of the collapsed line, as plain text. A part with nothing
 // to say is left out rather than printed as zero.
 function receiptParts(r){
+  const zh = _uiZh();
   const m = r.model || {}, mem = r.memory || {}, tools = r.tools || [];
-  const parts = [`${m.id || "model"} · ${receiptK(m.in || 0)} in / ${receiptK(m.out || 0)} out · ${
-    receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`];
+  const parts = [zh
+    ? `${m.id || "模型"} · 输入 ${receiptK(m.in || 0)} / 输出 ${receiptK(m.out || 0)} · ${
+        receiptUsd(m.usd || 0)}${m.estimate ? "（估算）" : ""}`
+    : `${m.id || "model"} · ${receiptK(m.in || 0)} in / ${receiptK(m.out || 0)} out · ${
+        receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`];
   const priced = tools.filter(x => typeof x.usd === "number");
   if (priced.length){
-    const label = priced.every(x => x.tool.startsWith("treg")) ? "treg" : "paid tools";
+    const label = priced.every(x => x.tool.startsWith("treg")) ? "treg" : (zh ? "付费工具" : "paid tools");
     parts.push(`${label} ${priced.length} · ${receiptUsd(priced.reduce((a, x) => a + x.usd, 0))}`);
-  } else if (tools.length) parts.push(`tools ${tools.length}`);
+  } else if (tools.length) parts.push(`${zh ? "工具" : "tools"} ${tools.length}`);
   const said = [];
-  if (mem.used) said.push(`${mem.used} used`);
-  else if ((mem.searches || []).length) said.push(`searched ${mem.searches.length}`);
-  if ((mem.kept || []).length) said.push(`${mem.kept.length} kept${keptSaid(mem.kept)}`);
-  if (mem.report) said.push("report saved");
-  if (said.length) parts.push("memory " + said.join(" · "));
+  if (mem.used) said.push(zh ? `使用 ${mem.used} 条` : `${mem.used} used`);
+  else if ((mem.searches || []).length) said.push(zh ? `检索 ${mem.searches.length} 次` : `searched ${mem.searches.length}`);
+  if ((mem.kept || []).length) said.push(zh
+    ? `保存 ${mem.kept.length} 条${keptSaid(mem.kept)}`
+    : `${mem.kept.length} kept${keptSaid(mem.kept)}`);
+  if (mem.report) said.push(zh ? "报告已保存" : "report saved");
+  if (said.length) parts.push((zh ? "记忆：" : "memory ") + said.join(" · "));
   parts.push(receiptUsd(r.total_usd || 0)
-    + (typeof r.credits === "number" ? ` · ${receiptN(r.credits)} credits` : ""));
+    + (typeof r.credits === "number" ? ` · ${receiptN(r.credits)} ${zh ? "点额度" : "credits"}` : ""));
   return parts;
 }
 // The expanded view: one row per lens and the total.
 function receiptRows(r){
+  const zh = _uiZh();
   const m = r.model || {}, mem = r.memory || {}, label = t => `<span class="receipt-label">${t}</span>`;
   const calls = m.calls || [], loop = calls.filter(c => c.kind === "loop").reduce((a, c) => a + c.n, 0);
   const small = calls.filter(c => c.kind !== "loop").reduce((a, c) => a + c.n, 0);
-  const rows = [[label("Model"), esc(`${m.id || "model"} · ${loop} loop${small ? ` + ${small} small` : ""} call${
-    loop + small === 1 ? "" : "s"} · ${receiptN(m.in || 0)} in / ${receiptN(m.out || 0)} out · ${
-    receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`)]];
+  const callsText = zh
+    ? `主循环 ${loop} 次${small ? ` + 小模型 ${small} 次` : ""}`
+    : `${loop} loop${small ? ` + ${small} small` : ""} call${loop + small === 1 ? "" : "s"}`;
+  const tokensText = zh
+    ? `${receiptN(m.in || 0)} 输入 / ${receiptN(m.out || 0)} 输出 · ${
+        receiptUsd(m.usd || 0)}${m.estimate ? "（估算）" : ""}`
+    : `${receiptN(m.in || 0)} in / ${receiptN(m.out || 0)} out · ${
+        receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`;
+  const rows = [[label(zh ? "模型" : "Model"), esc(`${m.id || (zh ? "模型" : "model")} · ${callsText} · ${tokensText}`)]];
   if ((r.tools || []).length)
-    rows.push([label("Tools"), r.tools.map(x => esc(
+    rows.push([label(zh ? "工具" : "Tools"), r.tools.map(x => esc(
       [x.tool, x.provider, typeof x.usd === "number" ? receiptUsd(x.usd) : ""].filter(Boolean).join(" ")
-      + (x.status === "error" ? " (failed)" : ""))).join(" · ")]);
+      + (x.status === "error" ? (zh ? "（失败）" : " (failed)") : ""))).join(" · ")]);
   const searches = mem.searches || [], kept = mem.kept || [], said = [];
   if (searches.length){
     const found = searches.reduce((a, x) => a + (x.found || 0), 0);
     const traced = searches.find(x => x.trace_id);
-    said.push(`searched ${searches.length} (${found} found, ${
-      receiptLink("Matches", matchesUrl(traced ? traced.trace_id : ""))})`);
+    said.push(zh
+      ? `检索 ${searches.length} 次（找到 ${found} 条，${
+          receiptLink("匹配", matchesUrl(traced ? traced.trace_id : ""))}）`
+      : `searched ${searches.length} (${found} found, ${
+          receiptLink("Matches", matchesUrl(traced ? traced.trace_id : ""))})`);
   }
-  if (mem.used) said.push(`used ${mem.used}`);
+  if (mem.used) said.push(zh ? `使用 ${mem.used} 条` : `used ${mem.used}`);
   if (kept.length){
     const ids = kept.filter(k => k.memory_id);
     said.push((ids.length && memoryUrl(ids[0].memory_id)
-      ? `kept ${kept.length} (${ids.map((k, i) =>
-          receiptLink(String(i + 1), memoryUrl(k.memory_id))).join(", ")})`
-      : `kept ${kept.length}`)
+      ? (zh
+          ? `保存 ${kept.length} 条（${ids.map((k, i) =>
+              receiptLink(String(i + 1), memoryUrl(k.memory_id))).join("、")}）`
+          : `kept ${kept.length} (${ids.map((k, i) =>
+              receiptLink(String(i + 1), memoryUrl(k.memory_id))).join(", ")})`)
+      : (zh ? `保存 ${kept.length} 条` : `kept ${kept.length}`))
       + esc(keptSaid(kept)));
   }
   if (mem.report) said.push(memoryUrl(mem.report)
-    ? receiptLink("report saved", memoryUrl(mem.report)) : "report saved");
-  if (said.length) rows.push([label("Memory"), said.join(" · ")]);
-  rows.push([label("Total"), esc(receiptUsd(r.total_usd || 0)
-    + (typeof r.credits === "number" ? ` · ${receiptN(r.credits)} credits` : ""))]);
+    ? receiptLink(zh ? "报告已保存" : "report saved", memoryUrl(mem.report)) : (zh ? "报告已保存" : "report saved"));
+  if (said.length) rows.push([label(zh ? "记忆" : "Memory"), said.join(" · ")]);
+  rows.push([label(zh ? "总计" : "Total"), esc(receiptUsd(r.total_usd || 0)
+    + (typeof r.credits === "number" ? ` · ${receiptN(r.credits)} ${zh ? "点额度" : "credits"}` : ""))]);
   return rows;
 }
-const receiptBlock = r => !r ? "" : `<div class="receipt">
+const receiptBlock = r => {
+  if (!r) return "";
+  const zh = _uiZh();
+  return `<div class="receipt">
   ${uiButton(receiptParts(r).map(esc).join(`<span class="receipt-gap" aria-hidden="true">|</span>`),
     {level: "tertiary", size: "sm", cls: "receipt-line", onclick: "toggleReceipt(this)",
-     title: "What this turn did and cost", attrs: 'aria-expanded="false"'})}
-  <div class="receipt-detail" hidden>${uiTable(["", "This turn"], receiptRows(r))}</div>
+     title: zh ? "本轮做了什么、花了多少" : "What this turn did and cost", attrs: 'aria-expanded="false"'})}
+  <div class="receipt-detail" hidden>${uiTable(["", zh ? "本轮" : "This turn"], receiptRows(r))}</div>
 </div>`;
+};
 // Open or close one card's receipt. Not remembered: the next redraw of the
 // chat closes it again.
 function toggleReceipt(btn){
@@ -316,11 +386,15 @@ function toggleReceipt(btn){
   if (btn.nextElementSibling) btn.nextElementSibling.hidden = !open;
 }
 
-const chatTurnCard = t => uiCard(`
+const chatTurnCard = t => {
+  const zh = _uiZh();
+  return uiCard(`
   ${msgCopy(t.reply)}
   ${(t.gate||t.graph)?`${stagesRow(t, false)}
-    <div class="meta tele" style="margin:0 0 calc(var(--spacing) * 1.5)">${esc((t.gate&&t.gate.reason)||(t.graph&&t.graph.reason)||"")}</div>`:""}
-  ${t.slot?`<div class="meta tele" style="margin:0 0 calc(var(--spacing) * 1.5)">Jev kept ${esc(String(t.slot.kept))} of ${esc(String(t.slot.total))} memories</div>`:""}
+    <div class="meta tele" style="margin:0 0 calc(var(--spacing) * 1.5)" data-i18n-skip>${esc((t.gate&&t.gate.reason)||(t.graph&&t.graph.reason)||"")}</div>`:""}
+  ${t.slot?`<div class="meta tele" style="margin:0 0 calc(var(--spacing) * 1.5)">${zh
+      ? `Jev 保留了 ${esc(String(t.slot.kept))} / ${esc(String(t.slot.total))} 条记忆`
+      : `Jev kept ${esc(String(t.slot.kept))} of ${esc(String(t.slot.total))} memories`}</div>`:""}
   ${nodesRow(t)}
   ${(t.tools||[]).length?`<div class="tele">${(t.tools||[]).map(toolRow).join("")}</div>`:""}
   <div class="r" style="margin-top:var(--space-2)">${renderMarkdown(t.reply)}</div>
@@ -329,7 +403,8 @@ const chatTurnCard = t => uiCard(`
   ${keptList(t.consolidation)}
   ${teleFooter(t)}
   ${receiptBlock(t.receipt)}
-  ${(t.notices || []).map(n => `<div class="meta plugin-notice">${esc(n)}</div>`).join("")}`, {cls: "reply"});
+  ${(t.notices || []).map(n => `<div class="meta plugin-notice" data-i18n-skip>${esc(n)}</div>`).join("")}`, {cls: "reply"});
+};
 
 // While a turn runs we stream it live: stages light up as the harness reaches
 // them, and the reply text appears token by token (with a blinking caret).
@@ -342,20 +417,25 @@ const nodesRow = m => {
     const s = m.nodes[n];
     const variant = s.status === "running" ? "live" : s.status === "error" ? "bad" : "value";
     const suffix = s.status === "running" ? "" : s.ms != null ? ` ${s.ms}ms` : "";
-    return uiBadge(esc(n) + suffix, variant);
+    // A workflow node id is data; protect it if a graph happens to name one
+    // after a catalog key (e.g. a node called "Settings").
+    return uiBadge(`<span data-i18n-skip>${esc(n)}</span>` + suffix, variant);
   }).join("") + `</div>`;
 };
 
-const streamingCard = m => uiCard(`
+const streamingCard = m => {
+  const zh = _uiZh();
+  return uiCard(`
   ${stagesRow(m, true)}
   ${nodesRow(m)}
-  ${m.gate&&m.gate.reason?`<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${esc(m.gate.reason)}</div>`:""}
+  ${m.gate&&m.gate.reason?`<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)" data-i18n-skip>${esc(m.gate.reason)}</div>`:""}
   ${(m.tools||[]).map(toolRow).join("")}
   ${reportCard(m.report)}
-  ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${langZh() ? "正在取消：本回合将在模型返回后结束，期间工具、记忆与计费仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
+  ${m.cancelling ? `<div class="meta" style="margin:0 0 calc(var(--spacing) * 1.5)">${zh ? "正在取消：本回合将在模型返回后结束，期间工具、记忆与计费仍可能完成" : "Cancelling: this turn finishes first; tools, memory and billing may still complete"}</div>` : ""}
   ${m.stream
      ? `<div class="r" style="margin-top:var(--space-2)">${renderMarkdown(m.stream)}<span class="caret"></span></div>`
-      : `<div class="meta" style="margin:0">thinking&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}s`:""}</div>`}`, {cls: "reply"});
+      : `<div class="meta" style="margin:0">${zh ? "思考中" : "thinking"}&hellip;${m.started?` ${Math.round((Date.now()-m.started)/1000)}${zh ? " 秒" : "s"}`:""}</div>`}`, {cls: "reply"});
+};
 
 // Messages loaded from history (a switched/opened conversation) have no live
 // latency/iteration data.
@@ -385,6 +465,7 @@ function syncChatLogs(){
 
 // One streamed harness event updates the live card in place.
 function applyStreamEvent(pending, ev){
+  const zh = _uiZh();
   // Graph events arrive here too when a workflow is called from the chat box.
   // The trace poller animates the chart either way, but it runs every 450ms
   // and stages play on a 620ms stagger — going straight to graphLive() means
@@ -417,7 +498,7 @@ function applyStreamEvent(pending, ev){
     pending.stream = "";   // a new assistant turn begins after the tool result
   } else if (ev.kind === "done"){
     pending.pending = false; pending.stream = "";
-    if (ev.error) pending.reply = "Error: " + ev.error;
+    if (ev.error) pending.reply = (zh ? "出错：" : "Error: ") + ev.error;
     else Object.assign(pending, ev, {report: ev.report || pending.report,
                                      consolidation: ev.consolidation || pending.consolidation});
     // reply, tools, gate, iterations, latency_ms, consolidation, report
@@ -450,6 +531,7 @@ const tellWatchers = ev => turnWatchers.forEach(w => { try { w(ev); } catch(e){}
 // conversation is active, so sendChat waits for it to settle before posting.
 let sessionChange = null;
 async function sendChat(fromInput){
+  const zh = _uiZh();
   const input = fromInput || document.getElementById("msg") || document.getElementById("dmsg");
   const text = (input && input.value || "").trim();
   if (!text) return;
@@ -521,16 +603,18 @@ async function sendChat(fromInput){
     }
     }
   } catch(e){
-    Object.assign(pending, {pending:false, reply: isAbort(e) ? "（已停止）" : "Error: " + e});
+    Object.assign(pending, {pending:false, reply: isAbort(e) ? (zh ? "（已停止）" : "Stopped.")
+      : (zh ? "出错：" : "Error: ") + e});
   }
   clearInterval(ticker);
   if (pending.pending) pending.pending = false;   // stream ended without a 'done'
   // A daemon run's terminal event already ended the flow card. Legacy abort /
   // thrown error / EOF without a done event must not leave it "running".
   if (typeof runFlowEnd === "function"){
-    const why = pending.reply && /^Error:/.test(pending.reply) ? pending.reply
-      : (pending.reply === "（已停止）" || pending.reply === "Cancellation requested." || pending.reply === "（已请求取消）" || pending.reply === "（正在取消…）" ? "stopped"
-      : (!pending.reply ? "stream ended without a reply" : undefined));
+    const stoppedReplies = ["Stopped.", "（已停止）", "Cancellation requested.", "（已请求取消）", "（正在取消…）"];
+    const why = pending.reply && /^(Error:|出错：)/.test(pending.reply) ? pending.reply
+      : (stoppedReplies.includes(pending.reply) ? "stopped"
+      : (!pending.reply ? (zh ? "流已结束，但没有收到回复" : "stream ended without a reply") : undefined));
     runFlowEnd(why ? {error: why} : {reply: pending.reply || ""});
   }
   daemonRunId = null;
@@ -563,6 +647,7 @@ function setStreaming(pending){
   stop.onclick = pending ? stopTurn : null;
 }
 function stopTurn(){
+  const zh = _uiZh();
   const pending = CHAT.find(m => m.pending);
   if (window.lingxiDaemonMode){
     if (daemonRunId && typeof runCancel === "function"){
@@ -571,7 +656,7 @@ function stopTurn(){
       // stay honest and keep reading until the terminal event.
       runCancel(daemonRunId);
       if (pending) pending.cancelling = true;
-      toast(typeof langZh === "function" && langZh()
+      toast(zh
         ? "已请求取消：本回合会在模型返回后结束，期间工具、记忆与计费仍可能完成"
         : "Cancellation requested: this turn finishes first; tools and memory may still complete.");
       syncChatLogs();
@@ -583,7 +668,7 @@ function stopTurn(){
     turnAbort = null;
     if (pending){
       pending.pending = false;
-      pending.reply = (typeof langZh === "function" && langZh()) ? "（已请求取消）" : "Cancellation requested.";
+      pending.reply = zh ? "（已请求取消）" : "Cancellation requested.";
     }
     setStreaming(null);
     syncChatLogs();
@@ -594,7 +679,7 @@ function stopTurn(){
   turnAbort = null;
   if (pending){
     pending.pending = false;
-    pending.reply = "（已停止）";
+    pending.reply = zh ? "（已停止）" : "Stopped.";
   }
   setStreaming(null);
   syncChatLogs();
@@ -605,7 +690,7 @@ function stopTurn(){
 // are dropped on purpose — their argument blobs belong in the trace, not in a
 // note someone is going to paste to a colleague.
 function conversationMarkdown(){
-  const who = langZh() ? "你" : "You";
+  const who = _uiZh() ? "你" : "You";
   const parts = [];
   for (const m of CHAT){
     if (m.role === "user")
@@ -619,7 +704,7 @@ async function copyConversation(){
   if (!CHAT.length) return;
   try {
     await navigator.clipboard.writeText(md);
-    toast(langZh() ? "已复制整段对话" : "Conversation copied");
+    toast(_uiZh() ? "已复制整段对话" : "Conversation copied");
   } catch(e){
     exportConversation();   // clipboard blocked (not a secure origin): download instead
   }
@@ -633,7 +718,7 @@ function exportConversation(){
   a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(langZh() ? "已导出为 Markdown" : "Saved as Markdown");
+  toast(_uiZh() ? "已导出为 Markdown" : "Saved as Markdown");
 }
 // A one-line confirmation at the bottom of the dock — the only feedback a
 // silent clipboard call can give, and this app has nowhere else to put it.

@@ -38,6 +38,18 @@ function savedDaemonRun(){
   try { return JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null"); } catch(e){ return null; }
 }
 
+// A terminal run without its own error text falls back to the protocol status;
+// show the reader a Chinese word for the statuses the daemon defines instead of
+// leaving that word inside a Chinese error line. Unknown statuses stay raw.
+function runStatusLabel(status){
+  const zh = typeof langZh === "function" && langZh();
+  if (!zh) return status;
+  return ({
+    queued: "排队中", running: "运行中", done: "已完成", error: "运行出错",
+    interrupted: "运行被中断", cancelled: "运行已取消",
+  }[status] || status);
+}
+
 function maybeNotifyRun(run){
   if (!run || !window.lingxiDaemonMode || typeof document === "undefined" || !document.hidden) return;
   // The user asked to cancel this run: never announce it as a ready reply.
@@ -158,6 +170,7 @@ async function runStartTurn(text, pending, signal){
 // applyStreamEvent the legacy SSE path uses. Reconnect is just calling this
 // again with a later cursor; every event carries its monotonically increasing seq.
 async function runConsume(runId, pending, signal){
+  const zh = typeof langZh === "function" && langZh();
   let after = 0;
   let sawDone = false;
   for (;;){
@@ -168,11 +181,11 @@ async function runConsume(runId, pending, signal){
       if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
         if (!sawDone){
           if (ev.kind === "run_cancelled"){
-            const doneEv = {kind: "done", reply: (typeof langZh === "function" && langZh()) ? "（已取消）" : "Cancelled."};
+            const doneEv = {kind: "done", reply: zh ? "（已取消）" : "Cancelled."};
             applyStreamEvent(pending, doneEv);
             if (typeof tellWatchers === "function") tellWatchers(doneEv);
           } else {
-            const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)};
+            const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? (zh ? "运行被中断。" : "Run was interrupted.") : ev.kind)};
             applyStreamEvent(pending, doneEv);
             if (typeof tellWatchers === "function") tellWatchers(doneEv);
           }
@@ -187,7 +200,7 @@ async function runConsume(runId, pending, signal){
     }
     if (batch.run && batch.run.terminal){
       if (!sawDone){
-        const doneEv = {kind: "done", error: batch.run.error || batch.run.status};
+        const doneEv = {kind: "done", error: batch.run.error || runStatusLabel(batch.run.status)};
         applyStreamEvent(pending, doneEv);
         if (typeof tellWatchers === "function") tellWatchers(doneEv);
       }
@@ -246,7 +259,8 @@ async function resumeDaemonRun(){
       terminal = !!(end && end.terminal);
     } catch(e){
       if (!isAbort(e)){
-        const why = "Error: " + ((e && e.message) || String(e));
+        const why = ((typeof langZh === "function" && langZh()) ? "出错：" : "Error: ")
+          + ((e && e.message) || String(e));
         Object.assign(pending, {pending: false, reply: why});
         if (typeof runFlowEnd === "function") runFlowEnd({error: why});
       }
@@ -310,7 +324,8 @@ async function resumeDaemonRun(){
               applyStreamEvent(pending, doneEv);
               if (typeof tellWatchers === "function") tellWatchers(doneEv);
             } else {
-              const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted" ? "Run was interrupted." : ev.kind)};
+              const doneEv = {kind: "done", error: ev.error || (ev.kind === "run_interrupted"
+                ? ((typeof langZh === "function" && langZh()) ? "运行被中断。" : "Run was interrupted.") : ev.kind)};
               applyStreamEvent(pending, doneEv);
               if (typeof tellWatchers === "function") tellWatchers(doneEv);
             }
@@ -323,13 +338,15 @@ async function resumeDaemonRun(){
         }
       }
       if (pending.pending){
-        const doneEv = {kind: "done", error: run.error || "run " + run.status};
+        const doneEv = {kind: "done", error: run.error || ((typeof langZh === "function" && langZh())
+          ? "运行状态：" + runStatusLabel(run.status) : "run " + run.status)};
         applyStreamEvent(pending, doneEv);
         if (typeof tellWatchers === "function") tellWatchers(doneEv);
       }
       if (typeof maybeNotifyRun === "function") maybeNotifyRun(run);
     } catch(e){
-      const why = "Error: " + ((e && e.message) || String(e));
+      const why = ((typeof langZh === "function" && langZh()) ? "出错：" : "Error: ")
+        + ((e && e.message) || String(e));
       Object.assign(pending, {pending: false, reply: why});
       if (typeof runFlowEnd === "function") runFlowEnd({error: why});
     }

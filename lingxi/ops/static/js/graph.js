@@ -26,6 +26,7 @@ function graphLayout(wf){
 }
 
 function graphSVG(wf, opts = {}){
+  const zh = typeof langZh === "function" && langZh();
   const {cols} = graphLayout(wf);
   const kinds = Object.fromEntries(wf.nodes.map(n => [n.name, n.kind]));
   const W = 168, H = 52, GX = 74, GY = 22, PAD = 14;
@@ -45,13 +46,17 @@ function graphSVG(wf, opts = {}){
   // network) — what tool nodes share is that NO MODEL RUNS. And "small model"
   // was true of triage's classify and false of gather's synthesize, which uses
   // the main one; the kind alone does not know which, so do not claim.
-  const SUB = {llm: "one model call", agent: "THE loop, as a node", tool: "code, no model", fn: ""};
+  const SUB = zh
+    ? {llm: "一次模型调用", agent: "整个主循环作为一个节点", tool: "纯代码，不调模型", fn: ""}
+    : {llm: "one model call", agent: "THE loop, as a node", tool: "code, no model", fn: ""};
   const nodeBox = n => {
     const p = pos[n];
-    if (n === "START" || n === "END")
+    if (n === "START" || n === "END"){
+      const label = zh ? (n === "START" ? "开始" : "结束") : n;
       return `<g class="node" data-node="${nid(n)}">
         <rect class="bx" x="${p.x + W/2 - 34}" y="${p.y + H/2 - 15}" width="68" height="30" rx="15"/>
-        <text class="nt" x="${p.x + W/2}" y="${p.y + H/2 + 5}" text-anchor="middle" style="font-size:var(--text-xs)">${n}</text></g>`;
+        <text class="nt" x="${p.x + W/2}" y="${p.y + H/2 + 5}" text-anchor="middle" style="font-size:var(--text-xs)">${label}</text></g>`;
+    }
     const sub = SUB[kinds[n]] || "";
     return `<g class="node" data-node="${nid(n)}">
       <rect class="bx" x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="9"/>
@@ -67,7 +72,7 @@ function graphSVG(wf, opts = {}){
       d="M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}" marker-end="url(#garr)"/>`;
   };
   return `<div style="overflow-x:auto"><svg viewBox="0 0 ${width} ${height}" class="arch graphchart"
-      style="max-width:${width}px" role="img">
+      style="max-width:${width}px" role="img"${zh ? ` aria-label="工作流拓扑图"` : ""}>
     <defs><marker id="garr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
       orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="head"/></marker></defs>
     ${wf.edges.map(edgeLine).join("")}
@@ -91,6 +96,7 @@ let GRAPH_SHOWN = null;
 
 // --- the compact Overview panel: the harness auto-decides, this reflects it.
 function graphPanel(d){
+  const zh = typeof langZh === "function" && langZh();
   const g = d.graph || {enabled: false, workflows: [], runs: [], stats: {quick: 0, full: 0}};
   // Overview is a STATUS surface — "what just happened" — while the Graph tab
   // is a reference one: "what shapes exist". So this shows the workflow that
@@ -105,18 +111,19 @@ function graphPanel(d){
              || (g.workflows || [])[0];
   const tot = g.stats.quick + g.stats.full;
   // The same figures-over-bar as the retrieval gate (render.js splitFigures).
-  const split = splitFigures("Quick", g.stats.quick, "Full", g.stats.full, `of ${tot} graph turns`)
+  const split = splitFigures(zh ? "快速通道" : "Quick", g.stats.quick, zh ? "完整主循环" : "Full", g.stats.full,
+      zh ? `共 ${tot} 个工作流轮次` : `of ${tot} graph turns`)
     + `<div class="meta" style="margin:calc(var(--spacing) * 1.5) 0 var(--space-2)">${!tot
-      ? "no graph turns yet — every message will route here once it's on"
-      : `${g.stats.quick} answered by the small model alone — the loop never woke`}</div>`;
+      ? (zh ? "还没有工作流轮次 —— 接下来每条消息都会先经过这里" : "no graph turns yet — every message will route here once it's on")
+      : (zh ? `${g.stats.quick} 次由小模型单独作答 —— 主循环根本没有启动` : `${g.stats.quick} answered by the small model alone — the loop never woke`)}</div>`;
   // The flag gates TRIAGE — the per-message door — and nothing else. `lingxi
   // gather` is a routine you start yourself and runs regardless, so the old
   // copy ("off = every turn runs the classic loop") was quietly false the
   // moment a second workflow existed.
   if (!g.enabled && !last)
-    return uiCard(`<div class="meta">${langZh()
-      ? `每条消息的图工作流入口是 <b>关</b> —— 每一轮对话都走上面那个经典循环。
-      到 ${uiLink("行为", "#settings")} 打开 <b>工作流</b>，就能让每条消息先经过分流。
+    return uiCard(`<div class="meta">${zh
+      ? `每条消息的工作流入口现在是 <b>关闭</b> —— 每一轮对话都走上面那个经典主循环。
+      到 ${uiLink("行为", "#settings")} 打开 <b>工作流</b>，就能让每条消息先经过分诊。
       你自己启动的工作流（比如 <code>make gather</code>）不需要这个开关 ——
       ${uiLink("在这里查看", "#graph")}。`
       : `The per-message graph door is <b>off</b> — every chat turn
@@ -125,15 +132,18 @@ function graphPanel(d){
       Workflows you run yourself, like <code>make gather</code>, do not need the flag —
       ${uiLink("see them here", "#graph")}.`}</div>`);
   const when = GRAPH_LIVE
-    ? `<span class="live-dot"></span><b>${esc(GRAPH_LIVE)}</b> running now`
+    ? (zh ? `<span class="live-dot"></span><b>${esc(GRAPH_LIVE)}</b> 正在运行` : `<span class="live-dot"></span><b>${esc(GRAPH_LIVE)}</b> running now`)
     : last
-    ? `last run: <b>${esc(last.workflow || "")}</b>${last.ms ? ` · ${(last.ms/1000).toFixed(1)}s` : ""}${
-        last.steps ? ` · ${last.steps} nodes` : ""}`
-    : "live — nodes light up as a turn flows through";
+    ? (zh
+        ? `上次运行：<b>${esc(last.workflow || "")}</b>${last.ms ? ` · ${(last.ms/1000).toFixed(1)}s` : ""}${
+            last.steps ? ` · ${last.steps} 个节点` : ""}`
+        : `last run: <b>${esc(last.workflow || "")}</b>${last.ms ? ` · ${(last.ms/1000).toFixed(1)}s` : ""}${
+            last.steps ? ` · ${last.steps} nodes` : ""}`)
+    : (zh ? "实时 —— 有轮次流经时节点会亮起" : "live — nodes light up as a turn flows through");
   // The whole card opens the Graph tab; uiCard takes no handler, so a wrapper carries it.
   return `<div style="cursor:pointer" onclick="location.hash='graph'">${uiCard(`
     ${g.enabled ? split : ""}${wf ? graphSVG(wf) : ""}
-    <div class="meta" style="margin-top:var(--space-2)">${when} · click for the full story</div>`)}</div>`;
+    <div class="meta" style="margin-top:var(--space-2)">${when} · ${zh ? "点击查看完整过程" : "click for the full story"}</div>`)}</div>`;
 }
 
 // --- live animation: same machinery as the loop's STAGE map. hot() lights
@@ -141,6 +151,7 @@ function graphPanel(d){
 const GRAPH_KINDS = new Set(["graph_start", "node_start", "node_end", "route", "graph_end"]);
 function animateGraphStage(ev){
   if (!document.querySelector(".graphchart")) return;
+  const zh = typeof langZh === "function" && langZh();
   const status = t => document.querySelectorAll(".arch-status").forEach(
     st => st.innerHTML = `<span class="live-dot"></span>${t}`);
   // Every graph event carries `workflow`, so the ids can be scoped to the chart
@@ -150,7 +161,7 @@ function animateGraphStage(ev){
     // Swap the Overview chart to this workflow before anything runs, so the
     // nodes about to light up are the ones on screen.
     graphLive(w);
-    status(`${w} starts`);
+    status(zh ? `${w} 开始运行` : `${w} starts`);
     hot(`[data-node="g-${w}-START"]`, "hot", 1000);
   }
   else if (ev.type === "node_start"){
@@ -168,7 +179,7 @@ function animateGraphStage(ev){
     hot(`[data-node="g-${w}-${ev.node}"]`, "done", 900);
   }
   else if (ev.type === "route"){
-    status(`route → ${ev.target}`);
+    status(zh ? `路由 → ${ev.target}` : `route → ${ev.target}`);
     hot(`[data-edge="g-${w}-${ev.router}-${ev.target}"]`, "live", 1400);
     hot(`[data-node="g-${w}-${ev.target}"]`, "hot", 1400);
   }
@@ -276,14 +287,15 @@ async function runGraph(workflow){
 }
 
 function graphCol(name){
+  const zh = typeof langZh === "function" && langZh();
   const n = graphRun.nodes[name] || {status: "waiting"};
   if (n.status === "waiting")
     return `<div class="cmp-col" style="opacity:.5"><div class="cmp-h"><b>${esc(name)}</b></div>
-      <div class="meta">queued</div></div>`;
+      <div class="meta">${zh ? "排队中" : "queued"}</div></div>`;
   if (n.status === "running"){
     const el = ((performance.now() - n.startedAt) / 1000).toFixed(1);
     return `<div class="cmp-col"><div class="cmp-h"><b>${esc(name)}</b></div>
-      <div class="meta"><span class="live-dot"></span>${el}s</div></div>`;
+      <div class="meta"><span class="live-dot"></span>${zh ? `${el} 秒` : `${el}s`}</div></div>`;
   }
   if (n.status === "error")
     return `<div class="cmp-col err"><div class="cmp-h"><b>${esc(name)}</b></div>
@@ -300,32 +312,43 @@ function graphCol(name){
       ${uiBadge(`${n.ms}ms`, "value")}</div>
     <div class="wavebar"><i style="width:${pct}%"></i></div>
     <div class="meta">${waited > 20 && peers.length > 1
-      ? `waited ${(waited/1000).toFixed(1)}s at the barrier`
-      : (peers.length > 1 ? "set the pace for this wave" : "")}</div>
+      ? (zh ? `在同步屏障等了 ${(waited/1000).toFixed(1)} 秒` : `waited ${(waited/1000).toFixed(1)}s at the barrier`)
+      : (peers.length > 1 ? (zh ? "决定了这一波的节奏" : "set the pace for this wave") : "")}</div>
     <div class="meta">${(n.keys || []).map(k => uiBadge(esc(k), "value")).join(" ")}</div>
   </div>`;
 }
 
 function graphRunPanel(){
+  const zh = typeof langZh === "function" && langZh();
   const R = graphRun;
-  const btn = uiButton(R.running ? "running…" : "Run gather",
+  const btn = uiButton(R.running ? (zh ? "运行中…" : "running…") : (zh ? "运行汇总" : "Run gather"),
     {level: "primary", onclick: "runGraph('gather')", attrs: R.running ? "disabled" : ""});
-  const title = `<h2>Run it — watch the wave <span class="meta" style="font-weight:400">
+  const title = zh
+    ? `<h2>运行它 —— 看这一波并行 <span class="meta" style="font-weight:400">
+    上图展示的是形状；下面这些卡片展示它正在发生</span></h2>`
+    : `<h2>Run it — watch the wave <span class="meta" style="font-weight:400">
     the chart shows the shape; these cards show it happening</span></h2>`;
   let h = `${btn}
-    <span class="meta" style="margin-left:var(--space-2)">fetches GitHub, the web, your calendar and your
-    memory — together. Proposes only: the digest lands in the outbox.</span>`;
+    <span class="meta" style="margin-left:var(--space-2)">${zh
+      ? `同时抓取 GitHub、网页、你的日历和记忆。只提出建议：摘要会放进发件箱。`
+      : `fetches GitHub, the web, your calendar and your
+    memory — together. Proposes only: the digest lands in the outbox.`}</span>`;
   if (R.error) h += `<div class="meta" style="color:var(--bad);margin-top:var(--space-2)">${esc(R.error)}</div>`;
   R.waves.forEach((w, i) => {
     const done = w.nodes.filter(n => (R.nodes[n] || {}).ms != null);
     const slowest = done.length ? Math.max(...done.map(n => R.nodes[n].ms)) : 0;
     const sum = done.reduce((a, n) => a + R.nodes[n].ms, 0);
-    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 1.5)">wave ${i + 1} · ${w.nodes.length}
+    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 1.5)">${zh
+      ? `第 ${i + 1} 波 · ${w.nodes.length} 个节点${slowest ? ` · ${(slowest/1000).toFixed(1)} 秒`
+          + (w.nodes.length > 1 ? `（串行执行需要 ${(sum/1000).toFixed(1)} 秒）` : "") : ""}`
+      : `wave ${i + 1} · ${w.nodes.length}
       node${w.nodes.length > 1 ? "s" : ""}${slowest ? ` · ${(slowest/1000).toFixed(1)}s`
-      + (w.nodes.length > 1 ? ` (in sequence it would be ${(sum/1000).toFixed(1)}s)` : "") : ""}</div>
+      + (w.nodes.length > 1 ? ` (in sequence it would be ${(sum/1000).toFixed(1)}s)` : "") : ""}`}</div>
       <div class="cmp-grid">${w.nodes.map(graphCol).join("")}</div>`;
   });
-  if (R.totalMs) h += `<div class="meta" style="margin-top:var(--space-3)">finished in
+  if (R.totalMs) h += zh
+    ? `<div class="meta" style="margin-top:var(--space-3)">耗时 ${(R.totalMs/1000).toFixed(1)} 秒${R.draft ? ` · 已保存到 <code>${esc(R.draft)}</code>` : ""}</div>`
+    : `<div class="meta" style="margin-top:var(--space-3)">finished in
     ${(R.totalMs/1000).toFixed(1)}s${R.draft ? ` · saved to <code>${esc(R.draft)}</code>` : ""}</div>`;
   if (R.digest) h += `<div style="margin-top:var(--space-2)">${uiCard(renderMarkdown(R.digest))}</div>`;
   return title + uiCard(h);

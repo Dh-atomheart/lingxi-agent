@@ -32,6 +32,11 @@ key 时完成一次真实模型的 Overview 端到端检查。
 - **验收记录**：`desktop-research/swarm/e2e/acceptance-2026-12-20.md`，
   用来填写每一步的 `pass` / `fail` / `blocked` / `not run` 和证据路径。
 
+> 托盘菜单会跟随界面语言：`LINGXI_LANG=zh` 或中文 Windows UI 显示
+> `打开 Lingxi` / `登录时启动 Lingxi` / `退出 Lingxi`；英文环境显示
+> `Open Lingxi` / `Start Lingxi at login` / `Quit Lingxi`。下文沿用英文名，
+> 实际操作时以当前语言显示的名称为准。
+
 整个过程分成八步：
 
 1. 准备一台干净的 Windows 虚拟机或备用电脑；

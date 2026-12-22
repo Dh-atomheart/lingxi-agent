@@ -3,11 +3,20 @@
 // step, no modules). Load order + rules: static/README.md.
 
 async function saveSettings(){
+  const zh = typeof langZh === "function" && langZh();
   const experimental = document.getElementById("set-experimental")?.value;
   const graph_workflows = document.getElementById("set-graph-workflows")?.value;
-  document.getElementById("set-msg").textContent = "switching…";
-  const r = await postJSON("/api/settings", {experimental, graph_workflows});
-  document.getElementById("set-msg").textContent = r.error ? ("Error: "+r.error) : "Saved.";
+  document.getElementById("set-msg").textContent = zh ? "正在切换…" : "switching…";
+  let r;
+  try {
+    r = await postJSON("/api/settings", {experimental, graph_workflows});
+    document.getElementById("set-msg").textContent = r.error
+      ? (zh ? "错误：" + r.error : "Error: " + r.error)
+      : (zh ? "已保存。" : "Saved.");
+  } finally {
+    // Let the 5s refresh redraw the modal again after focus/edit holds.
+    try { editing = false; } catch(e){ /* no global editing outside the page */ }
+  }
 }
 function markEditing(){ editing = true; }
 
@@ -16,6 +25,7 @@ function markEditing(){ editing = true; }
 // Lingxi's loop needs tool calling, so tool-less models are labelled as such.
 let modelCatalog = null;
 async function loadModelList(){
+  const zh = typeof langZh === "function" && langZh();
   const dl = document.getElementById("model-list");
   if (!dl) return;
   if (modelCatalog === null){
@@ -24,20 +34,27 @@ async function loadModelList(){
   }
   const ms = modelCatalog.models || [];
   dl.innerHTML = ms.map(m => {
-    const price = m.free ? "free" : (m.price_out != null ? `$${m.price_in}/$${m.price_out} per M` : "");
-    const tags = [price, m.tools === false ? "chat-only" : "", m.reasoning ? "reasoning" : "",
-                  m.context ? Math.round(m.context/1000) + "k ctx" : ""].filter(Boolean).join(" · ");
+    const price = m.free ? (zh ? "免费" : "free")
+      : (m.price_out != null ? `$${m.price_in}/$${m.price_out}${zh ? " 每百万 token" : " per M"}` : "");
+    const tags = [price, m.tools === false ? (zh ? "仅对话" : "chat-only") : "", m.reasoning ? (zh ? "推理" : "reasoning") : "",
+                  m.context ? Math.round(m.context/1000) + (zh ? "k 上下文" : "k ctx") : ""].filter(Boolean).join(" · ");
     return `<option value="${esc(m.id)}">${esc(tags)}</option>`;
   }).join("");
   const msg = document.getElementById("model-list-msg");
   if (!msg) return;
   if (modelCatalog.listed){
     const free = ms.filter(m=>m.free), freeTools = free.filter(m=>m.tools);
-    msg.textContent = `${ms.length} models on ${modelCatalog.endpoint}` +
-      (free.length ? ` · ${free.length} free, ${freeTools.length} of those tool-capable (Lingxi needs tool calling)` : "") +
-      ` · type in the field above to search`;
+    msg.textContent = zh
+      ? `${modelCatalog.endpoint} 上有 ${ms.length} 个模型` +
+        (free.length ? ` · ${free.length} 个免费，其中 ${freeTools.length} 个支持工具调用（Lingxi 需要工具调用）` : "") +
+        ` · 在上方输入即可搜索`
+      : `${ms.length} models on ${modelCatalog.endpoint}` +
+        (free.length ? ` · ${free.length} free, ${freeTools.length} of those tool-capable (Lingxi needs tool calling)` : "") +
+        ` · type in the field above to search`;
   } else {
-    msg.textContent = modelCatalog.error ? `model list unavailable: ${modelCatalog.error}` : "";
+    msg.textContent = modelCatalog.error
+      ? (zh ? `模型列表不可用：${modelCatalog.error}` : `model list unavailable: ${modelCatalog.error}`)
+      : "";
   }
   renderCatalog();
 }
@@ -50,23 +67,29 @@ async function loadModelList(){
 let catFilter = {q: "", free: false, tools: false};
 
 function modelRow(m, st){
+  const zh = typeof langZh === "function" && langZh();
   const cur = m.id === st.model, curGate = m.id === st.small_model;
   const isPinned = (st.pinned || []).some(p => p.provider === st.provider && p.model === m.id);
-  const price = m.free ? "free" : (m.price_out != null ? `$${m.price_in}/$${m.price_out} per M` : "");
-  const tags = [price, m.context ? Math.round(m.context/1000) + "k ctx" : ""]
+  const price = m.free ? (zh ? "免费" : "free")
+    : (m.price_out != null ? `$${m.price_in}/$${m.price_out}${zh ? " 每百万 token" : " per M"}` : "");
+  const tags = [price, m.context ? Math.round(m.context/1000) + (zh ? "k 上下文" : "k ctx") : ""]
                .filter(Boolean).join(" · ");
   return `<div class="tool" style="display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--spacing) * 1.5) var(--space-2)">
-    <a class="pinstar ${isPinned?"on":""}" title="${isPinned?"pinned to Your models — click to remove":"pin to Your models (shows in chat switcher)"}"
+    <a class="pinstar ${isPinned?"on":""}" title="${isPinned
+      ? (zh ? "已置顶到「你的模型」—— 点击取消置顶" : "pinned to Your models — click to remove")
+      : (zh ? "置顶到「你的模型」（会显示在对话切换器中）" : "pin to Your models (shows in chat switcher)")}"
        onclick="pinModel('${esc(st.provider)}','${esc(m.id)}','${isPinned?"unpin":"pin"}')">${isPinned?"★":"☆"}</a>
     <code style="flex:1;word-break:break-all">${esc(m.id)}</code>
     <span class="meta" style="margin:0;white-space:nowrap">${esc(tags)}</span>
-    ${m.reasoning ? uiBadge("reasoning", "neutral", "thinks out loud before answering: fine for the loop, a poor fit for the gate's tiny token budget") : ""}
-    ${curGate ? uiBadge("gate", "ok")
-              : uiButton("gate", {level: "tertiary", size: "sm", onclick: "switchModel(this.dataset.id,true)",
-                                  title: "use as the gate/summary model", attrs: `data-id="${esc(m.id)}"`})}
-    ${cur ? uiBadge("current", "ok")
-          : (m.tools === false ? `<span class="meta" style="margin:0" title="the loop needs tool calling">chat-only</span>`
-                               : uiButton("use", {level: "primary", size: "sm", onclick: "switchModel(this.dataset.id)",
+    ${m.reasoning ? uiBadge(zh ? "推理" : "reasoning", "neutral", zh
+        ? "回答前会先思考：适合主循环，但不适合闸门有限的小额 token 预算"
+        : "thinks out loud before answering: fine for the loop, a poor fit for the gate's tiny token budget") : ""}
+    ${curGate ? uiBadge(zh ? "闸门" : "gate", "ok")
+              : uiButton(zh ? "闸门" : "gate", {level: "tertiary", size: "sm", onclick: "switchModel(this.dataset.id,true)",
+                                  title: zh ? "用作闸门/摘要模型" : "use as the gate/summary model", attrs: `data-id="${esc(m.id)}"`})}
+    ${cur ? uiBadge(zh ? "当前" : "current", "ok")
+          : (m.tools === false ? `<span class="meta" style="margin:0" title="${zh ? "主循环需要工具调用" : "the loop needs tool calling"}">${zh ? "仅对话" : "chat-only"}</span>`
+                               : uiButton(zh ? "使用" : "use", {level: "primary", size: "sm", onclick: "switchModel(this.dataset.id)",
                                                   attrs: `data-id="${esc(m.id)}"`}))}
   </div>`;
 }
@@ -87,6 +110,7 @@ function gatePicks(ms){
 }
 
 function renderCatalog(){
+  const zh = typeof langZh === "function" && langZh();
   const box = document.getElementById("catalog");
   if (!box || !modelCatalog) return;
   const all = modelCatalog.models || [];
@@ -97,12 +121,12 @@ function renderCatalog(){
   box.style.display = ""; if (head) head.style.display = "";
   box.innerHTML = `
     <div class="cat-controls">
-      <input id="cat-q" type="text" placeholder="filter models…" value="${esc(catFilter.q)}"
+      <input id="cat-q" type="text" placeholder="${zh ? "筛选模型…" : "filter models…"}" value="${esc(catFilter.q)}"
         onfocus="markEditing()" oninput="catFilter.q=this.value;renderCatalogList()">
       <label class="meta" style="margin:0"><input type="checkbox" id="cat-free" ${catFilter.free?"checked":""}
-        onchange="catFilter.free=this.checked;renderCatalogList()"> free only</label>
+        onchange="catFilter.free=this.checked;renderCatalogList()"> ${zh ? "仅免费" : "free only"}</label>
       <label class="meta" style="margin:0"><input type="checkbox" id="cat-tools" ${catFilter.tools?"checked":""}
-        onchange="catFilter.tools=this.checked;renderCatalogList()"> tool-capable only</label>
+        onchange="catFilter.tools=this.checked;renderCatalogList()"> ${zh ? "仅支持工具调用" : "tool-capable only"}</label>
     </div>
     <div id="cat-list"></div>
     <div class="meta" id="free-switch-msg" style="margin-top:calc(var(--spacing) * 1.5)"></div>`;
@@ -110,6 +134,7 @@ function renderCatalog(){
 }
 
 function renderCatalogList(){
+  const zh = typeof langZh === "function" && langZh();
   const list = document.getElementById("cat-list");
   if (!list || !modelCatalog) return;
   const st = (D && D.settings) || {};
@@ -120,21 +145,31 @@ function renderCatalogList(){
                              && (!catFilter.tools || m.tools));
   let h = "";
   if (!q && !catFilter.free && !catFilter.tools){
-    h += `<div class="meta" style="margin:var(--spacing) 0">Suggested picks: transparent heuristics from catalog metadata (tools, price, context), not a quality leaderboard</div>`;
-    h += `<div class="meta" style="margin:calc(var(--spacing) * 1.5) 0 calc(var(--spacing) * 0.5)"><b>For the loop</b> (needs tool calling; free first, biggest context)</div>`;
+    h += `<div class="meta" style="margin:var(--spacing) 0">${zh
+      ? "推荐选择：依据目录元数据（工具、价格、上下文）给出的透明启发式推荐，并非质量排行榜"
+      : "Suggested picks: transparent heuristics from catalog metadata (tools, price, context), not a quality leaderboard"}</div>`;
+    h += `<div class="meta" style="margin:calc(var(--spacing) * 1.5) 0 calc(var(--spacing) * 0.5)"><b>${zh ? "用于主循环" : "For the loop"}</b>${zh
+      ? "（需要工具调用；优先免费，其次上下文最大）"
+      : " (needs tool calling; free first, biggest context)"}</div>`;
     h += loopPicks(all).map(m => modelRow(m, st)).join("");
-    h += `<div class="meta" style="margin:var(--space-2) 0 calc(var(--spacing) * 0.5)"><b>For the gate</b> (cheap, terse, non-reasoning)</div>`;
+    h += `<div class="meta" style="margin:var(--space-2) 0 calc(var(--spacing) * 0.5)"><b>${zh ? "用于闸门" : "For the gate"}</b>${zh
+      ? "（便宜、简洁、非推理）"
+      : " (cheap, terse, non-reasoning)"}</div>`;
     h += gatePicks(all).map(m => modelRow(m, st)).join("");
-    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 0.5)"><b>Everything</b> (${all.length} models, by vendor)</div>`;
+    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 0.5)"><b>${zh ? "全部" : "Everything"}</b>${zh
+      ? `（${all.length} 个模型，按供应商分组）`
+      : ` (${all.length} models, by vendor)`}</div>`;
   } else {
-    h += `<div class="meta" style="margin:var(--spacing) 0">${shown.length} of ${all.length} models</div>`;
+    h += `<div class="meta" style="margin:var(--spacing) 0">${zh
+      ? `显示 ${shown.length} / ${all.length} 个模型`
+      : `${shown.length} of ${all.length} models`}</div>`;
   }
   const vendors = {};
   shown.forEach(m => (vendors[m.id.split("/")[0]] ??= []).push(m));
   const expand = q || catFilter.free || catFilter.tools;
   h += Object.keys(vendors).sort().map(v => `
     <details ${expand ? "open" : ""}><summary><code>${esc(v)}</code>
-      <span class="meta" style="margin-left:calc(var(--spacing) * 1.5)">${vendors[v].length}${vendors[v].some(m=>m.free) ? " · has free" : ""}</span></summary>
+      <span class="meta" style="margin-left:calc(var(--spacing) * 1.5)">${vendors[v].length}${vendors[v].some(m=>m.free) ? (zh ? " · 含免费" : " · has free") : ""}</span></summary>
       ${vendors[v].map(m => modelRow(m, st)).join("")}
     </details>`).join("");
   list.innerHTML = h;
@@ -144,33 +179,38 @@ function renderCatalogList(){
 // is validated and applied by the integrations layer. Keeps the other slot
 // (main vs gate) as-is. Live for the next turn.
 async function switchModel(id, asGate){
+  const zh = typeof langZh === "function" && langZh();
   const st = (D && D.settings) || {};
   const msg = document.getElementById("free-switch-msg");
-  if (msg) msg.textContent = "switching…";
+  if (msg) msg.textContent = zh ? "正在切换…" : "switching…";
   const payload = {provider: st.provider,
     model: asGate ? st.model : id, small_model: asGate ? id : st.small_model};
   const r = await postJSON("/api/providers", payload);
   if (!r.error){ editing = false; modelCatalog = null; await refresh(); }
-  if (msg) msg.textContent = r.error ? ("Error: " + r.error)
-                                     : (asGate ? "Gate model is now " : "Model is now ") + id + ". Applies from your next message.";
+  if (msg) msg.textContent = zh
+    ? (r.error ? ("错误：" + r.error)
+               : (asGate ? "闸门模型已切换为 " : "模型已切换为 ") + id + "，从下一条消息开始生效。")
+    : (r.error ? ("Error: " + r.error)
+               : (asGate ? "Gate model is now " : "Model is now ") + id + ". Applies from your next message.");
 }
 
 // "Your models" — the curated shortlist the chat pill shows, spanning every
 // provider. The first pinned model per provider is that provider's default
 // (used when you switch to it). pin/unpin/default all POST /api/pin.
 function yourModelsCard(st){
+  const zh = typeof langZh === "function" && langZh();
   const pinned = st.pinned || [];
   const providers = (st.providers || []).map(p => p.name);
   const rows = pinned.map(p => `
     <div class="pinrow ${(p.provider===st.provider && p.model===st.model)?"on":""}">
       <span class="mm-prov">${esc(p.provider)}</span>
       <code style="flex:1;word-break:break-all">${esc(p.model)}</code>
-      ${p.default ? uiBadge("default", "value", "this provider's default model")
-                  : uiButton("make default", {level: "tertiary", size: "sm",
-                      onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','default')`, title: `make this ${p.provider}'s default`})}
-      ${uiButton("remove", {level: "tertiary", size: "sm", danger: true,
-          onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','unpin')`, title: "remove from your list"})}
-    </div>`).join("") || `<div class="meta">No models pinned yet — add one below.</div>`;
+      ${p.default ? uiBadge(zh ? "默认" : "default", "value", zh ? "该供应商的默认模型" : "this provider's default model")
+                  : uiButton(zh ? "设为默认" : "make default", {level: "tertiary", size: "sm",
+                      onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','default')`, title: zh ? `设为 ${p.provider} 的默认模型` : `make this ${p.provider}'s default`})}
+      ${uiButton(zh ? "移除" : "remove", {level: "tertiary", size: "sm", danger: true,
+          onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','unpin')`, title: zh ? "从你的列表中移除" : "remove from your list"})}
+    </div>`).join("") || `<div class="meta">${zh ? "还没有置顶模型 —— 在下方添加一个。" : "No models pinned yet — add one below."}</div>`;
   // The add row is self-contained: pick any provider + type/choose a model id,
   // then Add. Works even for providers with no live catalog. The datalist
   // suggests the CURRENT provider's models (the only one we've fetched).
@@ -181,39 +221,46 @@ function yourModelsCard(st){
   // deferBg says whether this particular render was one of those, or a person
   // opening the tab.
   deferBg(bg => loadAddModels(st.provider, bg));
-  return `<h2>Your models <span class="meta" style="font-weight:400">— what the chat switcher shows</span></h2>
+  return `<h2>${zh ? "你的模型" : "Your models"} <span class="meta" style="font-weight:400">${zh ? "—— 对话切换器显示的内容" : "— what the chat switcher shows"}</span></h2>
     ${uiCard(`
       ${rows}
       <div class="addmodel">
         <select id="add-prov" onfocus="markEditing()" onchange="loadAddModels(this.value)">${provOpts}</select>
-        <select id="add-model"><option value="">loading models…</option></select>
-        ${uiButton("Add", {level: "primary", onclick: "addPinnedModel()"})}
+        <select id="add-model"><option value="">${zh ? "正在加载模型…" : "loading models…"}</option></select>
+        ${uiButton(zh ? "添加" : "Add", {level: "primary", onclick: "addPinnedModel()"})}
       </div>
-      <div class="meta" style="margin-top:calc(var(--spacing) * 1.5)" id="add-msg">Pick a provider, choose a model, then Add.</div>`)}`;
+      <div class="meta" style="margin-top:calc(var(--spacing) * 1.5)" id="add-msg">${zh ? "选择供应商和模型，然后点击「添加」。" : "Pick a provider, choose a model, then Add."}</div>`)}`;
 }
 
 // Fill the add-row model <select> with a provider's catalog (any provider, not
 // just the active one — the backend takes a ?provider= override).
 async function loadAddModels(provider, background = false){
+  const zh = typeof langZh === "function" && langZh();
   const sel = document.getElementById("add-model");
   const msg = document.getElementById("add-msg");
   if (!sel) return;
-  sel.innerHTML = `<option value="">loading ${esc(provider)} models…</option>`;
+  sel.innerHTML = `<option value="">${zh ? `正在加载 ${esc(provider)} 的模型…` : `loading ${esc(provider)} models…`}</option>`;
   let data;
   try { data = await (await fetch("/api/models?provider=" + encodeURIComponent(provider),
     background ? {headers: BG} : undefined)).json(); }
-  catch(e){ sel.innerHTML = `<option value="">couldn't load — pick another provider</option>`; return; }
+  catch(e){ sel.innerHTML = `<option value="">${zh ? "无法加载 —— 请选择其他供应商" : "couldn't load — pick another provider"}</option>`; return; }
   const ms = data.models || [];
-  sel.innerHTML = `<option value="">choose a model…</option>` + ms.map(m => {
-    const meta = [m.free ? "free" : (m.price_out != null ? `$${m.price_in}/$${m.price_out}` : ""),
+  sel.innerHTML = `<option value="">${zh ? "选择一个模型…" : "choose a model…"}</option>` + ms.map(m => {
+    const meta = [m.free ? (zh ? "免费" : "free") : (m.price_out != null ? `$${m.price_in}/$${m.price_out}` : ""),
                   m.context ? Math.round(m.context/1000) + "k" : ""].filter(Boolean).join(" · ");
     return `<option value="${esc(m.id)}">${esc(m.id)}${meta ? "  ("+esc(meta)+")" : ""}</option>`;
   }).join("");
   if (msg) msg.innerHTML = data.listed
-    ? `${ms.length} models on <b>${esc(provider)}</b>. Choose one and Add — or star models in the catalog below.`
+    ? (zh
+      ? `<b>${esc(provider)}</b> 上有 ${ms.length} 个模型。选择一个并点击「添加」—— 也可以在下方目录中给模型加星。`
+      : `${ms.length} models on <b>${esc(provider)}</b>. Choose one and Add — or star models in the catalog below.`)
     : data.error
-      ? `Couldn't list <b>${esc(provider)}</b>: <span style="color:var(--bad)">${esc(data.error)}</span> — showing its defaults only.`
-      : `No live catalog for <b>${esc(provider)}</b> (only its defaults shown). Set its API key to list more.`;
+      ? (zh
+        ? `无法列出 <b>${esc(provider)}</b>：<span style="color:var(--bad)">${esc(data.error)}</span> —— 仅显示其默认项。`
+        : `Couldn't list <b>${esc(provider)}</b>: <span style="color:var(--bad)">${esc(data.error)}</span> — showing its defaults only.`)
+      : (zh
+        ? `没有 <b>${esc(provider)}</b> 的实时模型目录（仅显示默认项）。设置其 API 密钥可列出更多模型。`
+        : `No live catalog for <b>${esc(provider)}</b> (only its defaults shown). Set its API key to list more.`);
 }
 
 async function addPinnedModel(){
@@ -253,42 +300,56 @@ function modelsGrid(d){
 // the provider list. It still needs a key, and this is where people look for
 // one. The key goes straight to the user's own .env.
 function jevCard(d){
+  const zh = typeof langZh === "function" && langZh();
   const ready = !!(d.settings && d.settings.typesafe_key_set);
   const act = (label, onclick) => uiButton(label, {level: "secondary", size: "sm", onclick});
   return uiCard(`
     <div class="provstatus"><span class="provdot" style="background:${
-      ready ? "var(--ok)" : "var(--bad)"}"></span>${ready ? "key set" : "no key"}</div>
-    <p class="muted">Answers typed questions in the Judgment race. Get a key at
-      ${uiLink("typesafe.ai", "https://typesafe.ai")}.</p>
-    <div class="provactions">${act(ready ? "replace key" : "add key", "openJevKey()")}</div>`,
+      ready ? "var(--ok)" : "var(--bad)"}"></span>${ready ? (zh ? "已设置密钥" : "key set") : (zh ? "无密钥" : "no key")}</div>
+    <p class="muted">${zh
+      ? `在评判竞速里回答打字提问。密钥可在 ${uiLink("typesafe.ai", "https://typesafe.ai")} 申请。`
+      : `Answers typed questions in the Judgment race. Get a key at
+      ${uiLink("typesafe.ai", "https://typesafe.ai")}.`}</p>
+    <div class="provactions">${act(ready ? (zh ? "更换密钥" : "replace key") : (zh ? "添加密钥" : "add key"), "openJevKey()")}</div>`,
     {title: "TypeSafe (Jev)", cls: "provcard"});
 }
 
 // Same shape as the provider modal: a header row with a close button, a .fld
 // label around the input, and a right-aligned action row.
 function openJevKey(){
+  const zh = typeof langZh === "function" && langZh();
   markEditing();   // keep the 5s refresh loop from wiping this modal
   const set = !!(D && D.settings && D.settings.typesafe_key_set);
   openDialog(`
       <div class="u" style="display:flex;justify-content:space-between;align-items:center">
         <b>TypeSafe (Jev)</b>${uiButton("\u2715", {level: "tertiary", size: "sm",
-          onclick: "closeDialog()", attrs: 'aria-label="close"'})}</div>
-      <label class="fld"><span>API key <span class="meta">(TYPESAFE_API_KEY)</span>
-        ${set ? uiBadge("set", "ok") : uiBadge("not set", "neutral")}</span>
+          onclick: "closeDialog()", attrs: zh ? 'aria-label="关闭"' : 'aria-label="close"'})}</div>
+      <label class="fld"><span>${zh ? "API 密钥" : "API key"} <span class="meta">(TYPESAFE_API_KEY)</span>
+        ${set ? uiBadge(zh ? "已设置" : "set", "ok") : uiBadge(zh ? "未设置" : "not set", "neutral")}</span>
         <input type="password" id="jev-key" autocomplete="off"
-               placeholder="${set ? "key on file — blank keeps it" : "paste key"}"></label>
-      <p class="meta">Written to your own <code>.env</code>. It is sent to
-        api.typesafe.ai and nowhere else.</p>
+               placeholder="${set ? (zh ? "已有密钥 —— 留空则保留原密钥" : "key on file — blank keeps it") : (zh ? "粘贴密钥" : "paste key")}"></label>
+      <p class="meta">${zh
+        ? "写入你自己的 <code>.env</code>。它只会发送到 api.typesafe.ai，不会发送到其他地方。"
+        : "Written to your own <code>.env</code>. It is sent to\n        api.typesafe.ai and nowhere else."}</p>
       <div id="jev-key-msg" class="meta"></div>
       <div class="dialog-foot">
-        ${uiButton("Save", {level: "primary", onclick: "saveJevKey()", attrs: 'id="jev-save"'})}
-      </div>`, {label: "TypeSafe key"});
+        ${uiButton(zh ? "保存" : "Save", {level: "primary", onclick: "saveJevKey()", attrs: 'id="jev-save"'})}
+      </div>`, {label: zh ? "TypeSafe 密钥" : "TypeSafe key"});
 }
 
 async function saveJevKey(){
+  const zh = typeof langZh === "function" && langZh();
   const input = document.getElementById("jev-key"), msg = document.getElementById("jev-key-msg");
   const out = await postJSON("/api/judgment-arena/key", {key: input.value});
-  if (out && out.error){ msg.textContent = out.error; return; }
+  if (out && out.error){
+    const known = {
+      "paste a key first": "请先粘贴密钥",
+      "that key has a non-ASCII character in it -- check for a smart quote":
+        "该密钥含非 ASCII 字符 —— 检查是否用了弯引号",
+    };
+    msg.textContent = zh ? (known[out.error] || out.error) : out.error;
+    return;
+  }
   input.value = "";                    // do not leave it sitting in the DOM
   closeDialog();
   jaFixture = undefined;               // the arena re-reads whether Jev is ready
@@ -296,32 +357,38 @@ async function saveJevKey(){
 }
 
 function providerCard(p, st){
+  const zh = typeof langZh === "function" && langZh();
   const status = providerCardStatus(p, st);
   const current = p.key === st.provider;
   const dot = status === "enabled" ? "var(--ok)" : status === "configured" ? "var(--accent)" : "var(--bad)";
+  const statusLabel = zh
+    ? (status === "enabled" ? "已启用" : status === "configured" ? "已配置" : "未配置")
+    : status;
   const act = (label, onclick) => uiButton(label, {level: "secondary", size: "sm", onclick});
   return uiCard(`
-    ${current ? `<span class="prov-current">${uiBadge("current", "ok")}</span>` : ""}
+    ${current ? `<span class="prov-current">${uiBadge(zh ? "当前" : "current", "ok")}</span>` : ""}
     <img class="provlogo" src="/static/logos/${esc(p.key)}.svg" alt="" onerror="this.style.display='none'">
-    <div class="provstatus"><span class="provdot" style="background:${dot}"></span>${status}</div>
+    <div class="provstatus"><span class="provdot" style="background:${dot}"></span>${statusLabel}</div>
     <div class="provactions">
-      ${act("edit", `openProviderModal('${esc(p.key)}')`)}
-      ${status === "configured" ? act("enable", `toggleProvider('${esc(p.key)}',false)`) : ""}
-      ${status === "enabled" && !current ? act("disable", `toggleProvider('${esc(p.key)}',true)`) : ""}
+      ${act(zh ? "编辑" : "edit", `openProviderModal('${esc(p.key)}')`)}
+      ${status === "configured" ? act(zh ? "启用" : "enable", `toggleProvider('${esc(p.key)}',false)`) : ""}
+      ${status === "enabled" && !current ? act(zh ? "禁用" : "disable", `toggleProvider('${esc(p.key)}',true)`) : ""}
     </div>`, {title: esc(p.name), cls: "provcard"});
 }
 
 // enable/disable a provider (the grid button). Server keeps the key; the
 // provider just leaves/enters the available list.
 async function toggleProvider(provider, disabled){
+  const zh = typeof langZh === "function" && langZh();
   const r = await postJSON("/api/providers", {provider, disabled});
-  if (!r.ok) alert(r.error || "update failed");
+  if (!r.ok) alert(r.error || (zh ? "更新失败" : "update failed"));
   else { editing = false; await refresh(); }
 }
 
 // --- edit modal: API key (+ main/small model when this provider is current,
 // with a searchable live catalog) and a "set as current" action.
 function openProviderModal(provider){
+  const zh = typeof langZh === "function" && langZh();
   markEditing();   // keep the 5s refresh loop from wiping this modal
   const st = (D && D.settings) || {};
   const p = (D.providers || []).find(x => x.key === provider);
@@ -332,27 +399,28 @@ function openProviderModal(provider){
   const selectedBaseUrl = current && st.base_url ? st.base_url : (baseField?.value || "");
   const d = openDialog(`
       <div class="u" style="display:flex;justify-content:space-between;align-items:center">
-        <b>${esc(p.name)}</b>${uiButton("✕", {level: "tertiary", size: "sm", onclick: "closeProviderModal()", attrs: 'aria-label="close"'})}</div>
-      <label class="fld"><span>API key <span class="meta">(${esc(f.name || "")})</span>
-        ${f.configured ? uiBadge("set ····" + esc(f.last4 || ""), "ok")
-                       : uiBadge("not set", "neutral")}</span>
-        <input type="password" id="pm-key" placeholder="${f.configured ? "key on file — blank keeps it" : "paste key"}"></label>
-      ${baseField ? `<label class="fld"><span>Base URL <span class="meta">(select the API key's region)</span></span>
+        <b>${esc(p.name)}</b>${uiButton("✕", {level: "tertiary", size: "sm", onclick: "closeProviderModal()", attrs: zh ? 'aria-label="关闭"' : 'aria-label="close"'})}</div>
+      <label class="fld"><span>${zh ? "API 密钥" : "API key"} <span class="meta">(${esc(f.name || "")})</span>
+        ${f.configured ? uiBadge((zh ? "已设置 ····" : "set ····") + esc(f.last4 || ""), "ok")
+                       : uiBadge(zh ? "未设置" : "not set", "neutral")}</span>
+        <input type="password" id="pm-key" placeholder="${f.configured ? (zh ? "已有密钥 —— 留空则保留原密钥" : "key on file — blank keeps it") : (zh ? "粘贴密钥" : "paste key")}"></label>
+      ${baseField ? `<label class="fld"><span>${zh ? "API 地址" : "Base URL"} <span class="meta">${zh ? "（选择该 API 密钥的区域）" : "(select the API key's region)"}</span></span>
         <select id="pm-base-url" onfocus="markEditing()">
           ${(baseField.options || []).map((url, index) => {
             const label = (baseField.option_labels || [])[index];
-            return `<option value="${escAttr(url)}" ${url===selectedBaseUrl?"selected":""}>${label?esc(label)+" — ":""}${esc(url)}</option>`;
+            const shownLabel = zh && label ? ({China: "中国", Global: "全球", "Hosted free tier": "托管免费版"}[label] || label) : label;
+            return `<option value="${escAttr(url)}" ${url===selectedBaseUrl?"selected":""}>${shownLabel?esc(shownLabel)+" — ":""}${esc(url)}</option>`;
           }).join("")}
         </select></label>` : ""}
       ${current ? `
-      ${renderModelPicker("pm-model", "Main model (runs the loop; needs tool calling)", st.model || "")}
-      ${renderModelPicker("pm-small-model", "Gate / summary model", st.small_model || "")}` : ""}
+      ${renderModelPicker("pm-model", zh ? "主模型（驱动主循环；需要工具调用）" : "Main model (runs the loop; needs tool calling)", st.model || "")}
+      ${renderModelPicker("pm-small-model", zh ? "闸门 / 摘要模型" : "Gate / summary model", st.small_model || "")}` : ""}
       <span class="meta" id="pm-msg"></span>
       <div class="dialog-foot">
-        ${!current ? uiButton("Set as current provider", {level: "secondary", onclick: `makeCurrentProvider('${esc(provider)}')`, attrs: 'id="pm-make-current"'}) : ""}
-        ${uiButton("Save", {level: "primary", onclick: `saveProviderModal('${esc(provider)}')`, attrs: 'id="pm-save"'})}
+        ${!current ? uiButton(zh ? "设为当前提供商" : "Set as current provider", {level: "secondary", onclick: `makeCurrentProvider('${esc(provider)}')`, attrs: 'id="pm-make-current"'}) : ""}
+        ${uiButton(zh ? "保存" : "Save", {level: "primary", onclick: `saveProviderModal('${esc(provider)}')`, attrs: 'id="pm-save"'})}
       </div>`,
-    {wide: true, label: `${p.name} provider`, onClose: () => { editing = false; }});
+    {wide: true, label: zh ? `${p.name} 供应商` : `${p.name} provider`, onClose: () => { editing = false; }});
   // openDialog focuses the first control, which is now the close button; start on the key instead.
   document.getElementById("pm-key")?.focus();
   // Escape inside an open model list closes that list, not the whole dialog.
@@ -370,8 +438,9 @@ function closeProviderModal(){
 // Populate both modal pickers from one request: this provider's live catalog,
 // or its defaults when there is no catalog. Manual typing always still works.
 async function loadModalModels(provider){
+  const zh = typeof langZh === "function" && langZh();
   setupModelPickers([], provider);
-  setModelPickerMeta("Loading models…");
+  setModelPickerMeta(zh ? "正在加载模型…" : "Loading models…");
   let data;
   try {
     const response = await fetch("/api/models?provider=" + encodeURIComponent(provider));
@@ -383,10 +452,10 @@ async function loadModalModels(provider){
   setupModelPickers(data.models || [], provider);
   if (!data.listed){
     setModelPickerMeta(data.error && !(data.models || []).length
-      ? "Could not load catalog — you can still type any model id."
+      ? (zh ? "无法加载模型目录 —— 仍可手动输入模型 ID。" : "Could not load catalog — you can still type any model id.")
       : data.error
-        ? "Could not load catalog — showing defaults only."
-      : "Live catalog unavailable — showing defaults.");
+        ? (zh ? "无法加载模型目录 —— 仅显示默认项。" : "Could not load catalog — showing defaults only.")
+      : (zh ? "实时模型目录不可用 —— 仅显示默认项。" : "Live catalog unavailable — showing defaults."));
   }
 }
 
@@ -400,16 +469,17 @@ function escAttr(s){
 }
 
 function renderModelPicker(id, label, value){
+  const zh = typeof langZh === "function" && langZh();
   return `<label class="fld">${esc(label)}
     <div class="model-picker" id="${escAttr(id)}-picker">
       <div class="model-picker-input">
         <input type="text" id="${escAttr(id)}" value="${escAttr(value || "")}" autocomplete="off" onfocus="markEditing()" onclick="event.stopPropagation()">
         ${uiButton("▾", {level: "secondary", size: "sm", cls: "model-picker-toggle",
             onclick: `toggleModelPicker('${escAttr(id)}'); event.stopPropagation();`,
-            attrs: `aria-label="toggle models" aria-controls="${escAttr(id)}-list" aria-expanded="false"`})}
+            attrs: `aria-label="${zh ? "展开模型列表" : "toggle models"}" aria-controls="${escAttr(id)}-list" aria-expanded="false"`})}
       </div>
       <div class="model-picker-list" id="${escAttr(id)}-list" role="listbox">
-        <input type="text" class="model-picker-search" id="${escAttr(id)}-search" placeholder="filter models..." autocomplete="off" aria-label="filter models" oninput="filterModelPicker('${escAttr(id)}')" onfocus="markEditing()" onclick="event.stopPropagation()">
+        <input type="text" class="model-picker-search" id="${escAttr(id)}-search" placeholder="${zh ? "筛选模型…" : "filter models..."}" autocomplete="off" aria-label="${zh ? "筛选模型" : "filter models"}" oninput="filterModelPicker('${escAttr(id)}')" onfocus="markEditing()" onclick="event.stopPropagation()">
         <div class="model-picker-items" id="${escAttr(id)}-items"></div>
         <div class="model-picker-meta" id="${escAttr(id)}-meta" aria-live="polite"></div>
       </div>
@@ -496,14 +566,15 @@ function filterModelPicker(id){
 }
 
 function renderModelPickerItems(id, query){
+  const zh = typeof langZh === "function" && langZh();
   const itemsBox = document.getElementById(id + "-items");
   const metaBox = document.getElementById(id + "-meta");
   if (!itemsBox) return;
   const filtered = _modalModels.filter(m => (m.id || "").toLowerCase().includes(query));
   itemsBox.innerHTML = filtered.map((m, index) => `<div class="model-picker-item${index === 0 ? " active" : ""}" role="option" data-model="${escAttr(m.id)}">${esc(m.id)}</div>`).join("");
   if (metaBox){
-    if (_modalModels.length === 0) metaBox.textContent = "No models loaded — you can still type any model id.";
-    else if (filtered.length === 0) metaBox.textContent = `No models match "${query}".`;
+    if (_modalModels.length === 0) metaBox.textContent = zh ? "未加载模型 —— 仍可手动输入模型 ID。" : "No models loaded — you can still type any model id.";
+    else if (filtered.length === 0) metaBox.textContent = zh ? `没有匹配“${query}”的模型。` : `No models match "${query}".`;
     else metaBox.textContent = "";
   }
 }
@@ -527,23 +598,26 @@ function modalKeyPayload(provider){
 }
 
 function setProviderModalBusy(activeId, busy){
+  const zh = typeof langZh === "function" && langZh();
   ["pm-save", "pm-make-current"].forEach(id => {
     const button = document.getElementById(id);
     if (!button) return;
     if (!button.dataset.label) button.dataset.label = button.textContent;
     button.disabled = busy;
     button.textContent = busy && id === activeId
-      ? (id === "pm-make-current" ? "Switching…" : "Saving…")
+      ? (id === "pm-make-current" ? (zh ? "切换中…" : "Switching…") : (zh ? "保存中…" : "Saving…"))
       : button.dataset.label;
   });
   if (busy){
     const msg = document.getElementById("pm-msg");
     if (msg) msg.textContent = activeId === "pm-make-current"
-      ? "Switching provider…" : "Saving and validating changes…";
+      ? (zh ? "正在切换供应商…" : "Switching provider…")
+      : (zh ? "正在保存并验证更改…" : "Saving and validating changes…");
   }
 }
 
 async function submitProviderModal(provider, payload, activeId){
+  const zh = typeof langZh === "function" && langZh();
   setProviderModalBusy(activeId, true);
   let r;
   try { r = await postJSON("/api/providers", payload); }
@@ -551,7 +625,7 @@ async function submitProviderModal(provider, payload, activeId){
   if (!r.ok){
     setProviderModalBusy(activeId, false);
     const msg = document.getElementById("pm-msg");
-    if (msg) msg.textContent = r.error || "update failed";
+    if (msg) msg.textContent = r.error || (zh ? "更新失败" : "update failed");
     return;
   }
   editing = false;

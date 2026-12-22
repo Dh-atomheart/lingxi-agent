@@ -251,8 +251,11 @@ def test_theme_is_applied_before_paint():
 
 
 def test_theme_toggle_is_wired():
-    assert 'id="theme-toggle"' in _index()
-    assert re.search(r"^function cycleTheme\(", _js().get("theme.js", ""), re.MULTILINE)
+    """Theme switching lives inside the Settings modal and theme.js."""
+    js = _js()
+    assert "selectSettingsTheme" in js.get("settings-modal.js", "")
+    assert re.search(r"^function setTheme\(", js.get("theme.js", ""), re.MULTILINE)
+    assert re.search(r"^function cycleTheme\(", js.get("theme.js", ""), re.MULTILINE)
 
 
 def test_rail_links_carry_their_letter():

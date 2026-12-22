@@ -14,7 +14,7 @@ const paletteSrc = readFileSync(join(here, "../../lingxi/ops/static/js/palette.j
 function makeHarness() {
   const watchers = [];
   const dom = {
-    "lx-telemetry-strip": { innerHTML: "" },
+    "lx-chat-telemetry": { innerHTML: "" },
     "lx-workspaces": { innerHTML: "" },
     "lx-ws-crumb": { textContent: "" },
     "lx-ws-chip-name": { textContent: "" },
@@ -54,7 +54,7 @@ function makeHarness() {
   return { ctx, watchers, dom };
 }
 
-test("RUNFLOW handles llm_start, tool_start, context layers, and refreshes below-composer telemetry hover cards & workspaces", () => {
+test("RUNFLOW handles llm_start, tool_start, context layers, and refreshes below-composer telemetry bar & workspaces", () => {
   const { ctx, watchers, dom } = makeHarness();
   ctx.renderWorkspaces();
   assert.match(dom["lx-workspaces"].innerHTML, /\.lingxi-agent/);
@@ -72,9 +72,9 @@ test("RUNFLOW handles llm_start, tool_start, context layers, and refreshes below
   });
   assert.equal(ctx.__rf.stage, "llm");
   assert.equal(ctx.__rf.run_id, "run_abcdef1234");
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /Live · run_abcdef/);
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /Estimated · chars/);
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /lx-hover-card/);
+  assert.match(dom["lx-chat-telemetry"].innerHTML, /data-tele="session"/);
+  assert.match(dom["lx-chat-telemetry"].innerHTML, /is-live/);
+  assert.match(dom["lx-chat-telemetry"].innerHTML, /1\.8k chars/);
   assert.equal(dom["lx-chat-title"].textContent, "Weekly Sync");
 
   on({ kind: "tool_start", tool: "list_events", call_id: "c1", iteration: 1 });
@@ -93,10 +93,8 @@ test("RUNFLOW handles llm_start, tool_start, context layers, and refreshes below
   on({ kind: "done", reply: "All clear", latency_ms: 950, model: "deepseek-v4.1-flash" });
 
   assert.equal(ctx.__rf.stage, "done");
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /list_events/);
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /42ms/);
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /115ms/);
-  assert.match(dom["lx-telemetry-strip"].innerHTML, /Counted · tok/);
+  assert.match(dom["lx-chat-telemetry"].innerHTML, /512 tok/);
+  assert.match(dom["lx-chat-telemetry"].innerHTML, /576 · cache —/);
 });
 
 test("lxSquarify and lxAllocate400 render Tiles and exact 400-cell breakdown honestly", () => {

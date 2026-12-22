@@ -68,8 +68,8 @@ Object.assign(ZH, {
   "Evals — whether a turn or a release was good": "评测 —— 一轮对话或一次发布到底好不好",
   "Graph workflows — structure around the loop": "工作流 —— 循环之外的结构",
   "Arena — race models and memory through the same loop": "竞技场 —— 让模型和记忆跑同一个循环比一比",
-  "Model race — ten brains, one harness": "模型竞速 —— 十个大脑，同一个骨架",
-  "Memory race — one brain, five places to put facts": "记忆竞速 —— 同一个大脑，五个放事实的地方",
+  "Model race — ten brains, one harness": "模型竞速 —— 十个大脑，同一个运行时",
+  "Memory race — one brain, five places to put facts": "记忆竞速 —— 同一个大脑，五个存放事实的位置",
   "Behaviour — how a turn runs": "行为 —— 一轮对话怎么跑",
   "Database — everything Lingxi stores (state.db)": "数据库 —— Lingxi 存下的一切（state.db）",
 
@@ -138,7 +138,7 @@ Object.assign(ZH, {
 
   // --- setup screen (the sentences the server builds are in lingxi/lang.py)
   "Lingxi needs a model to think with. Pick a provider and paste an API key.":
-    "Lingxi 需要一个模型来思考。选一个提供商，填入 API Key。",
+    "Lingxi 需要一个模型来思考。选一个供应商，填入 API 密钥。",
   "Lingxi looked for a model key in these places, in this order, and found none:":
     "Lingxi 按以下顺序查找模型密钥，但都没有找到：",
   "A key you paste here is written to": "你填入的密钥会写入",
@@ -165,12 +165,11 @@ Object.assign(ZH, {
   "Run now": "立即运行",
   "Pause": "暂停",
   "Resume": "恢复",
-  "Delete": "删除",
   "paused": "已暂停",
-  "outbox only": "只写 outbox",
-  "no scheduled tasks — ask the agent (\"每天 7:30 给我简报\") or add one below": "还没有定时任务 —— 直接跟 agent 说「每天 7:30 给我简报」，或在下框新建",
+  "outbox only": "只写发件箱",
+  "no scheduled tasks — ask the agent (\"每天 7:30 给我简报\") or add one below": "还没有定时任务 —— 直接跟智能体说「每天 7:30 给我简报」，或在下方新建",
   "what to ask, e.g. 给我今天的日程": "要问什么，例如：给我今天的日程",
-  "每天 07:30 / every 2h": "每天 07:30 / every 2h",
+  "每天 07:30 / every 2h": "每天 07:30 / 每 2 小时",
   "until 2026-12-05 (optional)": "截止日 2026-12-05（可选）",
   "停用这个渠道（保留配置）": "停用这个渠道（保留配置）",
   "启用这个渠道": "启用这个渠道",
@@ -208,13 +207,13 @@ Object.assign(ZH, {
   "Today": "今天",
   "7 days": "7 天",
   "All": "全部",
-  "all estimated: tokens × list price": "均为估算：token 数 × 标价",
+  "all estimated: tokens × list price": "均为估算：Token 数 × 标价",
   "0 in / 0 out · 0 model calls": "输入 0 / 输出 0 · 0 次模型调用",
   "no results counted": "没有统计结果",
 
   // --- overview: the architecture chart
   "HARNESS — runs on your laptop · the turn inside is ephemeral":
-    "骨架 —— 跑在你自己电脑上 · 每次对话都是临时的",
+    "运行时 —— 跑在你自己电脑上 · 每轮对话都是临时装配",
   "cli · voice · web": "命令行 · 语音 · 网页",
   "Working memory": "工作记忆",
   "assembled per turn": "每轮重新拼装",
@@ -277,7 +276,7 @@ Object.assign(ZH, {
   "no turns yet": "还没有对话",
 
   // --- memory
-  "Memory vs Database — two views of one file.": "记忆 vs 数据库 —— 同一个文件的两个视角。",
+  "Memory vs Database — two views of one file.": "记忆与数据库 —— 同一个文件的两种视角。",
   "The three pillars": "三大支柱",
   "Semantic": "语义记忆",
   "Episodic": "情景记忆",
@@ -300,7 +299,7 @@ Object.assign(ZH, {
   "Self-management — it edits its own memory": "自我管理 —— 它会修改自己的记忆",
   "Web search": "网页搜索",
   "web": "网页",
-  "flagship": "招牌",
+  "flagship": "核心",
   "self-management": "自我管理",
   "Coming soon · on the architecture chart, not wired in yet (opt in with LINGXI_EXPERIMENTAL=1)":
     "即将推出 · 出现在架构图上，但还没接线（用 LINGXI_EXPERIMENTAL=1 提前试用）",
@@ -343,15 +342,15 @@ Object.assign(ZH, {
 
   // --- database
   "SQL console": "SQL 控制台",
-  "Database vs Memory.": "数据库 vs 记忆。",
+  "Database vs Memory.": "数据库与记忆的区别。",
   "This is the raw persistence layer — the literal SQLite tables. The Memory tab is the friendly view of the same rows (facts, episodes, skills, persona). One file, two altitudes. Where Hermes uses a MEMORY.md file, Lingxi uses these queryable tables — and mirrors them to a readable MEMORY.md too.":
-    "这里是原始的持久层 —— 字面意义上的 SQLite 表。「记忆」页是同一批行（事实、情景、技能、人格）的友好视图。同一个文件，两个高度。Hermes 用一个 MEMORY.md 文件，Lingxi 用这些可查询的表 —— 同时也会镜像出一份人能读的 MEMORY.md。",
+    "这里是原始的持久层 —— 字面意义上的 SQLite 表。「记忆」页是同一批行（事实、情景、技能、人格）的友好视图。同一个文件，两种视角。Hermes 使用 MEMORY.md 文件，Lingxi 使用这些可查询的表 —— 同时也会镜像出一份可读的 MEMORY.md。",
   "FTS5 — the keyword index": "FTS5 —— 关键词索引",
   "Tables — click a tab above, or a row here": "数据表 —— 点上面的标签，或这里的任意一行",
   "what it holds": "存了什么",
   "semantic memory — durable facts (Memory ▸ Semantic)": "语义记忆 —— 持久事实（记忆 ▸ 语义）",
   "episodic memory — dated summaries (Memory ▸ Episodic)": "情景记忆 —— 带日期的小结（记忆 ▸ 情景）",
-  "events the create_event tool wrote (the flagship task)": "create_event 工具写入的日程（招牌任务）",
+  "events the create_event tool wrote (the flagship task)": "create_event 工具写入的日程（核心任务）",
   "A read-only SQL console over": "只读 SQL 控制台，查询",
   "runs — the file is opened read-only, so nothing here can change your data.":
     "会执行 —— 数据库以只读方式打开，这里的操作改不了任何数据。",
@@ -399,8 +398,8 @@ Object.assign(ZH, {
   "Lets Jev decide which memories earn a place in each answer.": "由 Jev 决定哪些记忆值得进入每一次回答。",
   "Stores episodic memory in a Notion database.": "把情景记忆存进 Notion 数据库。",
   "Stores semantic memory in Supabase pgvector.": "把语义记忆存进 Supabase pgvector。",
-  "Stores semantic memory in a LangGraph store via LangMem.": "通过 LangMem 把语义记忆存进 LangGraph store。",
-  "Stores semantic memory in a Zep temporal graph.": "把语义记忆存进 Zep 时序图。",
+  "Stores semantic memory in a LangGraph store via LangMem.": "通过 LangMem 把语义记忆存进 LangGraph 存储。",
+  "Stores semantic memory in a Zep temporal graph.": "把语义记忆存进 Zep 时序知识图谱。",
   "Stores semantic memory in the Mem0 service.": "把语义记忆存进 Mem0 服务。",
   "Exports traces to an OTLP collector.": "把追踪数据导出到 OTLP 收集器。",
 
@@ -433,7 +432,6 @@ Object.assign(ZH, {
   // --- leftover chrome found by the second pass over the running page
   "Skip": "跳过",
   "Retrieve": "检索",
-  "Database tab": "数据库页",
   "Memory tab": "记忆页",
   "every message, tagged by session_id — consolidation reads from here":
     "每条消息，用 session_id 标记 —— 记忆整理从这里读",
@@ -473,16 +471,33 @@ Object.assign(ZH, {
   "Done": "完成",
   "Error": "出错",
   "Estimated · chars": "估算 · 字符",
-  "Counted · tok": "已计数 · tok",
+  "Counted · tok": "已计数 · Token",
   "No threads": "暂无对话",
   "Search commands, views, threads…": "搜索命令、视图或会话…",
   "MCP & computer use": "MCP 与电脑操作",
   "No scheduled tasks yet": "暂无定时任务",
-  "Needs:": "需要：",
   "See the screen, click, type, switch windows and launch apps.": "看屏幕、点按、输入、切换窗口并启动应用。",
   "Drive a browser through the accessibility tree: tabs, pages and stable selectors.": "通过无障碍树驱动浏览器：标签页、页面与更稳定的选择器。",
   "uv (with uvx). First start downloads Python 3.14 and dependencies (~100 MB).": "uv（自带 uvx）。首次启动会下载 Python 3.14 和依赖，约 100 MB。",
   "Node.js + npx, plus one npx playwright install chromium.": "Node.js + npx，以及一次 npx playwright install chromium。",
+
+  // --- shell chrome: static attributes and labels in index.html / embed.html
+  "Open command palette": "打开命令面板",
+  "Command palette": "命令面板",
+  "New workspace folder": "新建工作区文件夹",
+  "Workspaces and threads": "工作区与会话",
+  "Section views": "分区视图",
+  "Conversation": "对话记录",
+  "Active workspace folder": "当前工作区文件夹",
+  "Insert skill or quick action": "插入技能或快捷操作",
+  "Stop this reply": "停止本次回复",
+  "Session telemetry": "会话统计",
+  "Workspace and chat": "工作区与对话",
+  "More": "更多",
+  "More: show how it answered, open the full dashboard": "更多：查看回答过程，打开完整仪表盘",
+  "‹ Chat": "‹ 对话",
+  "Ctrl+K": "Ctrl+K",
+  "Esc": "Esc",
 });
 
 // Strings with a number in them cannot be exact keys: "3 facts" would need one

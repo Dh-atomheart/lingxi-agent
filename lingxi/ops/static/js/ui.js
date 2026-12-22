@@ -22,7 +22,7 @@ function uiBadge(text, variant = "neutral", title = ""){
 // Table — columns: [labelHtml, …]; rows: [[cellHtml, …], …]. Cells are HTML,
 // so a caller can put a badge or a link in one. A row can also be
 // {id, cells}, for code that finds its row by id (editFact in memory.js).
-function uiTable(columns, rows, {caption = "", empty = "nothing yet"} = {}){
+function uiTable(columns, rows, {caption = "", empty = (typeof langZh === "function" && langZh()) ? "暂无内容" : "nothing yet"} = {}){
   if (!rows.length) return uiCard(`<span class="empty">${empty}</span>`);
   const head = `<tr>${columns.map(c => `<th>${c}</th>`).join("")}</tr>`;
   const body = rows.map(r => {
@@ -42,7 +42,9 @@ function uiTabs(items){
 // Notice — level: note | ok | warn | failed. The level word is the mark.
 function uiNotice(level, html, action = ""){
   const role = level === "failed" ? ' role="alert"' : "";
-  return `<div class="notice notice-${level}"${role}><span class="notice-mark">${level}</span><div class="notice-body">${html}</div>${action ? `<div class="notice-action">${action}</div>` : ""}</div>`;
+  const zh = typeof langZh === "function" && langZh();
+  const mark = zh ? ({note: "说明", ok: "正常", warn: "提示", failed: "失败"}[level] || level) : level;
+  return `<div class="notice notice-${level}"${role}><span class="notice-mark">${mark}</span><div class="notice-body">${html}</div>${action ? `<div class="notice-action">${action}</div>` : ""}</div>`;
 }
 
 // Stat band — items: [{label, value, sub, tone}]; tone "ok" colours the value.
@@ -102,7 +104,7 @@ function uiLink(label, href, {title = ""} = {}){
 // the arrow keys move between items. Build the contents with uiMenuLabel,
 // uiMenuItem and uiMenuSep.
 let _menuTrigger = null;
-function openMenu(trigger, html, {width = "", align = "right"} = {}){
+function openMenu(trigger, html, {width = "", align = "right", preferUp = false} = {}){
   closeMenu();
   const m = document.createElement("div");
   m.className = "menu"; m.id = "ui-menu"; m.setAttribute("role", "menu");
@@ -111,9 +113,29 @@ function openMenu(trigger, html, {width = "", align = "right"} = {}){
   document.body.appendChild(m);
   const r = trigger.getBoundingClientRect();
   const gap = 6;
-  const left = align === "right" ? r.right - m.offsetWidth : r.left;
-  m.style.top = (r.bottom + gap) + "px";
-  m.style.left = Math.max(gap, Math.min(left, innerWidth - m.offsetWidth - gap)) + "px";
+  const margin = 10;
+  const vw = typeof innerWidth === "number" ? innerWidth : 1200;
+  const vh = typeof innerHeight === "number" ? innerHeight : 800;
+  const mw = m.offsetWidth || 220;
+  const mh = m.offsetHeight || 160;
+  const spaceBelow = Math.max(0, vh - r.bottom - gap - margin);
+  const spaceAbove = Math.max(0, r.top - gap - margin);
+  const openUp = preferUp
+    ? (spaceAbove >= Math.min(mh, 140) || spaceAbove > spaceBelow)
+    : (mh > spaceBelow && spaceAbove > spaceBelow);
+  const availH = Math.max(120, openUp ? spaceAbove : spaceBelow);
+  if (mh > availH){
+    m.style.maxHeight = availH + "px";
+    m.style.overflowY = "auto";
+  }
+  const actualH = Math.min(mh, availH);
+  const rawTop = openUp ? (r.top - gap - actualH) : (r.bottom + gap);
+  const clampedTop = Math.max(margin, Math.min(rawTop, vh - actualH - margin));
+  const rawLeft = align === "right" ? r.right - mw : r.left;
+  const clampedLeft = Math.max(margin, Math.min(rawLeft, vw - mw - margin));
+  m.style.top = clampedTop + "px";
+  m.style.left = clampedLeft + "px";
+  m.dataset.placement = openUp ? "top" : "bottom";
   _menuTrigger = trigger;
   const first = m.querySelector(".menu-item");
   if (first) first.focus();

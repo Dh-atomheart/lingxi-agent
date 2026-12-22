@@ -569,6 +569,9 @@ def collect() -> dict:
         # locale). The browser's own preference wins when it has one; this is
         # the fallback for a machine with no LANG and no choice made yet.
         "lang": lang.resolve_lang(),
+        # An explicit LINGXI_LANG is an owner decision the dashboard honours;
+        # a merely defaulted "en" must not overwrite a zh-CN browser.
+        "lang_explicit": bool((os.getenv("LINGXI_LANG") or "").strip()),
         "home": str(home.resolve()),
         "provider": settings.provider,
         "model": info["model"],
@@ -625,6 +628,10 @@ def collect() -> dict:
         # Where a model key was looked for, for the setup page (spec 013).
         # Paths and yes-or-no only: no value ever enters this payload.
         "key_locations": model_key_locations(),
+        # The browser's language switch is client-side, so keep the Chinese
+        # setup sentences beside the server-language ones.
+        "key_locations_zh": model_key_locations(ui_lang="zh"),
+        "key_locations_en": model_key_locations(ui_lang="en"),
         # The first-run Lingxi Memory question (spec 020): {pending, what}.
         "memory_choice": memory_choice_card(settings),
         "connections": [asdict(view) for view in list_connections()],

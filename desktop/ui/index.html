@@ -3,30 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Lingxi — daemon not reachable</title>
+  <title data-en="Lingxi — daemon not reachable" data-zh="Lingxi — 无法连接本地守护进程">Lingxi — daemon not reachable</title>
   <style>
     html, body { height: 100%; margin: 0; }
     body { display: grid; place-items: center; background: #1c1c1a; color: #f4efe5;
-           font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+           font: 15px/1.55 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
     main { max-width: 34rem; padding: 2rem; }
     .mark { width: 44px; height: 44px; border-radius: 11px; background: #e1ae05;
             display: grid; place-items: center; color: #1c1c1a; font-weight: 700; }
     h1 { font-size: 1.35rem; font-weight: 600; margin: 1.2rem 0 .5rem; }
     p { color: #bdb7aa; margin: .5rem 0; }
     code { font: 13px ui-monospace, Menlo, Consolas, monospace; color: #f4efe5; }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <main>
     <div class="mark" aria-hidden="true">L</div>
-    <h1>Lingxi could not reach its local daemon</h1>
-    <p>The desktop shell starts <code>python -m lingxi daemon</code> when no
-       running instance is found. It did not answer on the loopback address
-       within 15 seconds.</p>
-    <p>Start it once from the repository root with
-       <code>.venv/Scripts/python -m lingxi daemon</code> (Windows) or
-       <code>.venv/bin/python -m lingxi daemon</code>, then reopen this window.
-       Terminal logs show the reason without any secret token.</p>
+    <h1 data-en="Lingxi could not reach its local daemon" data-zh="Lingxi 无法连接本地守护进程">Lingxi could not reach its local daemon</h1>
+    <p data-en="The desktop shell starts <code>python -m lingxi daemon</code> when no running instance is found. It did not answer on the loopback address."
+       data-zh="桌面端在没有找到运行中的实例时，会自动启动 <code>python -m lingxi daemon</code>。但本地回环地址没有响应。">The desktop shell starts <code>python -m lingxi daemon</code> when no running instance is found. It did not answer on the loopback address.</p>
+    <p data-en="Start it once from the repository root with <code>.venv/Scripts/python -m lingxi daemon</code> (Windows) or <code>.venv/bin/python -m lingxi daemon</code>, then reopen this window. Terminal logs show the reason without any secret token."
+       data-zh="请在仓库根目录手动启动一次：Windows 使用 <code>.venv/Scripts/python -m lingxi daemon</code>，其他系统使用 <code>.venv/bin/python -m lingxi daemon</code>，然后重新打开此窗口。终端日志会说明原因，且不会输出任何密钥令牌。">Start it once from the repository root with <code>.venv/Scripts/python -m lingxi daemon</code> (Windows) or <code>.venv/bin/python -m lingxi daemon</code>, then reopen this window. Terminal logs show the reason without any secret token.</p>
   </main>
+  <script>
+    (function(){
+      var saved = null;
+      try { saved = localStorage.getItem("lingxi-lang"); } catch (e) {}
+      var lang = (saved || navigator.language || (navigator.languages && navigator.languages[0]) || "").toLowerCase();
+      if (lang.indexOf("zh") !== 0) return;
+      document.documentElement.lang = "zh-CN";
+      document.querySelectorAll("[data-zh]").forEach(function(el){
+        el.innerHTML = el.getAttribute("data-zh");
+        var title = el.getAttribute("data-zh");
+        if (el.tagName === "TITLE") document.title = title;
+      });
+    })();
+  </script>
 </body>
 </html>

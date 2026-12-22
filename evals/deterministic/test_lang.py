@@ -16,6 +16,8 @@ Offline: no model, no network, no new dependency.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from lingxi import lang
 from lingxi.key_locations import model_key_locations
 from lingxi.runtime.session import language_rule
@@ -100,3 +102,33 @@ def test_the_dashboard_is_told_the_server_language():
     source = (Path(__file__).resolve().parents[2] / "lingxi" / "ops" / "dashboard.py")
     text = source.read_text(encoding="utf-8")
     assert '"lang": lang.resolve_lang()' in text
+    # The browser can switch language without changing the daemon's env, so
+    # the payload also carries Chinese setup copy and whether LINGXI_LANG was
+    # explicitly set (a defaulted "en" must not overwrite a zh-CN browser).
+    assert '"key_locations_zh": model_key_locations(ui_lang="zh")' in text
+    assert '"key_locations_en": model_key_locations(ui_lang="en")' in text
+    assert '"lang_explicit"' in text
+
+
+def test_key_locations_accepts_the_callers_language(tmp_path):
+    """The dashboard asks for Chinese setup prose explicitly while the
+    terminal keeps the process locale; no env mutation is needed."""
+    report_zh = model_key_locations(cwd=tmp_path, env={}, user_home=tmp_path / "home",
+                                    ui_lang="zh")
+    assert report_zh["places"][0]["where"] == "环境变量"
+    assert report_zh["intro"].startswith("Lingxi 按以下顺序查找模型密钥")
+    assert "你填入的密钥会写入" in report_zh["save_note"]
+    report_en = model_key_locations(cwd=tmp_path, env={}, user_home=tmp_path / "home",
+                                    ui_lang="en")
+    assert report_en["places"][0]["where"] == "Environment variables"
+    assert report_en["intro"].startswith("Lingxi looked for a model key")
+
+
+def test_memory_choice_card_ships_both_languages():
+    from lingxi import memory_choice
+    from lingxi.config import Settings
+
+    card = memory_choice.card(Settings(home=Path("/nonexistent-home")))
+    assert card["what_zh"] == memory_choice.WHAT_LEAVES_ZH
+    assert card["what_en"] == memory_choice.WHAT_LEAVES
+    assert "what" in card

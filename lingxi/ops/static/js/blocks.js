@@ -37,8 +37,9 @@ function reportBlock(lang, raw){
   if (!body) return null;
   // No label in the head: the report's own heading already names the block.
   // The raw JSON rides along hidden, so copyCode (util.js) copies it as before.
-  const copy = uiButton("Copy", {level: "tertiary", size: "sm", cls: "mdcode-copy", onclick: "copyCode(this)",
-    attrs: `aria-label="Copy ${known[0]} JSON"`});
+  const zh = typeof langZh === "function" && langZh();
+  const copy = uiButton(zh ? "复制" : "Copy", {level: "tertiary", size: "sm", cls: "mdcode-copy", onclick: "copyCode(this)",
+    attrs: `aria-label="${zh ? "复制" : "Copy"} ${known[0]} JSON"`});
   // The class keeps the fence's own suffix ("compare", not the human name
   // "comparison"), which is what every existing selector was written against.
   // Strip the prefix by its TEXT, not by counting characters: the count was 5
@@ -83,6 +84,8 @@ const RB_DATE = /^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/;
 const RB_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function timelineDate(date){
   const [y, m, d] = date.split("-");
+  const zh = typeof langZh === "function" && langZh();
+  if (zh) return d ? `${y}年${Number(m)}月${Number(d)}日` : `${y}年${Number(m)}月`;
   const month = RB_MONTHS[Number(m) - 1];
   return d ? `${Number(d)} ${month} ${y}` : `${month} ${y}`;
 }
@@ -120,9 +123,10 @@ function chartBlock(json){
 
 // Yes, No, Unknown or the text: each mark is a word, never colour alone.
 function compareMark(cell){
-  if (cell === true) return `<span class="rb-yes">Yes</span>`;
-  if (cell === false) return `<span class="rb-no">No</span>`;
-  if (cell === null) return `<span class="rb-unknown">Unknown</span>`;
+  const zh = typeof langZh === "function" && langZh();
+  if (cell === true) return `<span class="rb-yes">${zh ? "是" : "Yes"}</span>`;
+  if (cell === false) return `<span class="rb-no">${zh ? "否" : "No"}</span>`;
+  if (cell === null) return `<span class="rb-unknown">${zh ? "未知" : "Unknown"}</span>`;
   return esc(cell);
 }
 
@@ -139,7 +143,8 @@ function compareBlock(json){
     return [esc(r.name), ...cells.map(compareMark)];
   });
   if (rows.includes(null)) return null;
-  return `<div class="rb-compare">${uiTable([`<span class="rb-sr">Name</span>`, ...json.columns.map(esc)], rows)}</div>`;
+  const zh = typeof langZh === "function" && langZh();
+  return `<div class="rb-compare">${uiTable([`<span class="rb-sr">${zh ? "名称" : "Name"}</span>`, ...json.columns.map(esc)], rows)}</div>`;
 }
 
 function timelineBlock(json){
@@ -176,6 +181,9 @@ function sourcesBlock(json){
   if (items.includes(null)) return null;
   // Labelled "treg cost", never a total: the model's own cost is not in
   // Sources, and the turn's receipt is the one place a total is shown.
-  const total = paid ? `<div class="rb-note">treg cost ${money(spent)} over ${paid} ${paid === 1 ? "call" : "calls"}.</div>` : "";
+  const zh = typeof langZh === "function" && langZh();
+  const total = paid ? `<div class="rb-note">${zh
+    ? `treg 费用 ${money(spent)}，共 ${paid} 次调用。`
+    : `treg cost ${money(spent)} over ${paid} ${paid === 1 ? "call" : "calls"}.`}</div>` : "";
   return `<ol class="rb-sources">${items.join("")}</ol>${total}`;
 }

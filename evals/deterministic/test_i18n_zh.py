@@ -20,11 +20,13 @@ files, the same spirit as test_static_assets.py.
 
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 
 STATIC = Path(__file__).resolve().parents[2] / "lingxi" / "ops" / "static"
 INDEX = (STATIC / "index.html").read_text(encoding="utf-8")
+EMBED = (STATIC / "embed.html").read_text(encoding="utf-8")
 ENGINE = (STATIC / "js" / "i18n.js").read_text(encoding="utf-8")
 CATALOG = (STATIC / "js" / "i18n-zh.js").read_text(encoding="utf-8")
 SETUP = (STATIC / "js" / "setup.js").read_text(encoding="utf-8")
@@ -107,6 +109,68 @@ def test_the_dom_pass_is_wired_into_the_bootstrap():
     assert "childList: true" in ENGINE
 
 
+def test_chat_chrome_is_translated_but_reply_text_is_not():
+    """The chat dock wraps chrome (copy button, receipts, report labels) as
+    well as model output. Skipping the whole .chatlog kept every one of those
+    labels English; only the message subtrees may be skipped."""
+    skip = re.search(r"const SKIP_CLASSES = \[([^\]]*)\]", ENGINE)
+    assert skip, "SKIP_CLASSES is gone"
+    assert '"chatlog"' not in skip.group(1), "the chat dock's chrome must be translated"
+    for cls in ("bubble", "r", "mdcode"):
+        assert f'"{cls}"' in skip.group(1), f".{cls} must still be skipped"
+
+
+def test_attributes_of_chat_chrome_still_translate():
+    """Attributes on the chat log (its aria-label) are UI copy even though
+    the reply paragraphs inside it are data."""
+    assert "function i18nAttrSkipped(" in ENGINE
+    assert 'c === "chatlog"' in ENGINE
+    assert "i18nAttrSkipped(el)" in ENGINE
+
+
+def test_whole_paragraphs_collapse_template_whitespace():
+    """A sentence written across lines has indentation spaces the catalog
+    never spells. The lookup collapses whitespace instead of falling back to
+    English mid-paragraph."""
+    assert "function _lookupKey(" in ENGINE
+    assert 'replace(/\\s+/g, " ")' in ENGINE
+    assert "tPattern(key)" in ENGINE
+
+
+def test_static_shell_attributes_have_entries_when_text_does():
+    keys = _keys()
+    for name, page in (("index.html", INDEX), ("embed.html", EMBED)):
+        for attr, text in re.findall(r'(title|aria-label|placeholder)="([^"]+)"', page):
+            text = html.unescape(text)
+            if text in ("灵犀 Lingxi", "Lingxi", "Ctrl+K", "Esc"):
+                continue
+            assert text in keys, f"{name} {attr}={text!r} has no Chinese entry"
+
+
+def test_default_server_language_cannot_overwrite_browser_language():
+    """A zh-CN browser on a default-configured daemon (D.lang == 'en' on
+    Windows) used to be flipped to English on the first fetch. Only an
+    explicit LINGXI_LANG may override the browser preference."""
+    assert "function browserLang(" in ENGINE
+    assert "d.lang_explicit" in ENGINE
+    dashboard = (STATIC.parent / "dashboard.py").read_text(encoding="utf-8")
+    assert '"lang_explicit"' in dashboard
+    assert '"lang": lang.resolve_lang()' in dashboard
+
+
+def test_desktop_shell_chrome_follows_chinese_too():
+    """The Tauri tray and the static daemon-unreachable page are outside the
+    dashboard DOM; both carry a Chinese face alongside English."""
+    root = STATIC.parents[2]
+    recovery = (root / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "data-zh" in recovery and "data-en" in recovery
+    assert "lingxi-lang" in recovery and "Lingxi 无法连接本地守护进程" in recovery
+    shell = (root / "desktop" / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "ui_lang_is_zh" in shell and "GetUserDefaultUILanguage" in shell
+    for label in ("打开 Lingxi", "登录时启动 Lingxi", "退出 Lingxi"):
+        assert label in shell, f"tray label {label!r} missing"
+
+
 def test_model_output_and_user_text_are_never_translated():
     """The dictionary maps English UI strings, so a reply that happens to quote
     one ('Overview') must not come back as 概览. The reply/user subtrees and
@@ -122,7 +186,9 @@ def test_model_output_and_user_text_are_never_translated():
 
 
 def test_the_language_switch_exists_and_persists():
-    assert 'id="lang-toggle"' in INDEX
+    settings_modal = (STATIC / "js" / "settings-modal.js").read_text(encoding="utf-8")
+    assert "selectSettingsLang" in settings_modal
+    assert re.search(r"^function setLang\(", ENGINE, re.MULTILINE)
     assert re.search(r"^function toggleLang\(", ENGINE, re.MULTILINE)
     assert "localStorage.setItem(LANG_KEY" in ENGINE
     # The server's LINGXI_LANG fills in only when the browser has no preference.

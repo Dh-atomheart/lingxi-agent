@@ -103,8 +103,8 @@ lingxi mcp preset add playwright   # microsoft/playwright-mcp：多页面/多标
 | 数据库 | `a[href="#database"]` |
 | 连接 | `a[href="#connections"]` |
 
-语言按钮是 `#lang-toggle`（可见文字是"你要切换到的那种语言"，中英两副面孔，
-别拿它当导航点）。
+语言切换在「设置中心 → 通用 → 界面语言」里（旧版侧栏的 `#lang-toggle` 已移除；
+脚本里也可以调用 `setLang("zh")` / `setLang("en")`，会保存选择并刷新页面）。
 
 ### Discord：一个频道一个上下文
 
@@ -508,4 +508,3 @@ python evals/fixtures/mcp_demo_server.py --http --port 8931
 
 Requires `mcp>=2.1` (`pip install -e '.[mcp]'`). The 1.x SDK spelled this
 transport differently and the remote branch does not work on it.
-

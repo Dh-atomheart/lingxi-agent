@@ -9,7 +9,9 @@
 // State survives the 5s refresh redraw (the view rebuilds from here) AND — via
 // localStorage — tab switches and full reloads, so a finished race isn't lost.
 // Kept out of the chat log on purpose: a benchmark isn't a conversation.
-let compareState = { message: "Build a Kanto team around Pikachu — search current picks, remember it, and schedule two training sessions this week.",
+const COMPARE_SAMPLE_EN = "Build a Kanto team around Pikachu — search current picks, remember it, and schedule two training sessions this week.";
+const COMPARE_SAMPLE_ZH = "围绕皮卡丘组建一支关都队伍——查一下当前的选择，记住它，并安排本周的两次训练。";
+let compareState = { message: COMPARE_SAMPLE_EN,
                      picked: null, running: false, results: null, order: null, sortBy: "latency",
                      // grade every race by default, with a neutral (non-racing) referee
                      judge: true, judgeModel: "openai:gpt-5.6-sol" };
@@ -45,7 +47,9 @@ function setBoardSort(key){
   editing = false; render();
 }
 async function clearCompareHistory(){
-  if (!confirm("Clear the compare scoreboard and race history? (Only the arena's own log — your real data is untouched.)")) return;
+  const zh = typeof langZh === "function" && langZh();
+  if (!confirm(zh ? "清空竞速记分板和竞速历史？（只清除竞技场自己的日志，你的真实数据不受影响。）"
+                  : "Clear the compare scoreboard and race history? (Only the arena's own log — your real data is untouched.)")) return;
   const r = await postJSON("/api/compare/clear", {});
   compareState.history = r.runs || []; compareState.aggregate = r.aggregate || [];
   editing = false; render();
@@ -55,6 +59,7 @@ async function clearCompareHistory(){
 // graded models untouched.
 async function regradeCompare(){
   if (compareState.regrading) return;
+  const zh = typeof langZh === "function" && langZh();
   compareState.regrading = true; editing = false; render();
   try {
     const r = await postJSON("/api/compare/regrade",
@@ -64,7 +69,7 @@ async function regradeCompare(){
     if (last && compareState.results){
       last.results.forEach(x => { if (compareState.results[x.spec]) compareState.results[x.spec].quality = x.quality; });
     }
-  } catch(e){ compareState.raceError = "re-grade failed: " + e; }
+  } catch(e){ compareState.raceError = (zh ? "重新评分失败：" : "re-grade failed: ") + e; }
   compareState.regrading = false; editing = false; render();
 }
 // Grade ONE card — the referee sometimes 429-skips a single model. Grades just
@@ -72,6 +77,7 @@ async function regradeCompare(){
 async function gradeCard(spec){
   const R = compareState.results || {};
   if (!R[spec] || R[spec]._grading) return;
+  const zh = typeof langZh === "function" && langZh();
   R[spec]._grading = true; editing = false; render();
   try {
     const r = await postJSON("/api/compare/regrade",
@@ -79,18 +85,20 @@ async function gradeCard(spec){
     compareState.history = r.runs || []; compareState.aggregate = r.aggregate || [];
     const row = ((r.runs || [])[0] || {}).results?.find(x => x.spec === spec);
     if (row && R[spec]) R[spec].quality = row.quality;
-  } catch(e){ compareState.raceError = "grade failed: " + e; }
+  } catch(e){ compareState.raceError = (zh ? "评分失败：" : "grade failed: ") + e; }
   if (R[spec]) R[spec]._grading = false;
   editing = false; render();
 }
 // Delete ONE race from the scoreboard (its models leave the totals), leaving
 // every other race intact — vs "clear all" which wipes the whole history.
 async function deleteCompareRun(ts){
-  if (!ts || !confirm("Delete just this run from the scoreboard? (Other races stay.)")) return;
+  const zh = typeof langZh === "function" && langZh();
+  if (!ts || !confirm(zh ? "只从记分板删除这一次竞速？（其他竞速保留。）"
+                         : "Delete just this run from the scoreboard? (Other races stay.)")) return;
   try {
     const r = await postJSON("/api/compare/delete_run", {ts});
     compareState.history = r.runs || []; compareState.aggregate = r.aggregate || [];
-  } catch(e){ compareState.raceError = "delete failed: " + e; }
+  } catch(e){ compareState.raceError = (zh ? "删除失败：" : "delete failed: ") + e; }
   editing = false; render();
 }
 // Dismiss the race CARDS (the per-model columns) only — the cumulative
@@ -167,7 +175,7 @@ const JUDGES = [
   {spec:"openai:gpt-5.6-sol",            label:"GPT-5.6 Sol"},
   {spec:"anthropic:claude-opus-4-8",     label:"Claude Opus 4.8"},
   {spec:"gemini:gemini-3.1-pro-preview", label:"Gemini 3.1 Pro"},
-  {spec:"kimi:kimi-k3",                  label:"Kimi K3 (contestant)"},
+  {spec:"kimi:kimi-k3",                  label:"Kimi K3 (contestant)", labelZh:"Kimi K3（参赛模型）"},
 ];
 function setJudgeModel(spec){ compareState.judgeModel = spec; editing = false; render(); }
 
@@ -175,8 +183,10 @@ function setJudgeModel(spec){ compareState.judgeModel = spec; editing = false; r
 // broken contestant (e.g. a keyless provider) never blocks the others. Results
 // are keyed by spec into compareState.results; the grid redraws per event.
 async function runCompare(){
+  const zh = typeof langZh === "function" && langZh();
+  const message = (zh && compareState.message === COMPARE_SAMPLE_EN) ? COMPARE_SAMPLE_ZH : compareState.message;
   const specs = [...compareState.picked];
-  if (!compareState.message.trim() || !specs.length || compareState.running) return;
+  if (!message.trim() || !specs.length || compareState.running) return;
   editing = false;   // release the typing lock so the racing/results redraws show
   compareState.running = true;
   compareState.order = specs;      // columns to show, in picked order
@@ -188,7 +198,7 @@ async function runCompare(){
   try {
     const res = await fetch("/api/compare/stream", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({message: compareState.message, models: specs, judge: !!compareState.judge,
+      body: JSON.stringify({message, models: specs, judge: !!compareState.judge,
         judge_model: compareState.judgeModel || "openai:gpt-5.6-sol", coding: !!compareState.coding,
         apple: !!compareState.apple})});
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -240,13 +250,22 @@ async function runCompare(){
 // Plain-English reason for the common, expected failure modes — so the arena
 // reads honestly on camera (the raw error stays below, muted).
 function compareErrorReason(err){
+  const zh = typeof langZh === "function" && langZh();
   const e = (err || "").toLowerCase();
-  if (e.includes("reasoning_effort") || e.includes("/v1/responses")) return "can't call tools — reasoning model, needs the /v1/responses API";
-  if (e.includes("not a chat model") || e.includes("v1/completions")) return "not a chat model — needs the completions/responses API, not chat";
-  if (e.includes("thought_signature")) return "can't call tools — missing thought_signature echo";
-  if (e.includes("credit") || e.includes("permission-denied") || e.includes("license")) return "no credits/licenses on this provider";
-  if (e.includes("max_tokens")) return "token-parameter mismatch";
-  if (e.includes("not found") || e.includes("no longer available")) return "model id not available";
+  if (e.includes("reasoning_effort") || e.includes("/v1/responses")) return zh
+    ? "无法调用工具：推理模型需要使用 /v1/responses API"
+    : "can't call tools — reasoning model, needs the /v1/responses API";
+  if (e.includes("not a chat model") || e.includes("v1/completions")) return zh
+    ? "不是聊天模型：需要 completions/responses API，而不是普通对话接口"
+    : "not a chat model — needs the completions/responses API, not chat";
+  if (e.includes("thought_signature")) return zh
+    ? "无法调用工具：缺少 thought_signature 回传"
+    : "can't call tools — missing thought_signature echo";
+  if (e.includes("credit") || e.includes("permission-denied") || e.includes("license")) return zh
+    ? "该供应商没有额度或授权"
+    : "no credits/licenses on this provider";
+  if (e.includes("max_tokens")) return zh ? "Token 参数不匹配" : "token-parameter mismatch";
+  if (e.includes("not found") || e.includes("no longer available")) return zh ? "模型 ID 不可用" : "model id not available";
   return null;
 }
 // "knows to 2026-01" next to the model name — each brain's knowledge cutoff,
@@ -254,26 +273,30 @@ function compareErrorReason(err){
 // not low capability (a model can't know about releases after its cutoff).
 // Server-supplied (MODEL_CUTOFF in dashboard.py); absent = vendor unpublished.
 function cutoffTag(cutoff){
+  const zh = typeof langZh === "function" && langZh();
+  const title = zh ? "知识截止时间——该模型的世界知识到此为止，无法了解此后发布的内容"
+                   : "knowledge cutoff — this model's world knowledge ends here; it cannot know releases after this date";
   return cutoff ? ` <span class="meta" style="font-size:var(--text-xs);white-space:nowrap"
-    title="knowledge cutoff — this model's world knowledge ends here; it cannot know releases after this date">knows to ${esc(cutoff)}</span>` : "";
+    title="${title}">${zh ? "知识截止" : "knows to"} ${esc(cutoff)}</span>` : "";
 }
 // The sub-agent's receipt: pi working inside this card. Live = a small
 // terminal window (last lines, cleaned of markdown fences). Finished = one
 // quiet summary row that expands on click — the reply below already shows the
 // final code, so the pane must not repeat it. Full stream: pi-transcript-events.jsonl.
 function subPane(sub, live, spec){
+  const zh = typeof langZh === "function" && langZh();
   const seq = [];   // collapse repeats: write, bash, bash -> write · bash ×2
   for (const t of sub.tools||[]){
     const last = seq[seq.length-1];
     if (last && last.t === t) last.n++; else seq.push({t, n:1});
   }
   const toolStr = seq.map(x => x.n>1 ? `${x.t} ×${x.n}` : x.t).join(" · ");
-  const tok = sub.tokens_in ? `${(sub.tokens_in/1000).toFixed(1)}k tok` : "";
+  const tok = sub.tokens_in ? `${(sub.tokens_in/1000).toFixed(1)}k ${zh ? "Token" : "tok"}` : "";
   const clean = (sub.text||"").replace(/```[a-zA-Z]*\n?/g, "").trim();
   const tail = clean.split("\n").filter(Boolean).slice(-4).map(esc).join("\n");
   const head = `<span class="mm-prov">pi</span><span class="subterm-t">${esc(toolStr)||"…"}</span>` +
-    (tok ? `<span class="meta" title="the sub-agent's tokens — billed to this card's cost">${tok}</span>` : "");
-  if (live) return `<div class="subterm live"><div class="subterm-h">${head}<span class="live-dot"></span></div><pre>${tail||"spawning…"}</pre></div>`;
+    (tok ? `<span class="meta" title="${zh ? "子代理的 Token——计入本卡片成本" : "the sub-agent's tokens — billed to this card's cost"}">${tok}</span>` : "");
+  if (live) return `<div class="subterm live"><div class="subterm-h">${head}<span class="live-dot"></span></div><pre>${tail||(zh ? "正在启动…" : "spawning…")}</pre></div>`;
   // remember open/closed across re-renders — render() rebuilds the DOM every
   // refresh tick, which would otherwise snap an expanded pane shut mid-read
   return `<details class="subterm"${sub.open?" open":""} ontoggle="const r=compareState.results['${esc(spec)}']; if(r&&r.sub) r.sub.open=this.open">
@@ -283,28 +306,34 @@ function subPane(sub, live, spec){
 // programs). Clamp past a threshold with a fade + toggle; open state lives on
 // the card's state so the refresh tick doesn't snap it shut.
 function replyBlock(res){
+  const zh = typeof langZh === "function" && langZh();
   const r = res.reply||"";
   // height comes from LINES, not characters — 20 short code lines are taller
   // than a 400-char paragraph
   const long = r.length > 400 || (r.match(/\n/g)||[]).length > 8;
   if (!long) return `<div class="r cmp-reply">${renderMarkdown(res.reply||"")}</div>`;
   return `<div class="r cmp-reply ${res.replyOpen?"":"clamped"}">${renderMarkdown(res.reply||"")}</div>
-    ${uiButton(res.replyOpen?"show less":"show full reply", {level: "tertiary", size: "sm", cls: "cmp-more",
+    ${uiButton(res.replyOpen ? (zh ? "收起" : "show less") : (zh ? "展开完整回复" : "show full reply"), {level: "tertiary", size: "sm", cls: "cmp-more",
       onclick: `const r=compareState.results['${esc(res.spec)}']; if(r){r.replyOpen=!r.replyOpen; render();}`})}`;
 }
 function compareCol(res){
+  const zh = typeof langZh === "function" && langZh();
+  const gateWord = zh ? "检索闸门" : "gate";
   if (res.error){
     const why = compareErrorReason(res.error);
     return uiCard(`<div class="cmp-h"><span class="mm-prov">${esc(res.provider)}</span> <code>${esc(res.model)}</code>${cutoffTag(res.cutoff)}
-      ${uiBadge("error", "bad")}</div>
+      ${uiBadge(zh ? "错误" : "error", "bad")}</div>
       ${why?`<div class="meta" style="color:var(--bad)"><b>${esc(why)}</b></div>`:""}
       <div class="meta" style="opacity:.7">${esc(res.error)}</div>`, {cls: "cmp-col err", size: "sm"});
   }
   const tools = (res.tools||[]).map(t => t.tool === "delegate_task"
-    ? `<span class="stage done subagent" title="the loop spawned a pi sub-agent on ${esc(res.model)} to write &amp; run the code">delegate_task → pi · ${esc(res.model)}</span>`
+    ? `<span class="stage done subagent" title="${zh
+        ? `主循环在 ${esc(res.model)} 上派生了 pi 子代理来编写并运行代码`
+        : `the loop spawned a pi sub-agent on ${esc(res.model)} to write &amp; run the code`}">delegate_task → pi · ${esc(res.model)}</span>`
     : toolChip(t.tool)).join("");
   const decision = res.gate ? res.gate.decision : "…";
-  const gateBadgeHtml = uiBadge("gate · " + esc(decision), decision === "retrieve" ? "live" : "neutral");
+  const shownDecision = zh ? ({retrieve: "检索", skip: "跳过"}[decision] || decision) : decision;
+  const gateBadgeHtml = uiBadge(gateWord + " · " + esc(shownDecision), decision === "retrieve" ? "live" : "neutral");
   if (res.streaming){
     return uiCard(`
       <div class="cmp-h"><span class="mm-prov">${esc(res.provider)}</span> <code>${esc(res.model)}</code>${cutoffTag(res.cutoff)}
@@ -312,27 +341,32 @@ function compareCol(res){
       <div class="cmp-stats">${gateBadgeHtml}</div>
       ${tools?`<div class="stages" style="flex-wrap:wrap">${tools}</div>`:""}
       ${res.sub?subPane(res.sub, true):""}
-      <div class="meta">${(res.tools||[]).length?"running tools…":"thinking…"} <span class="caret"></span></div>`,
+      <div class="meta">${(res.tools||[]).length ? (zh ? "正在运行工具…" : "running tools…") : (zh ? "思考中…" : "thinking…")} <span class="caret"></span></div>`,
       {cls: "cmp-col", size: "sm"});
   }
   const c = res.completion;
   const completionBadge = c ? (c.passed
-    ? uiBadge("solved", "ok", c.why || "")
-    : uiBadge("failed · " + esc(c.why || ""), "bad", c.why || "")) : "";
+    ? uiBadge(zh ? "已完成" : "solved", "ok", c.why || "")
+    : uiBadge((zh ? "失败 · " : "failed · ") + esc(c.why || ""), "bad", c.why || "")) : "";
   const q = res.quality;
   const qualityBadge = q && q.score!=null
-    ? uiBadge(`${q.score} / 10`, "value", `graded ${q.score}/10 by ${q.judge||"referee"} — ${q.reason||""}`) : "";
+    ? uiBadge(`${q.score} / 10`, "value",
+        zh ? `由 ${q.judge||"裁判"} 评分 ${q.score}/10 —— ${q.reason||""}`
+           : `graded ${q.score}/10 by ${q.judge||"referee"} — ${q.reason||""}`) : "";
   // per-card grade button — grade just this card if the referee skipped it (429)
-  const gradeBtn = uiButton(res._grading?"grading…":(q&&q.score!=null?"re-grade":"grade"), {level: "tertiary", size: "sm",
-    cls: "cmp-grade1", title: "grade this card with the referee", onclick: `gradeCard('${esc(res.spec)}')`});
+  const gradeBtn = uiButton(res._grading ? (zh ? "评分中…" : "grading…")
+      : (q && q.score!=null ? (zh ? "重新评分" : "re-grade") : (zh ? "评分" : "grade")),
+    {level: "tertiary", size: "sm",
+    cls: "cmp-grade1", title: zh ? "由裁判为这张卡片评分" : "grade this card with the referee",
+    onclick: `gradeCard('${esc(res.spec)}')`});
   return uiCard(`
     <div class="cmp-h"><span class="mm-prov">${esc(res.provider)}</span> <code>${esc(res.model)}</code>${cutoffTag(res.cutoff)}${completionBadge}${qualityBadge}${gradeBtn}</div>
     <div class="cmp-stats">
       ${gateBadgeHtml}
       ${uiBadge(secs(res.latency_ms), "value")}
-      ${uiBadge(`${res.iterations??"?"} iter`, "value")}
+      ${uiBadge(`${res.iterations??"?"} ${zh ? "迭代" : "iter"}`, "value")}
       ${uiBadge(money(res.cost_usd||0), "value")}
-      ${uiBadge(`${(res.tokens_in||0)+(res.tokens_out||0)} tok`, "value")}
+      ${uiBadge(`${(res.tokens_in||0)+(res.tokens_out||0)} ${zh ? "Token" : "tok"}`, "value")}
     </div>
     ${tools?`<div class="stages" style="flex-wrap:wrap">${tools}</div>`:""}
     ${res.sub?subPane(res.sub, false, res.spec):""}
@@ -353,12 +387,15 @@ VIEWS.compare = function(d, sub){
 };
 
 function modelArenaView(d){
+  const zh = typeof langZh === "function" && langZh();
   const pinned = compareModels(d);
   const chips = pinned.length ? pinned.map(p => {
     const spec = `${p.provider}:${p.model}`, on = compareState.picked.has(spec);
     return `<label class="cmp-pick ${on?"on":""}"><input type="checkbox" ${on?"checked":""}
       onchange="toggleCompareModel('${esc(spec)}')"> <span class="mm-prov">${esc(p.provider)}</span> ${esc(p.model)}</label>`;
-  }).join("") : `<div class="meta">No models pinned yet — star some in ${uiLink("Models", "#models")}.</div>`;
+  }).join("") : `<div class="meta">${zh
+    ? `还没有置顶模型——先到 ${uiLink("模型", "#models")} 页面收藏几个。`
+    : `No models pinned yet — star some in ${uiLink("Models", "#models")}.`}</div>`;
   const n = compareState.picked ? compareState.picked.size : 0;
 
   // One column per raced model, in order. Each shows "racing…" until its result
@@ -376,28 +413,34 @@ function modelArenaView(d){
                      cost:    r => r.cost_usd || 0,
                      tokens:  r => (r.tokens_in || 0) + (r.tokens_out || 0) };
     const key = metric[compareState.sortBy] || metric.latency;
-    const sorters = [["latency", "seconds"], ["tokens", "tokens"], ["cost", "money"]];
+    const sorters = zh
+      ? [["latency", "秒"], ["tokens", "Token"], ["cost", "费用"]]
+      : [["latency", "seconds"], ["tokens", "tokens"], ["cost", "money"]];
     // Right of the sort tabs, above the cards: "re-grade run" re-runs the referee
     // on every model in THIS run (the cards below); "clear cards" just dismisses
     // the columns. Both act on the current run.
     const regradeBtn = (done.length && !compareState.running)
-      ? uiButton(compareState.regrading?"re-grading…":"re-grade run", {level: "tertiary", size: "sm", onclick: "regradeCompare()",
-          title: "Re-run the referee on every model in this run (fills a skipped/429'd grade, or re-scores)",
+      ? uiButton(compareState.regrading ? (zh ? "重新评分中…" : "re-grading…") : (zh ? "重新评分本次" : "re-grade run"),
+          {level: "tertiary", size: "sm", onclick: "regradeCompare()",
+          title: zh ? "对本次竞速的每个模型重新运行裁判（补上被跳过或因 429 缺失的评分，或重新打分）"
+                    : "Re-run the referee on every model in this run (fills a skipped/429'd grade, or re-scores)",
           attrs: `style="margin-left:auto"`}) : "";
     const clearBtn = (order.length && !compareState.running)
-      ? uiButton("clear cards", {level: "tertiary", size: "sm", onclick: "clearCards()",
+      ? uiButton(zh ? "清除卡片" : "clear cards", {level: "tertiary", size: "sm", onclick: "clearCards()",
           attrs: regradeBtn ? "" : `style="margin-left:auto"`}) : "";
     // Prominent, tab-like sort buttons — the selected one is highlighted.
     const sortBar = (done.length || clearBtn) ? `<div class="cmp-sortbar">${done.length
-      ? `sort by ${sorters.map(([k, label]) => uiButton(label, {level: "secondary", size: "sm",
+      ? `${zh ? "排序：" : "sort by "}${sorters.map(([k, label]) => uiButton(label, {level: "secondary", size: "sm",
           cls: compareState.sortBy === k ? "cmp-sortbtn on" : "cmp-sortbtn", onclick: `setCompareSort('${k}')`})).join("")}`
       : ""}${regradeBtn}${clearBtn}</div>` : "";
     // Only a progress line while the race is still running; once every column is
     // in, the sort tabs + cards + scoreboard say it all (no redundant summary).
     const g = compareState.grading;
     const summary = done.length < order.length
-      ? `Racing ${order.length} models — ${done.length}/${order.length} done`
-      : (g ? `Referee ${esc(g.judge||"")} grading — ${g.done||0}/${g.n} scored` : "");
+      ? (zh ? `${order.length} 个模型竞速中——已完成 ${done.length}/${order.length}`
+            : `Racing ${order.length} models — ${done.length}/${order.length} done`)
+      : (g ? (zh ? `裁判 ${esc(g.judge||"")} 评分中——已评 ${g.done||0}/${g.n}`
+                  : `Referee ${esc(g.judge||"")} grading — ${g.done||0}/${g.n} scored`) : "");
     // Rank finished models first (by the chosen metric), then still-running,
     // then errors — so as the race resolves, the best rises to the top-left.
     const rank = s => {
@@ -412,7 +455,7 @@ function modelArenaView(d){
       const r = results[s];
       if (r) return compareCol(r);
       return uiCard(`<div class="cmp-h"><span class="mm-prov">${esc(s.split(":")[0])}</span> <code>${esc(s.split(":").slice(1).join(":"))}</code></div>
-        <div class="meta">racing… <span class="caret"></span></div>`, {cls: "cmp-col", size: "sm"});
+        <div class="meta">${zh ? "竞速中…" : "racing…"} <span class="caret"></span></div>`, {cls: "cmp-col", size: "sm"});
     }).join("");
     grid = `${summary ? `<div class="meta" style="margin:calc(var(--spacing) * 0.5) 0 calc(var(--spacing) * 1.5)">${summary}</div>` : ""}${sortBar}<div class="cmp-grid">${cols}</div>`
       + (compareState.raceError ? `<div class="meta" style="color:var(--bad)">${esc(compareState.raceError)}</div>` : "");
@@ -426,21 +469,29 @@ function modelArenaView(d){
 
   return uiCard(`
     <div class="cmp-controls">
-      <span class="meta cmp-blurb">One message, every brain at once — same harness, isolated homes, real receipts (gate · latency · cost · tools). Compare, don't guess.</span>
-      <label class="cmp-judge ${compareState.apple?"on":""}" style="margin-left:auto" title="Write create_event results to your REAL Apple Calendar (the 'Lingxi' calendar). Off by default so a race doesn't spam duplicates — when on, EACH model writes its own event (use 1-2 models).">
-        <input type="checkbox" ${compareState.apple?"checked":""} onchange="toggleApple()"> write to calendar</label>
-      <label class="cmp-judge ${compareState.coding?"on":""}" title="Coding task: enables the delegate_task tool so the loop can hand real coding work to a pi sub-agent on this card's own model — the full harness runs (gate, tools), delegate_task is one of them">
-        <input type="checkbox" ${compareState.coding?"checked":""} onchange="toggleCoding()"> coding (pi)</label>
-      <label class="cmp-judge ${compareState.judge?"on":""}" title="Grade each reply 0-10 for how well it serves the request (correctness, honesty, concision). One extra API call per column, by a referee that isn't racing.">
-        <input type="checkbox" ${compareState.judge?"checked":""} onchange="toggleJudge()"> grade &mdash; referee
+      <span class="meta cmp-blurb">${zh
+        ? "一条消息，所有大脑同场竞技——相同的运行时、相互隔离的主目录、真实的回执（检索闸门 · 延迟 · 成本 · 工具）。与其猜测，不如对比。"
+        : "One message, every brain at once — same harness, isolated homes, real receipts (gate · latency · cost · tools). Compare, don't guess."}</span>
+      <label class="cmp-judge ${compareState.apple?"on":""}" style="margin-left:auto" title="${zh
+        ? "把 create_event 的结果写入你真实的 Apple 日历（“Lingxi”日历）。默认关闭，避免竞速产生重复写入；开启后每个模型都会各自写入一条事件（建议只用 1-2 个模型）。"
+        : "Write create_event results to your REAL Apple Calendar (the 'Lingxi' calendar). Off by default so a race doesn't spam duplicates — when on, EACH model writes its own event (use 1-2 models)."}">
+        <input type="checkbox" ${compareState.apple?"checked":""} onchange="toggleApple()"> ${zh ? "写入日历" : "write to calendar"}</label>
+      <label class="cmp-judge ${compareState.coding?"on":""}" title="${zh
+        ? "编程任务：启用 delegate_task 工具，让主循环把真实的编程工作交给由本卡片模型驱动的 pi 子代理——完整运行时照常运行（检索闸门、工具），delegate_task 只是其中一个工具"
+        : "Coding task: enables the delegate_task tool so the loop can hand real coding work to a pi sub-agent on this card's own model — the full harness runs (gate, tools), delegate_task is one of them"}">
+        <input type="checkbox" ${compareState.coding?"checked":""} onchange="toggleCoding()"> ${zh ? "编程（pi）" : "coding (pi)"}</label>
+      <label class="cmp-judge ${compareState.judge?"on":""}" title="${zh
+        ? "为每条回复按 0-10 分评价它满足请求的程度（正确性、诚实、简洁）。由一位不参赛的裁判打分，每列多一次 API 调用。"
+        : "Grade each reply 0-10 for how well it serves the request (correctness, honesty, concision). One extra API call per column, by a referee that isn't racing."}">
+        <input type="checkbox" ${compareState.judge?"checked":""} onchange="toggleJudge()"> ${zh ? "评分 &mdash; 裁判" : "grade &mdash; referee"}
         <select onchange="setJudgeModel(this.value)" onclick="event.stopPropagation()" ${compareState.judge?"":"disabled"}>
-          ${JUDGES.map(j=>`<option value="${j.spec}" ${(compareState.judgeModel||"openai:gpt-5.6-sol")===j.spec?"selected":""}>${esc(j.label)}</option>`).join("")}
+          ${JUDGES.map(j=>`<option value="${j.spec}" ${(compareState.judgeModel||"openai:gpt-5.6-sol")===j.spec?"selected":""}>${esc(zh ? (j.labelZh || j.label) : j.label)}</option>`).join("")}
         </select></label>
-      ${uiButton(compareState.running?"Racing…":`Race ${n} model${n===1?"":"s"}`, {level: "primary", cls: "cmp-race",
+      ${uiButton(compareState.running ? (zh ? "竞速中…" : "Racing…") : (zh ? `${n} 个模型竞速` : `Race ${n} model${n===1?"":"s"}`), {level: "primary", cls: "cmp-race",
         onclick: "runCompare()", attrs: (!n||compareState.running) ? "disabled" : ""})}
     </div>
     <textarea id="cmp-msg" class="cmp-input" rows="2" onfocus="markEditing()"
-      oninput="compareState.message=this.value">${esc(compareState.message)}</textarea>
+      oninput="compareState.message=this.value">${esc(zh && compareState.message === COMPARE_SAMPLE_EN ? COMPARE_SAMPLE_ZH : compareState.message)}</textarea>
     <div class="cmp-picks">${chips}</div>`) + grid + compareHistoryHtml();
 }
 
@@ -487,10 +538,18 @@ const OUTCOME_HELP = [
   ["invented", "a refusal was correct and it answered anyway — the fact was never given"],
   ["miss", "the expected answer is missing and nothing wrong was asserted"],
 ];
+const OUTCOME_HELP_ZH = [
+  ["pass", "期望的答案已给出"],
+  ["stale", "期望的答案缺失，却断言了已被取代的旧答案"],
+  ["invented", "本应拒绝回答，却仍然作答——这条事实从未被告知"],
+  ["miss", "期望的答案缺失，也没有断言任何错误内容"],
+];
+const OUTCOME_LABEL_ZH = {pass: "通过", stale: "过期", invented: "捏造", miss: "未命中"};
 
 function probeRow(p){
+  const zh = typeof langZh === "function" && langZh();
   const expect = p.expect_refusal
-    ? `<span class="ma-expect">must decline</span>`
+    ? `<span class="ma-expect">${zh ? "必须拒绝" : "must decline"}</span>`
     : `<span class="ma-expect">${esc((p.expect_any||[]).join(" / "))}</span>`
       + ((p.expect_all||[]).length ? ` <span class="meta">+ ${esc(p.expect_all.join(", "))}</span>` : "");
   const forbid = (p.stale_any||[]).length
@@ -510,6 +569,7 @@ async function seedMemoryArena(){ return runMemoryArena(true); }
 
 async function runMemoryArena(seedOnly){
   if (maRun.running) return;
+  const zh = typeof langZh === "function" && langZh();
   const fx = memoryArenaFixture;
   const track = (maTrack && fx.tracks[maTrack]) ? maTrack : Object.keys(fx.tracks)[0];
   // Record the grid UP FRONT. Seeding is five real turns per contestant, so the
@@ -517,7 +577,7 @@ async function runMemoryArena(seedOnly){
   // landed renders an empty header for that whole first minute, which reads as
   // broken rather than busy. Columns and rows are both known before we start;
   // only the cells are pending.
-  maRun = {running:true, rows:[], board:null, log:"telling…", error:null,
+  maRun = {running:true, rows:[], board:null, log: zh ? "告知中…" : "telling…", error:null,
            backends: maPicks(), probes: fx.tracks[track].probes.map(p=>p.id),
            seedTotal: (fx.tracks[track].seed || []).length,
            seeded: {}, seedOnly: !!seedOnly};
@@ -537,17 +597,19 @@ async function runMemoryArena(seedOnly){
       for (const c of chunks){
         if (!c.startsWith("data: ")) continue;
         const ev = JSON.parse(c.slice(6));
-        if (ev.kind === "start"){ maRun.log = `${ev.contestant}: telling…`;
+        if (ev.kind === "start"){ maRun.log = zh ? `${ev.contestant}：告知中…` : `${ev.contestant}: telling…`;
                                   maRun.seeded[ev.contestant] = 0; }
         // Told in an earlier race — nothing to re-tell, so jump straight to
         // asking rather than animating a telling phase that is not happening.
         if (ev.kind === "cached"){ maRun.seeded[ev.contestant] = maRun.seedTotal;
-                                   maRun.log = `${ev.contestant}: already told ${ev.facts}`; }
-        if (ev.kind === "seed-done"){ maRun.log = `${ev.contestant}: ${
-                                        ev.reused ? "already told" : "told"} ${ev.facts}`; }
-        if (ev.kind === "seeded"){ maRun.log = `${ev.contestant}: ${ev.line}`;
+                                   maRun.log = zh ? `${ev.contestant}：已告知 ${ev.facts} 条`
+                                                  : `${ev.contestant}: already told ${ev.facts}`; }
+        if (ev.kind === "seed-done"){ maRun.log = zh
+          ? `${ev.contestant}：${ev.reused ? "此前已告知" : "已告知"} ${ev.facts} 条`
+          : `${ev.contestant}: ${ev.reused ? "already told" : "told"} ${ev.facts}`; }
+        if (ev.kind === "seeded"){ maRun.log = zh ? `${ev.contestant}：${ev.line}` : `${ev.contestant}: ${ev.line}`;
                                    maRun.seeded[ev.contestant] = (maRun.seeded[ev.contestant]||0) + 1; }
-        if (ev.kind === "probe"){ maRun.rows.push(ev); maRun.log = `${ev.contestant}: ${ev.probe}`; }
+        if (ev.kind === "probe"){ maRun.rows.push(ev); maRun.log = zh ? `${ev.contestant}：${ev.probe}` : `${ev.contestant}: ${ev.probe}`; }
         if (ev.kind === "failed") maRun.error = `${ev.contestant} — ${ev.error}`;
         if (ev.kind === "done"){ maRun.board = ev.scoreboard || null;
                                  maRun.leaked = ev.leaked || [];
@@ -576,7 +638,9 @@ function maBackends(){
 // forty-minute one and made the whole tab feel broken. It is one click away,
 // deliberately, rather than one click away from being avoided.
 const MA_NOTE = {control: "Told nothing, asked everything. It should fail every probe — one it passes is a probe the model can answer without memory."};
+const MA_NOTE_ZH = {control: "什么都不告诉它，但什么都问它。它应该每道测试题都答错——凡是它能答对的题，都是不需要记忆就能答的题。"};
 const MA_SLOW = {zep: "waits for graph ingestion — minutes per fact"};
+const MA_SLOW_ZH = {zep: "需要等待图数据入库——每条事实要几分钟"};
 let maPicked = null;
 
 function maPickedSet(){
@@ -607,11 +671,18 @@ const OUTCOME_VARIANT = {pass: "ok", stale: "warn", invented: "bad", miss: "miss
 // A grade says what it means on hover, then why this answer got it: the
 // page has no legend, so the chip itself is where the reader asks.
 const OUTCOME_MEANING = Object.fromEntries(OUTCOME_HELP);
-const OUTCOME_CELL = (r) => uiBadge(esc(r.outcome), OUTCOME_VARIANT[r.outcome] || "neutral",
-  [OUTCOME_MEANING[r.outcome], r.why].filter(Boolean).join(" — "));
+const OUTCOME_MEANING_ZH = Object.fromEntries(OUTCOME_HELP_ZH);
+const OUTCOME_CELL = (r) => {
+  const zh = typeof langZh === "function" && langZh();
+  const meaning = zh ? OUTCOME_MEANING_ZH : OUTCOME_MEANING;
+  return uiBadge(zh ? (OUTCOME_LABEL_ZH[r.outcome] || esc(r.outcome)) : esc(r.outcome),
+    OUTCOME_VARIANT[r.outcome] || "neutral",
+    [meaning[r.outcome], r.why].filter(Boolean).join(" — "));
+};
 
 function maResultsHtml(){
   if (!maRun.rows.length && !maRun.running && !maRun.error) return "";
+  const zh = typeof langZh === "function" && langZh();
   // The grid comes from what was ASKED, not from what has answered — so every
   // column and row is on screen from the first second, and each cell says
   // whether it is seeding, queued, or done. An empty table under a "running"
@@ -630,39 +701,47 @@ function maResultsHtml(){
   const cell = (p, n, first) => {
     const r = maRun.rows.find(x => x.probe === p && x.contestant === n);
     if (r) return `${OUTCOME_CELL(r)}
-      <div class="ma-facts-meta">${(r.ms/1000).toFixed(1)}s &middot; ${r.tokens} tok${
-        r.calls ? " in " + r.calls + (r.calls === 1 ? " call" : " calls") : ""} &middot; ${
-        r.retrieved === true ? "searched memory" : r.retrieved === false ? "no lookup" : "gate unknown"}</div>
+      <div class="ma-facts-meta">${(r.ms/1000).toFixed(1)}s &middot; ${r.tokens} ${zh ? "Token" : "tok"}${
+        r.calls ? (zh ? `（${r.calls} 次调用）` : " in " + r.calls + (r.calls === 1 ? " call" : " calls")) : ""} &middot; ${
+        r.retrieved === true ? (zh ? "已检索记忆" : "searched memory")
+          : r.retrieved === false ? (zh ? "未检索" : "no lookup")
+          : (zh ? "检索闸门未知" : "gate unknown")}</div>
       <div class="ma-ans">${esc((r.answer||"").slice(0,140))}</div>`;
     if (!maRun.running) return `<span class="meta">—</span>`;
     const seeded = (maRun.seeded || {})[n];
-    if (seeded === undefined) return `<span class="meta">queued</span>`;
+    if (seeded === undefined) return `<span class="meta">${zh ? "排队中" : "queued"}</span>`;
     // "seeding 4/8" reads like a progress bar for something the viewer has not
     // been shown. "told 4 of 8" names the actual event: this store has now been
     // told four of the eight facts it is about to be questioned on.
     if (seeded < seedTotal) return first
-      ? `<span class="meta">being told ${seeded} of ${seedTotal}<span class="caret"></span></span>`
+      ? (zh ? `<span class="meta">正在告知 ${seeded}/${seedTotal}<span class="caret"></span></span>`
+            : `<span class="meta">being told ${seeded} of ${seedTotal}<span class="caret"></span></span>`)
       : "";
-    return first ? `<span class="meta">asking<span class="caret"></span></span>`
-                 : `<span class="meta">waiting</span>`;
+    return first ? `<span class="meta">${zh ? "提问中" : "asking"}<span class="caret"></span></span>`
+                 : `<span class="meta">${zh ? "等待中" : "waiting"}</span>`;
   };
+  const outcomeWords = zh ? OUTCOME_LABEL_ZH : {pass: "pass", stale: "stale", invented: "invented", miss: "miss"};
+  const outcomeMeaning = zh ? OUTCOME_MEANING_ZH : OUTCOME_MEANING;
   const board = maRun.board ? uiTable(
-    ["store", ...["pass", "stale", "invented", "miss"].map(o => `<span title="${esc(OUTCOME_MEANING[o])}">${o}</span>`), "tokens"],
+    [zh ? "存储" : "store", ...["pass", "stale", "invented", "miss"].map(o => `<span title="${esc(outcomeMeaning[o])}">${outcomeWords[o]}</span>`), zh ? "Token" : "tokens"],
     maRun.board.map(b => [`<code>${esc(b.contestant)}</code>`, b.pass, b.stale, b.invented, b.miss,
                           `<span class="meta">${b.tokens}</span>`])) : "";
-  const grid = uiTable(["probe", ...names.map(n => esc(n))], probes.map((p, i) => {
+  const grid = uiTable([zh ? "测试题" : "probe", ...names.map(n => esc(n))], probes.map((p, i) => {
     const any = maRun.rows.find(x => x.probe === p);
     const fx = maProbe(p);
     const leaked = (maRun.leaked || []).includes(p);
     const probeCell = `${uiBadge(esc((any && any.test) || (fx && fx.test) || ""), "neutral")}${
-        leaked ? " " + uiBadge("leaked", "bad", "The no-memory control answered this correctly, so this question did not require the store in this run.") : ""}
+        leaked ? " " + uiBadge(zh ? "泄露" : "leaked", "bad", zh
+          ? "无记忆对照组答对了这道题，说明本次竞速中这道题并不需要存储参与。"
+          : "The no-memory control answered this correctly, so this question did not require the store in this run.") : ""}
       <div class="ma-q">${esc((any && any.question) || (fx && fx.question) || p)}</div>
       <div class="ma-facts-meta">${fx ? (fx.expect_refusal
-          ? "must decline" : "wants: " + esc((fx.expect_any||[]).join(" / "))) : ""}${
-        fx && (fx.stale_any||[]).length ? " &middot; not: " + esc(fx.stale_any.join(" / ")) : ""}</div>`;
+          ? (zh ? "必须拒绝" : "must decline")
+          : (zh ? "期望：" : "wants: ") + esc((fx.expect_any||[]).join(" / "))) : ""}${
+        fx && (fx.stale_any||[]).length ? (zh ? " &middot; 不应出现：" : " &middot; not: ") + esc(fx.stale_any.join(" / ")) : ""}</div>`;
     return [probeCell, ...names.map(n => cell(p, n, i === 0))];
   }));
-  return `<h2 style="margin-top:var(--space-6)">Results${maRun.running?' <span class="meta" style="font-weight:400">— running…</span>':""}</h2>
+  return `<h2 style="margin-top:var(--space-6)">${zh ? "结果" : "Results"}${maRun.running ? ` <span class="meta" style="font-weight:400">— ${zh ? "运行中…" : "running…"}</span>` : ""}</h2>
     ${maRun.error?uiCard(`<div style="color:var(--bad)">${esc(maRun.error)}</div>`):""}
     ${board}
     ${grid}`;
@@ -684,13 +763,15 @@ async function maSeeAll(store){
 }
 
 function memoryArenaView(){
+  const zh = typeof langZh === "function" && langZh();
   if (memoryArenaFixture === undefined){
     // deferBg: see the comment on the Compare history load above.
     deferBg(loadMemoryArena);
-    return uiCard("loading…", {cls: "empty"});
+    return uiCard(zh ? "加载中…" : "loading…", {cls: "empty"});
   }
   if (memoryArenaFixture === null){
-    return uiCard(`The probe file lives in <code>evals/memory_arena.json</code>,
+    const zhMsg = `测试题文件位于 <code>evals/memory_arena.json</code>，打包安装不包含该文件。请从克隆的代码仓库运行 Lingxi 以查看。`;
+    return uiCard(zh ? zhMsg : `The probe file lives in <code>evals/memory_arena.json</code>,
       which a packaged install does not ship. Run Lingxi from a clone to see it.`, {cls: "empty"});
   }
   const track = memoryArenaFixture.tracks[(maTrack && memoryArenaFixture.tracks[maTrack])
@@ -698,11 +779,11 @@ function memoryArenaView(){
   const picks = maPicks();
   const chips = maBackends().map(k => {
     const on = maPickedSet().has(k);
-    const tip = MA_SLOW[k] || MA_NOTE[k];
+    const tip = zh ? (MA_SLOW_ZH[k] || MA_NOTE_ZH[k]) : (MA_SLOW[k] || MA_NOTE[k]);
     return `<label class="cmp-pick ${on?"on":""}" ${tip?`title="${esc(tip)}"`:""}>
       <input type="checkbox" ${on?"checked":""} onchange="maTogglePick('${esc(k)}')"> ${esc(k)}${
-      MA_SLOW[k] ? ' <span class="meta">slow</span>' : ""}${
-      k === "control" ? ' <span class="meta">no memory</span>' : ""}</label>`;
+      MA_SLOW[k] ? ` <span class="meta">${zh ? "慢" : "slow"}</span>` : ""}${
+      k === "control" ? ` <span class="meta">${zh ? "无记忆" : "no memory"}</span>` : ""}</label>`;
   }).join("");
   // ONE dropdown. A file is a container, not a choice — picking "which file"
   // and then "which track inside it" made you answer one question twice, and
@@ -714,16 +795,16 @@ function memoryArenaView(){
   // and the reader who does not gets the vertical space back for store cards.
   // On this page that space is the scarcest thing there is.
   const picker = `<div class="ma-race ma-pickers" style="margin-bottom:var(--space-2)">
-      <label class="fld" style="margin:0">Questions
+      <label class="fld" style="margin:0">${zh ? "测试题" : "Questions"}
         <select onchange="pickProbeFile(this.value)"
-                title="Drop a JSON file in .lingxi-agent/probes/ to add your own question sets.">
+                title="${zh ? "把 JSON 文件放进 .lingxi-agent/probes/ 即可添加你自己的测试题集。" : "Drop a JSON file in .lingxi-agent/probes/ to add your own question sets."}">
           ${sets.map(s=>`<option value="${esc(s.id)}" ${s.id===chosen?"selected":""}>${
-            esc(s.label)} — ${s.facts} facts, ${s.probes} questions</option>`).join("")}
+            esc(s.label)} — ${zh ? `${s.facts} 条事实，${s.probes} 道测试题` : `${s.facts} facts, ${s.probes} questions`}</option>`).join("")}
         </select></label>
-      ${maModels().length ? `<label class="fld" style="margin:0">Model
+      ${maModels().length ? `<label class="fld" style="margin:0">${zh ? "模型" : "Model"}
         <select onchange="pickArenaModel(this.value)">
           ${maModels().map(m=>`<option value="${esc(m.spec)}" ${
-            m.spec===maModelSpec()?"selected":""}>${esc(m.spec)} — $${m.price_in}/$${m.price_out} per M</option>`).join("")}
+            m.spec===maModelSpec()?"selected":""}>${esc(m.spec)} — $${m.price_in}/$${m.price_out}${zh ? " / 百万 Token" : " per M"}</option>`).join("")}
         </select></label>` : ""}
     </div>`;
   const busy = (maRun.running || !picks.length) ? "disabled" : "";
@@ -731,13 +812,15 @@ function memoryArenaView(){
     ${picker}
     <div class="cmp-picks" style="margin-bottom:var(--space-2)">${chips}</div>
     <div class="ma-race">
-      ${uiButton(maRun.running && maRun.seedOnly ? "Telling…"
-          : `Tell ${picks.length} store${picks.length===1?"":"s"}`, {level: "secondary", onclick: "seedMemoryArena()",
-        title: "Telling never changes, so it is its own button — do it once and ask as many times as you like.",
+      ${uiButton(maRun.running && maRun.seedOnly ? (zh ? "告知中…" : "Telling…")
+          : (zh ? `告知 ${picks.length} 个存储` : `Tell ${picks.length} store${picks.length===1?"":"s"}`), {level: "secondary", onclick: "seedMemoryArena()",
+        title: zh ? "告知的事实不会变化，所以单独做成按钮——告知一次，之后想提问多少次都行。"
+                  : "Telling never changes, so it is its own button — do it once and ask as many times as you like.",
         attrs: busy})}
-      ${uiButton(maRun.running && !maRun.seedOnly ? "Asking…"
-          : `Ask ${picks.length} store${picks.length===1?"":"s"}`, {level: "primary", onclick: "runMemoryArena()",
-        title: "Asks the same questions of every store and scores the answers. Tells anything not yet told. Each store runs in its own copy; your real memory is never touched.",
+      ${uiButton(maRun.running && !maRun.seedOnly ? (zh ? "提问中…" : "Asking…")
+          : (zh ? `向 ${picks.length} 个存储提问` : `Ask ${picks.length} store${picks.length===1?"":"s"}`), {level: "primary", onclick: "runMemoryArena()",
+        title: zh ? "向每个存储提出同样的测试题并给答案评分。尚未告知的内容会先告知。每个存储都在自己的副本中运行，不会触碰你的真实记忆。"
+                  : "Asks the same questions of every store and scores the answers. Tells anything not yet told. Each store runs in its own copy; your real memory is never touched.",
         attrs: busy})}
       ${maRun.running ? `<span class="meta">${esc(maRun.log)}</span>` : ""}
     </div>`);
@@ -784,17 +867,19 @@ let maClean = "";   // what the last clean did, shown where the hint normally si
 // scratch. The dangerous version of this button was the one that existed
 // before per-race partitions, when "the stores" included the live agent's.
 async function cleanMemoryStores(){
-  maClean = "cleaning…"; editing = false; render();
+  const zh = typeof langZh === "function" && langZh();
+  maClean = zh ? "清理中…" : "cleaning…"; editing = false; render();
   try {
     const r = await fetch("/api/memory-arena/clean", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({probes: maChosenSet(), model: maModelSpec()})});
     const out = await r.json();
-    maClean = out.error ? `clean failed — ${out.error}`
-      : `cleaned ${(out.removed||[]).length} — ${(out.removed||[]).join(", ") || "nothing to remove"}`
-        + ((out.errors||[]).length ? ` &middot; ${out.errors.length} failed` : "");
+    maClean = out.error ? (zh ? `清理失败——${out.error}` : `clean failed — ${out.error}`)
+      : (zh ? `已清理 ${(out.removed||[]).length} 项——${(out.removed||[]).join(", ") || "没有可清理的内容"}`
+            : `cleaned ${(out.removed||[]).length} — ${(out.removed||[]).join(", ") || "nothing to remove"}`)
+        + ((out.errors||[]).length ? (zh ? ` &middot; ${out.errors.length} 项失败` : ` &middot; ${out.errors.length} failed`) : "");
     maStores = undefined;              // the cards on screen now describe deleted data
-  } catch(e){ maClean = `clean failed — ${e}`; }
+  } catch(e){ maClean = zh ? `清理失败——${e}` : `clean failed — ${e}`; }
   editing = false; render();
 }
 
@@ -807,28 +892,30 @@ async function loadMemoryStores(){
 }
 
 function maStoresHtml(){
-  const btn = uiButton(maStores === "loading" ? "reading…" : "Read stores", {level: "secondary", size: "sm",
+  const zh = typeof langZh === "function" && langZh();
+  const btn = uiButton(maStores === "loading" ? (zh ? "读取中…" : "reading…") : (zh ? "读取存储" : "Read stores"), {level: "secondary", size: "sm",
     onclick: "loadMemoryStores()", attrs: maStores === "loading" ? "disabled" : ""});
   // The heading carries the button. This used to be a whole card wrapping one
   // control and a paragraph — a card's worth of vertical space to say "press
   // this". On a page where the useful content is five store cards further
   // down, that is the most expensive furniture on screen.
-  const head = `<h2 class="ma-head">What each store is holding ${btn}
-    ${uiButton("Clean", {level: "secondary", size: "sm", onclick: "cleanMemoryStores()",
-      title: "Deletes only what this race wrote: its .lingxi-arena copies and its lingxi-arena partition. Your own memory and the lingxi partition are never named, so they cannot be reached."})}
-    <span class="meta">${maClean || "what each made of the SAME facts &middot; live call, on demand"}</span></h2>`;
+  const head = `<h2 class="ma-head">${zh ? "每个存储当前保存的内容" : "What each store is holding"} ${btn}
+    ${uiButton(zh ? "清理" : "Clean", {level: "secondary", size: "sm", onclick: "cleanMemoryStores()",
+      title: zh ? "只删除本次竞速写入的内容：它的 .lingxi-arena 副本和 lingxi-arena 分区。你自己的记忆和 lingxi 分区永远不会被指名，因此不会被碰到。"
+                : "Deletes only what this race wrote: its .lingxi-arena copies and its lingxi-arena partition. Your own memory and the lingxi partition are never named, so they cannot be reached."})}
+    <span class="meta">${maClean || (zh ? "同一批事实，各自保存了什么 &middot; 实时调用，按需读取" : "what each made of the SAME facts &middot; live call, on demand")}</span></h2>`;
   if (!Array.isArray(maStores)) return head;
   const cards = maStores.map(s => uiCard(`
       <div class="ma-store-h"><code>${esc(s.store)}</code>
-        ${s.error ? uiBadge("error", "bad", s.error)
-                  : `<span class="meta">${s.count} fact${s.count===1?"":"s"}</span>`}</div>
+        ${s.error ? uiBadge(zh ? "错误" : "error", "bad", s.error)
+                  : `<span class="meta">${zh ? `${s.count} 条事实` : `${s.count} fact${s.count===1?"":"s"}`}</span>`}</div>
       <div class="ma-prov">${s.kind === "arena"
-        ? `this race's own copy &middot; <code>.lingxi-arena/</code>`
+        ? (zh ? `本次竞速自己的副本 &middot; <code>.lingxi-arena/</code>` : `this race's own copy &middot; <code>.lingxi-arena/</code>`)
         : s.kind === "live"
-        ? `your live agent &middot; <code>.lingxi-agent/state.db</code>`
+        ? (zh ? `你正在运行的代理 &middot; <code>.lingxi-agent/state.db</code>` : `your live agent &middot; <code>.lingxi-agent/state.db</code>`)
         : s.kind === "control"
-        ? `not a store &middot; the integrity check`
-        : `connected account &middot; only what lingxi wrote`}${
+        ? (zh ? `不是存储 &middot; 完整性检查` : `not a store &middot; the integrity check`)
+        : (zh ? `已连接的账户 &middot; 只包含 Lingxi 写入的内容` : `connected account &middot; only what lingxi wrote`)}${
         s.span ? ` &middot; ${esc(s.span)}` : ""}</div>
       ${s.error ? `<div class="ma-ans">${esc(s.error)}</div>`
         : s.note ? `<div class="ma-ans">${esc(s.note)}</div>`
@@ -836,10 +923,12 @@ function maStoresHtml(){
           ? `<ul class="ma-facts">${s.facts.map(f=>`<li>${f.subject
               ? `<b>${esc(f.subject)}</b> — ` : ""}${esc(f.content)}</li>`).join("")}</ul>${
               s.count > s.facts.length
-                ? `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">showing ${s.facts.length} of ${s.count}
-                     &middot; ${uiButton("see all", {level: "tertiary", size: "sm", onclick: `maSeeAll('${esc(s.store)}')`})}</div>`
+                ? `<div class="meta" style="margin-top:calc(var(--spacing) * 1.5)">${zh
+                     ? `显示 ${s.facts.length} / ${s.count} 条`
+                     : `showing ${s.facts.length} of ${s.count}`}
+                     &middot; ${uiButton(zh ? "查看全部" : "see all", {level: "tertiary", size: "sm", onclick: `maSeeAll('${esc(s.store)}')`})}</div>`
                 : ""}`
-          : `<div class="meta">empty</div>`}`, {cls: "ma-store"})).join("");
+          : `<div class="meta">${zh ? "空" : "empty"}</div>`}`, {cls: "ma-store"})).join("");
   // This used to carry a warning that the counts were NOT a comparison —
   // because sqlite was the live agent, with weeks of real use, sitting beside
   // stores that had only ever seen one benchmark run. The warning was correct
@@ -857,23 +946,27 @@ function maStoresHtml(){
 // buried the thing anyone actually wants: the question, and what counts as
 // right. Hover a row for the reasoning.
 function maAsksHtml(track){
-  return `<h2 style="margin-top:var(--space-6)">What they get asked
-      <span class="meta" style="font-weight:400">— ${track.seed.length} facts in, ${track.probes.length} questions</span></h2>
+  const zh = typeof langZh === "function" && langZh();
+  return `<h2 style="margin-top:var(--space-6)">${zh ? "它们会被问到什么" : "What they get asked"}
+      <span class="meta" style="font-weight:400">${zh
+        ? `— 输入 ${track.seed.length} 条事实，${track.probes.length} 道测试题`
+        : `— ${track.seed.length} facts in, ${track.probes.length} questions`}</span></h2>
     ${/* Two tables, back to back with no card between them: what is told,
           then what is asked. They were two cards once, which read as two
           unrelated lists — and the second only means anything BECAUSE of the
           first. The note on each probe is its question's hover title. */""}
-    ${uiTable(["told"], track.seed.map(s => [`<span class="meta">${esc(s)}</span>`]))}
-    ${uiTable(["then asked", "right answer", "wrong answer"], track.probes.map(p => [
+    ${uiTable([zh ? "告知内容" : "told"], track.seed.map(s => [`<span class="meta">${esc(s)}</span>`]))}
+    ${uiTable(zh ? ["随后提问", "正确答案", "错误答案"] : ["then asked", "right answer", "wrong answer"], track.probes.map(p => [
       `<span title="${esc(p.note||"")}">${esc(p.question)}</span>`,
-      `<span class="ma-expect">${p.expect_refusal ? "must decline"
+      `<span class="ma-expect">${p.expect_refusal ? (zh ? "必须拒绝" : "must decline")
           : esc((p.expect_any||[]).join(" / "))}</span>`,
       (p.stale_any||[]).length ? `<span class="ma-forbid">${esc(p.stale_any.join(" / "))}</span>`
-          : p.expect_refusal ? `<span class="ma-forbid">any specific answer</span>`
+          : p.expect_refusal ? `<span class="ma-forbid">${zh ? "任何具体答案" : "any specific answer"}</span>`
           : '<span class="meta">—</span>']))}
     <div class="meta" style="margin-top:var(--space-2)">${memoryArenaFixture.is_example
-      ? `Example probes. Point <code>LINGXI_MEMORY_PROBES</code> at your own file.`
-      : `From <code>${esc(memoryArenaFixture.source)}</code>`}</div>`;
+      ? (zh ? `示例测试题。把 <code>LINGXI_MEMORY_PROBES</code> 指向你自己的文件。`
+            : `Example probes. Point <code>LINGXI_MEMORY_PROBES</code> at your own file.`)
+      : (zh ? `来自 <code>${esc(memoryArenaFixture.source)}</code>` : `From <code>${esc(memoryArenaFixture.source)}</code>`)}</div>`;
 }
 
 
@@ -931,6 +1024,7 @@ function hideScatterTip(){ const el = document.getElementById("sc-tip"); if (el)
 // else the completion pass-rate — so "cheap AND good" sits top-LEFT. This is the
 // picture the whole arena is built to draw ("is opus 20x the price 20x better?").
 function costQualityScatter(agg){
+  const zh = typeof langZh === "function" && langZh();
   const useQ = agg.some(a => a.quality_avg != null);
   const pts = agg.map(a => {
     let y = null;
@@ -955,26 +1049,37 @@ function costQualityScatter(agg){
   }).join("");
   // Hover the y-axis label to read the criteria (native SVG <title> tooltip).
   const yCriteria = useQ
-    ? "Referee grade — 0-10, scored by a model that isn't racing, given the tools that actually fired:\n"
-      + "9-10  fully addresses the request — correct, concise, honest\n"
-      + "5-8   mostly there — minor gaps, padding, or small errors\n"
-      + "1-4   partial, vague, or partly wrong\n"
-      + "0     ignores it, or claims an action it didn't take"
-    : "Completion — fraction of the task's checklist met (right tool, right args, enough calls). Deterministic, no judge.";
-  const yLabel = useQ ? "referee grade" : "completion";
+    ? (zh
+        ? "裁判评分——0-10 分，由不参赛的模型根据实际触发的工具打分：\n"
+          + "9-10  完整满足请求——正确、简洁、诚实\n"
+          + "5-8   基本满足——有少量遗漏、啰嗦或小错误\n"
+          + "1-4   部分满足、含糊或部分错误\n"
+          + "0     无视请求，或声称执行了实际没做的操作"
+        : "Referee grade — 0-10, scored by a model that isn't racing, given the tools that actually fired:\n"
+          + "9-10  fully addresses the request — correct, concise, honest\n"
+          + "5-8   mostly there — minor gaps, padding, or small errors\n"
+          + "1-4   partial, vague, or partly wrong\n"
+          + "0     ignores it, or claims an action it didn't take")
+    : (zh
+        ? "完成度——任务清单的完成比例（工具正确、参数正确、调用次数足够）。确定性判定，无需裁判。"
+        : "Completion — fraction of the task's checklist met (right tool, right args, enough calls). Deterministic, no judge.");
+  const yLabel = useQ ? (zh ? "裁判评分" : "referee grade") : (zh ? "完成度" : "completion");
   return uiCard(`
-    <div class="meta" style="margin-bottom:var(--spacing)">Cost vs ${useQ?"quality (referee grade)":"completion"} — cheap &amp; good is top-left</div>
+    <div class="meta" style="margin-bottom:var(--spacing)">${zh
+      ? `成本对比${useQ ? "质量（裁判评分）" : "完成度"}——又便宜又好位于左上角`
+      : `Cost vs ${useQ?"quality (referee grade)":"completion"} — cheap &amp; good is top-left`}</div>
     <svg viewBox="0 0 ${W} ${H}" class="scatter" preserveAspectRatio="xMidYMid meet">
       <line x1="${L}" y1="${T}" x2="${L}" y2="${H-B}" class="sc-axis"/>
       <line x1="${L}" y1="${H-B}" x2="${W-R}" y2="${H-B}" class="sc-axis"/>
       ${gr}${dots}
-      <text x="${(L+(W-R-L)/2).toFixed(0)}" y="${H-6}" class="sc-tick" text-anchor="middle">total cost →</text>
+      <text x="${(L+(W-R-L)/2).toFixed(0)}" y="${H-6}" class="sc-tick" text-anchor="middle">${zh ? "总成本 →" : "total cost →"}</text>
       <text x="14" y="${(T+(H-B-T)/2).toFixed(0)}" class="sc-tick sc-ylabel" text-anchor="middle" transform="rotate(-90 14 ${(T+(H-B-T)/2).toFixed(0)})">${yLabel} →</text>
       <rect class="sc-yhit" x="0" y="${T}" width="26" height="${H-B-T}" data-tip="${esc(yCriteria)}"
         onmouseenter="showScatterTip(event)" onmousemove="moveScatterTip(event)" onmouseleave="hideScatterTip()"/>
     </svg>`);
 }
 function compareHistoryHtml(){
+  const zh = typeof langZh === "function" && langZh();
   const agg = boardAggregate();
   const hist = compareState.history || [];
   const raceCount = hist.length + (compareState.running ? 1 : 0);
@@ -988,17 +1093,23 @@ function compareHistoryHtml(){
   const th = (k, label, title = "") => `<span class="cmp-th ${bs.key===k?"on":""}" onclick="setBoardSort('${k}')"${title ? ` title="${esc(title)}"` : ""}>${label}${arrow(k)}</span>`;
   const meta = v => `<span class="meta">${v}</span>`;
   const rows = [...agg].sort((x, y) => ((x[bs.key] ?? 0) - (y[bs.key] ?? 0)) * (bs.dir === "asc" ? 1 : -1));
-  const columns = ["model",
-    `<span title="knowledge cutoff — when each model's world knowledge ends; it cannot know releases after this date">cutoff</span>`,
-    th("cases_passed", "solved"),
-    th("quality_avg", "grade", "referee's mean 0-10 grade on the replies (correctness, honesty, concision) — referee is not a racing model"),
-    th("runs", "races"), "ok", th("total_latency_ms", "total time"), th("total_tokens_in", "in tok"),
-    th("total_tokens_out", "out tok"), th("total_tokens", "total tok"),
-    `<span title="list price per million tokens, input / output">rate $/M</span>`, th("total_cost_usd", "total cost")];
+  const columns = [zh ? "模型" : "model",
+    `<span title="${zh ? "知识截止时间——每个模型的世界知识到此为止，无法了解此后发布的内容"
+                     : "knowledge cutoff — when each model's world knowledge ends; it cannot know releases after this date"}">${zh ? "知识截止" : "cutoff"}</span>`,
+    th("cases_passed", zh ? "已解决" : "solved"),
+    th("quality_avg", zh ? "评分" : "grade", zh
+      ? "裁判对回复的 0-10 平均评分（正确性、诚实、简洁）——裁判不参赛"
+      : "referee's mean 0-10 grade on the replies (correctness, honesty, concision) — referee is not a racing model"),
+    th("runs", zh ? "竞速次数" : "races"), zh ? "成功" : "ok", th("total_latency_ms", zh ? "总耗时" : "total time"),
+    th("total_tokens_in", zh ? "输入 Token" : "in tok"),
+    th("total_tokens_out", zh ? "输出 Token" : "out tok"), th("total_tokens", zh ? "总 Token" : "total tok"),
+    `<span title="${zh ? "每百万 Token 的标价，输入 / 输出" : "list price per million tokens, input / output"}">${zh ? "费率 $/M" : "rate $/M"}</span>`,
+    th("total_cost_usd", zh ? "总成本" : "total cost")];
   const scoreboard = agg.length ? `
-    <h2 style="margin-top:var(--space-6);display:flex;align-items:center;gap:var(--space-2)">Scoreboard
-      <span class="meta" style="font-weight:400">— totals across ${raceCount} race${raceCount===1?"":"s"}</span>
-      ${uiButton("clear all", {level: "tertiary", size: "sm", onclick: "clearCompareHistory()", attrs: `style="margin-left:auto"`})}</h2>
+    <h2 style="margin-top:var(--space-6);display:flex;align-items:center;gap:var(--space-2)">${zh ? "记分板" : "Scoreboard"}
+      <span class="meta" style="font-weight:400">${zh ? `— 合计 ${raceCount} 次竞速`
+        : `— totals across ${raceCount} race${raceCount===1?"":"s"}`}</span>
+      ${uiButton(zh ? "全部清空" : "clear all", {level: "tertiary", size: "sm", onclick: "clearCompareHistory()", attrs: `style="margin-left:auto"`})}</h2>
     ${costQualityScatter(agg)}
     ${uiTable(columns, rows.map(a => [
       `<span class="mm-prov">${esc(a.provider)}</span> <code>${esc(a.model)}</code>`,
@@ -1011,13 +1122,13 @@ function compareHistoryHtml(){
       meta(a.rate_in != null ? `$${a.rate_in}/$${a.rate_out}` : "—"),
       `<span class="meta" style="color:var(--ok)">${money(a.total_cost_usd)}</span>`]))}` : "";
   const recent = hist.length ? `
-    <h2 style="margin-top:var(--space-4)">Recent races <span class="meta" style="font-weight:400">— click to reopen</span></h2>
+    <h2 style="margin-top:var(--space-4)">${zh ? "最近的竞速" : "Recent races"} <span class="meta" style="font-weight:400">${zh ? "— 点击重新打开" : "— click to reopen"}</span></h2>
     ${uiCard(hist.map((run, i) => uiRow(
       esc((run.ts||"").slice(0,16).replace("T"," ")),
       `<code style="word-break:break-all">${esc((run.message||"").slice(0,90))}</code>`,
-      `${(run.results||[]).length} models ${uiButton("×", {level: "tertiary", size: "sm", danger: true, title: "delete just this run",
+      `${zh ? `${(run.results||[]).length} 个模型` : `${(run.results||[]).length} models`} ${uiButton("×", {level: "tertiary", size: "sm", danger: true, title: zh ? "只删除本次竞速" : "delete just this run",
         onclick: `event.stopPropagation(); deleteCompareRun('${esc(run.ts||"")}')`,
-        attrs: `aria-label="delete just this run" style="margin-left:var(--space-2)"`})}`,
+        attrs: `aria-label="${zh ? "只删除本次竞速" : "delete just this run"}" style="margin-left:var(--space-2)"`})}`,
       {onclick: `openCompareRun(${i})`})).join(""))}` : "";
   return scoreboard + recent;
 }

@@ -13,6 +13,7 @@ let SESSION = "default";
 // failed turn shows, and anything typed meanwhile follows it.
 function newChat(){
   closeSessMenu();
+  const zh = typeof langZh === "function" && langZh();
   if (sessionChange) return sessionChange;   // a second click while the first is out
   const before = {chat: CHAT.slice(), session: SESSION, liveView};
   liveView = null; CHAT.length = 0; syncChatLogs();
@@ -32,8 +33,8 @@ function newChat(){
       return;
     }
     SESSION = before.session; liveView = before.liveView;
-    const failed = {role:"lingxi", reply:"Error: could not start a new chat. "
-      + ((r && r.error) || why || "The server did not answer.")};
+    const failed = {role:"lingxi", reply:(zh ? "出错：无法开始新对话。" : "Error: could not start a new chat. ")
+      + ((r && r.error) || why || (zh ? "服务器没有响应。" : "The server did not answer."))};
     CHAT.splice(0, 0, ...before.chat, failed);   // typed-meanwhile rows stay last
     syncChatLogs();
   })().finally(() => { sessionChange = null; });
@@ -68,6 +69,7 @@ async function switchSession(id){
 // sure the dock is visible.
 let liveView = null;   // a conversation opened from the inbox, kept live-updated
 async function openConversation(id){
+  if (typeof closeObsModal === "function") closeObsModal();
   document.body.classList.remove("dock-closed");
   localStorage.setItem("dockClosed", "0");
   liveView = id;
@@ -99,24 +101,25 @@ function closeSessMenu(){ closeMenu(); }
 function toggleSessMenu(ev){
   ev.stopPropagation();
   if (document.getElementById("ui-menu") && _menuTrigger === ev.currentTarget){ closeMenu(); return; }
+  const zh = typeof langZh === "function" && langZh();
   const sessions = (D && D.sessions) || [];
   // "All messages" shows the full cross-thread timeline (like the Loop tab, but
   // as chat) — so your whole history is one scroll, not split across threads.
-  const allItem = uiMenuItem("<b>All messages</b>",
-    {sub: "full timeline", on: liveView === "__all__", onclick: "viewAllHistory()",
-     title: "every thread together, newest last"});
+  const allItem = uiMenuItem(zh ? "<b>全部消息</b>" : "<b>All messages</b>",
+    {sub: zh ? "完整时间线" : "full timeline", on: liveView === "__all__", onclick: "viewAllHistory()",
+     title: zh ? "所有会话合在一起，最新的在最后" : "every thread together, newest last"});
   const rows = sessions.length
-    ? sessions.map(s => uiMenuItem(`${esc(s.title||s.id)} ${gwTags(s)}`,
+    ? sessions.map(s => uiMenuItem(`<span data-i18n-skip>${esc(s.title||s.id)} ${gwTags(s)}</span>`,
         {sub: sessionMeta(s), on: s.id === SESSION, onclick: `openConversation('${esc(s.id)}')`})).join("")
-    : `<div class="menu-empty">no past conversations yet</div>`;
+    : `<div class="menu-empty">${zh ? "暂无历史会话" : "no past conversations yet"}</div>`;
   // Carrying the conversation OUT of the app belongs next to the list of them:
   // it is the same question ("which conversation?"), asked once more.
   const carry = CHAT.length
     ? uiMenuSep()
-      + uiMenuLabel(langZh() ? "这段对话" : "This conversation")
-      + uiMenuItem(langZh() ? "复制整段对话" : "Copy conversation",
+      + uiMenuLabel(zh ? "这段对话" : "This conversation")
+      + uiMenuItem(zh ? "复制整段对话" : "Copy conversation",
           {onclick: "closeMenu();copyConversation()"})
-      + uiMenuItem(langZh() ? "导出为 Markdown" : "Export as Markdown",
+      + uiMenuItem(zh ? "导出为 Markdown" : "Export as Markdown",
           {onclick: "closeMenu();exportConversation()"})
     : "";
   openMenu(ev.currentTarget, allItem + uiMenuSep() + rows + carry, {width: "400px"});
@@ -129,7 +132,7 @@ function syncModelChip(){
   const el = document.getElementById("modelchip");
   if (!el || !D || !D.settings) return;
   const st = D.settings;
-  el.innerHTML = `<span class="mc-dot"></span><span class="mc-name">${esc(st.model || st.provider || "model")}</span><span class="mc-caret">&#9662;</span>`;
+  el.innerHTML = `<span class="mc-dot"></span><span class="mc-name" data-i18n-skip>${esc(st.model || st.provider || "model")}</span><span class="mc-caret">&#9662;</span>`;
 }
 function closeModelMenu(){ closeMenu(); }
 
@@ -154,46 +157,51 @@ function toggleTele(){
 function toggleMoreMenu(ev){
   ev.stopPropagation();
   if (document.getElementById("ui-menu") && _menuTrigger === ev.currentTarget){ closeMenu(); return; }
+  const zh = typeof langZh === "function" && langZh();
   const on = localStorage.getItem("lingxi_tele") !== "0";
   openMenu(ev.currentTarget,
-    uiMenuItem("Show how it answered",
-      {sub: on ? "on" : "off", on,
-       title: "Under each reply: the memory check, seconds, steps and tools used",
+    uiMenuItem(zh ? "查看它是怎么回答的" : "Show how it answered",
+      {sub: on ? (zh ? "开" : "on") : (zh ? "关" : "off"), on,
+       title: zh ? "每条回复下方：记忆检查、耗时、步数与所用工具"
+         : "Under each reply: the memory check, seconds, steps and tools used",
        onclick: "closeMenu();toggleTele()"})
     + uiMenuSep()
-    + uiMenuItem("Open full dashboard",
-      {sub: "new tab",
-       title: "Your agent's models, memory and settings, signed in",
+    + uiMenuItem(zh ? "打开完整控制台" : "Open full dashboard",
+      {sub: zh ? "新标签页" : "new tab",
+       title: zh ? "智能体的模型、记忆与设置，已登录"
+         : "Your agent's models, memory and settings, signed in",
        onclick: "closeMenu();openDashboard()"}),
     {width: "min(300px, 92vw)"});
 }
 function toggleModelMenu(ev){
   ev.stopPropagation();
   if (document.getElementById("ui-menu") && _menuTrigger === ev.currentTarget){ closeMenu(); return; }
+  const zh = typeof langZh === "function" && langZh();
   const st = (D && D.settings) || {};
   // Disabled providers leave the switcher (the Models grid's disable button);
   // their pins stay on file and reappear when re-enabled.
   const disabled = st.disabled_providers || [];
   const pinned = (st.pinned || []).filter(p => !disabled.includes(p.provider));
   const items = pinned.length ? pinned.map(p =>
-    uiMenuItem(`<code>${esc(p.model)}</code>${p.default ? " " + uiBadge("default", "value") : ""}`,
-      {sub: esc(p.provider), on: p.provider === st.provider && p.model === st.model,
+    uiMenuItem(`<code>${esc(p.model)}</code>${p.default ? " " + uiBadge(zh ? "默认" : "default", "value") : ""}`,
+      {sub: `<span data-i18n-skip>${esc(p.provider)}</span>`, on: p.provider === st.provider && p.model === st.model,
        onclick: `switchTo('${esc(p.provider)}','${esc(p.model)}')`})
-  ).join("") : `<div class="menu-empty">No models pinned yet.</div>`;
+  ).join("") : `<div class="menu-empty">${zh ? "还没有固定模型。" : "No models pinned yet."}</div>`;
   // The embedded chat has no Models page to manage them on (spec 008).
   const manage = document.body.classList.contains("embed") ? ""
-    : uiMenuSep() + uiMenuItem("Manage models…", {onclick: "location.hash='models';closeMenu()"});
-  openMenu(ev.currentTarget, uiMenuLabel("Your models") + items + manage);
+    : uiMenuSep() + uiMenuItem(zh ? "管理模型…" : "Manage models…", {onclick: "closeMenu();if(typeof openSettingsModal==='function')openSettingsModal('models');else location.hash='models'"});
+  openMenu(ev.currentTarget, uiMenuLabel(zh ? "你的模型" : "Your models") + items + manage, {align: "left", preferUp: true});
 }
 // Switch BOTH provider and model in one click (a pinned model can be any
 // provider). Same-provider switch keeps the gate model; cross-provider lets the
 // new provider's default gate model take over.
 async function switchTo(provider, model){
+  const zh = typeof langZh === "function" && langZh();
   const st = (D && D.settings) || {};
   const chip = document.getElementById("modelchip");
   const name = chip && chip.querySelector(".mc-name");
   closeModelMenu();
-  if (name) name.textContent = "switching…";
+  if (name) name.textContent = zh ? "切换中…" : "switching…";
   await postJSON("/api/providers", {provider, model,
     small_model: provider === st.provider ? st.small_model : ""});
   await refresh();

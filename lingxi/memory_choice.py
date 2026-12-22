@@ -232,4 +232,7 @@ def maybe_ask(settings: Settings) -> str | None:
 
 def card(settings: Settings) -> dict:
     """What the dashboard's Overview needs to show the question."""
-    return {"pending": pending(settings), "what": what_leaves()}
+    # The browser can switch the dashboard language independently of the
+    # server's locale, so ship both paragraphs and let the UI pick.
+    return {"pending": pending(settings), "what": what_leaves(),
+            "what_zh": WHAT_LEAVES_ZH, "what_en": WHAT_LEAVES}

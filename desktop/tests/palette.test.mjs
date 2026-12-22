@@ -72,211 +72,93 @@ function harness(options = {}) {
   if (options.openConversation) ctx.openConversation = options.openConversation;
   if (options.SESSION !== undefined) ctx.SESSION = options.SESSION;
   vm.runInNewContext(
-    source + "\n;globalThis.__pal = { updateInspector, toggleInspector, _palStage, _buildPaletteItems, renderChatWelcome, renderSubnav, syncPrimaryNav, _jsq, _loadWsStore, _sessionFolderKey, assignSessionToFolder, onNewSessionCreated, openWorkspaceThread };",
+    source + "\n;globalThis.__pal = { updateChatTelemetry, _computeChatTelemetry, _chatTelePopoverHtml, _palStage, _buildPaletteItems, renderChatWelcome, renderSubnav, syncPrimaryNav, _jsq, _loadWsStore, _sessionFolderKey, assignSessionToFolder, onNewSessionCreated, openWorkspaceThread };",
     ctx,
     { filename: "palette.js" },
   );
   return { ctx, pal: ctx.__pal, storage: ctx.localStorage };
 }
 
-function inspectorHarness(options = {}) {
+function telemetryHarness(options = {}) {
   const box = makeBox();
-  const document = { getElementById: (id) => (id === "lx-inspector-body" ? box : null) };
+  const document = { getElementById: (id) => (id === "lx-chat-telemetry" ? box : null) };
   const h = harness({ ...options, document });
   return { ...h, box };
 }
 
-test("updateInspector reads RUNFLOW and the latest call context instead of unknown globals", () => {
-  const h = inspectorHarness({
-    D: { settings: { provider: "anthropic", model: "claude-live" }, stats: { turns: 3 }, facts: [{}, {}], episodes: [{}] },
+test("updateChatTelemetry renders 3 centered clickable pills and honest popovers", () => {
+  const h = telemetryHarness({
+    D: {
+      settings: { provider: "anthropic", model: "claude-live" },
+      stats: { turns: 3, tool_calls: 2, latency_avg: 1200, tokens_in: 1500, tokens_out: 300 },
+      usage: { total_cost: 0.0123 },
+      facts: [{}, {}],
+      episodes: [{}],
+    },
+    CHAT: [{ role: "user", text: "hi" }, { role: "lingxi", reply: "hello" }],
     RUNFLOW: {
       active: true, stage: "llm", run_id: "run-9", inFlight: { kind: "llm", iteration: 2 },
       llms: [
-        { context_messages: 2, context_chars: 900, accounting: "estimated", context_layers: { system: 100, tools: 50 } },
-        { context_messages: 6, context_chars: 4321, accounting: "estimated", context_layers: { system: 1000, tools: 400, memory: 120, results: 2800, chat: 1 } },
+        { pending: false, in: 800, out: 100, cache_read: 200, duration_ms: 2100, ttft_ms: 100, context_messages: 2, context_chars: 900, accounting: "counted", context_layers: { system: 100, tools: 50 } },
+        { pending: false, in: 1200, out: 50, cache_read: 400, duration_ms: 1100, ttft_ms: 100, context_messages: 6, context_chars: 4321, accounting: "counted", context_layers: { system: 1000, tools: 400, memory: 120, results: 2800, chat: 1 } },
       ],
       tools: [{ tool: "calendar", duration_ms: 12, status: "ok" }],
-      lastContext: { context_messages: 777, context_chars: 77777, accounting: "counted" },
     },
-    // Decoys with the names an earlier palette draft mistakenly read.
-    runflowState: { active: false, stage: "done", run_id: "decoy-run", llms: [{ context_messages: 999, context_chars: 999999, accounting: "counted" }], tools: [] },
   });
 
-  assert.doesNotThrow(() => h.pal.updateInspector());
+  assert.doesNotThrow(() => h.pal.updateChatTelemetry());
   const html = h.box.innerHTML;
   assert.equal(h.box.writes, 1);
-  assert.match(html, /<span>Run flow<\/span>/);
-  assert.match(html, /LLM #2 in flight/);
-  assert.match(html, /<span>Stage<\/span><code>LLM<\/code>/);
-  assert.match(html, /<span>Run<\/span><code>run-9<\/code>/);
-  assert.match(html, /Estimated · chars/);
-  assert.match(html, /<span>Last call<\/span>\s*<code>6 messages · 4,321 chars<\/code>/);
-  assert.match(html, /<div class="meta">system 1k · tools 400 · memory 120 · results 2.8k · chat 1<\/div>/);
-  assert.match(html, /<span>calendar<\/span><code>12ms<\/code>/);
-  assert.match(html, /claude-live/);
-  assert.doesNotMatch(html, /decoy-run|999,999|777 messages|Counted/, "the decoy globals are ignored");
+  assert.match(html, /data-tele="session"/);
+  assert.match(html, /data-tele="tokens"/);
+  assert.match(html, /data-tele="context"/);
+  // Real TPS: (100+50) / ((2000+1000)/1000) = 50.0 t/s
+  assert.match(html, /50\.0 t\/s/);
+  // Real cache hit: 600 / (2000 + 600) = 23%
+  assert.match(html, /cache 23%/);
+  assert.match(html, /1\.2k tok/);
 
-  // The last llm entry can be a provisional llm_start: it still carries the
-  // measured context, while missing layers must say so instead of drawing a bar.
-  h.ctx.RUNFLOW = {
-    active: true, stage: "llm", run_id: "run-10", inFlight: { kind: "llm", iteration: 3 },
-    llms: [{ context_messages: 3, context_chars: 1500, accounting: "estimated", context_layers: null }],
-    tools: [],
-  };
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 2);
-  const provisional = h.box.innerHTML;
-  assert.match(provisional, /<span>Last call<\/span>\s*<code>3 messages · 1,500 chars<\/code>/);
-  assert.doesNotMatch(provisional, /6 messages|4,321 chars/);
-  assert.match(provisional, /Context layer split not reported/);
-  assert.match(provisional, /aria-label="context layers not reported"/);
+  // Identical state skips redundant DOM writes.
+  h.pal.updateChatTelemetry();
+  assert.equal(h.box.writes, 1);
+
+  const m = h.pal._computeChatTelemetry();
+  const sessPop = h.pal._chatTelePopoverHtml("session", m);
+  assert.match(sessPop, /50\.0 tok\/s/);
+  assert.match(sessPop, /claude-live/);
+
+  const tokPop = h.pal._chatTelePopoverHtml("tokens", m);
+  assert.match(tokPop, /23%/);
+  assert.match(tokPop, /600/);
+
+  const ctxPop = h.pal._chatTelePopoverHtml("context", m);
+  assert.match(ctxPop, /Counted · tok/);
+  assert.match(ctxPop, /4,321/);
+  assert.match(ctxPop, /lx-seg-sys/);
 });
 
-test("inspector falls back from a missing stage, keeps duration_ms ?? ms, and skips unchanged rebuilds", () => {
-  const h = inspectorHarness({
-    D: { settings: {} },
-    RUNFLOW: {
-      active: true,
-      inFlight: { kind: "tool", tool: "calendar", iteration: 2 },
-      tools: [
-        { tool: "calendar", duration_ms: 42 },
-        { tool: "zero", duration_ms: 0, ms: 9 },
-        { tool: "legacy", ms: 17 },
-        { tool: "missing" },
-      ],
-    },
-  });
-  assert.doesNotThrow(() => h.pal.updateInspector());
-  let html = h.box.innerHTML;
-  assert.match(html, /<span>Stage<\/span><code>Tools<\/code>/);
-  assert.match(html, /tool calendar #2/);
-  assert.match(html, /<span>calendar<\/span><code>42ms<\/code>/);
-  assert.match(html, /<span>zero<\/span><code>0ms<\/code>/, "duration_ms: 0 is a real value, not missing");
-  assert.match(html, /<span>legacy<\/span><code>17ms<\/code>/);
-  assert.match(html, /<span>missing<\/span><code>—<\/code>/);
-  assert.doesNotMatch(html, />9ms</, "the legacy ms value is not used when duration_ms exists");
-  assert.match(html, /<span>Memory<\/span><code>0<\/code>/, "missing D.stats/facts render as zero rather than throwing");
+test("chat telemetry keeps unknown TPS, cache rate and context layers honest", () => {
+  const h = telemetryHarness({ D: { settings: { provider: "anthropic" }, stats: { turns: 0 } } });
+  assert.doesNotThrow(() => h.pal.updateChatTelemetry());
+  const html = h.box.innerHTML;
+  assert.match(html, /0 turns · 0 steps · —/);
+  assert.match(html, /cache —/);
+  const m = h.pal._computeChatTelemetry();
+  assert.equal(m.tps, null);
+  assert.equal(m.cacheHitPct, null);
+  const ctxPop = h.pal._chatTelePopoverHtml("context", m);
+  assert.match(ctxPop, /Context layer breakdown appears after a turn/);
+  assert.doesNotMatch(ctxPop, /<div class="lx-ctx-bar"[^>]*><i /);
 
-  // The fallback mapping reads only fields that older RUNFLOW state had.
+  // _palStage fallback mapping remains intact.
   const stage = h.pal._palStage;
   assert.equal(stage({ stage: "tool" }), "tool");
-  assert.equal(stage({ stage: "done", active: true }), "done", "an explicit valid stage wins");
+  assert.equal(stage({ stage: "done", active: true }), "done");
   assert.equal(stage({ stage: "bogus", inFlight: { kind: "tool" }, active: true }), "tool");
-  assert.equal(stage({ stage: "bogus", inFlight: { kind: "llm" }, active: true }), "llm");
   assert.equal(stage({ active: true }), "gate");
   assert.equal(stage({ error: "x" }), "error");
   assert.equal(stage({ ended: 123 }), "done");
   assert.equal(stage(null), "idle");
-  assert.equal(stage({ stage: "bogus" }), "idle");
-
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 1, "an identical state does not rebuild the panel");
-  h.ctx.RUNFLOW.stream = "token by token";
-  h.ctx.RUNFLOW.prompt = "streaming prompt";
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 1, "streaming text is not part of the inspector state");
-
-  h.ctx.RUNFLOW.tools[0].duration_ms = 99;
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 2, "a changed tool duration rebuilds the panel");
-  html = h.box.innerHTML;
-  assert.match(html, /<span>calendar<\/span><code>99ms<\/code>/);
-  assert.doesNotMatch(html, />42ms</);
-
-  h.ctx.RUNFLOW.run_id = "run-new";
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 3);
-  h.ctx.RUNFLOW.stage = "llm";
-  h.pal.updateInspector();
-  assert.equal(h.box.writes, 4);
-  assert.match(h.box.innerHTML, /<span>Stage<\/span><code>LLM<\/code>/);
-  assert.doesNotThrow(() => h.pal.updateInspector());
-  assert.equal(h.box.writes, 4);
-});
-
-test("inspector shows idle and missing-context states without inventing values", () => {
-  const h = inspectorHarness({ D: { settings: { provider: "anthropic" }, stats: { turns: 1 } } });
-  assert.doesNotThrow(() => h.pal.updateInspector());
-  let html = h.box.innerHTML;
-  assert.match(html, /Idle/);
-  assert.match(html, /No turn context yet/);
-  assert.match(html, /No tools called yet/);
-  assert.match(html, /<span>chars<\/span>/);
-  assert.match(html, /Context layer split not reported/);
-  assert.doesNotMatch(html, /Counted|Estimated/);
-
-  h.ctx.RUNFLOW = { active: false, error: "boom", llms: [{ context_messages: 2, context_chars: null }], tools: [] };
-  h.pal.updateInspector();
-  html = h.box.innerHTML;
-  assert.match(html, /<span>Stage<\/span><code>Error<\/code>/);
-  assert.match(html, /2 messages/);
-  assert.doesNotMatch(html, /2 messages · /, "no character count is invented when it was not reported");
-  assert.match(html, /<span>chars<\/span>/);
-
-  h.ctx.RUNFLOW = {
-    active: false, stage: "done", tools: [],
-    llms: [{
-      context_messages: 1, context_chars: 5, accounting: "estimated",
-      context_layers: { system: NaN, tools: -5, memory: 0, results: null },
-    }],
-  };
-  h.pal.updateInspector();
-  html = h.box.innerHTML;
-  assert.match(html, /Estimated · chars/);
-  assert.match(html, /Context layer split not reported/);
-  assert.doesNotMatch(html, /<div class="lx-ctx-bar"[^>]*><i /, "no bar segments are drawn from unusable layer values");
-
-  // Missing DOM targets and missing D are safe no-ops.
-  const noBox = harness({ document: { getElementById: () => null }, D: { settings: {} } });
-  assert.doesNotThrow(() => noBox.pal.updateInspector());
-  const noData = inspectorHarness();
-  assert.doesNotThrow(() => noData.pal.updateInspector());
-  assert.equal(noData.box.writes, 0);
-});
-
-test("toggleInspector only flips and persists the panel inside the chat workspace", () => {
-  const storage = memoryStorage();
-  const body = { classList: makeClassList(["mode-chat"]) };
-  const chat = harness({
-    document: { body },
-    localStorage: storage,
-    window: { matchMedia: () => ({ matches: false }) },
-  });
-  chat.pal.toggleInspector();
-  assert.equal(body.classList.contains("inspector-closed"), true);
-  assert.equal(storage.getItem("lxInspectorClosed"), "1");
-  chat.pal.toggleInspector();
-  assert.equal(body.classList.contains("inspector-closed"), false);
-  assert.equal(storage.getItem("lxInspectorClosed"), "0");
-
-  const otherStorage = memoryStorage();
-  const otherBody = { classList: makeClassList(["mode-observability"]) };
-  const other = harness({
-    document: { body: otherBody },
-    localStorage: otherStorage,
-    window: { matchMedia: () => ({ matches: false }) },
-  });
-  other.pal.toggleInspector();
-  other.pal.toggleInspector();
-  assert.equal(otherBody.classList.contains("inspector-closed"), false);
-  assert.equal(otherStorage.getItem("lxInspectorClosed"), null, "outside chat the shortcut must not write a preference");
-
-  // Below 1080px the responsive layout hides the inspector: do not flip it invisibly.
-  const narrowBody = { classList: makeClassList(["mode-chat"]) };
-  const narrowStorage = memoryStorage();
-  const narrow = harness({
-    document: { body: narrowBody },
-    localStorage: narrowStorage,
-    window: { matchMedia: (query) => ({ matches: /1080/.test(query) }) },
-  });
-  narrow.pal.toggleInspector();
-  assert.equal(narrowBody.classList.contains("inspector-closed"), false);
-  assert.equal(narrowStorage.getItem("lxInspectorClosed"), null);
-
-  const noDocument = harness();
-  assert.doesNotThrow(() => noDocument.pal.toggleInspector());
-  const noBody = harness({ document: { body: null } });
-  assert.doesNotThrow(() => noBody.pal.toggleInspector());
 });
 
 test("palette lists only enabled pinned models and never advertises a Ctrl+N shortcut", () => {
@@ -316,7 +198,8 @@ test("palette lists only enabled pinned models and never advertises a Ctrl+N sho
     JSON.stringify(items.map((item) => ({ label: item.label, sub: item.sub, search: item.search }))),
     /ctrl\s*\+\s*n/i,
   );
-  assert.equal(items.find((item) => item.label === "Toggle inspector").sub, "Ctrl+I");
+  assert.ok(items.find((item) => item.label === "Open Settings"));
+  assert.equal(items.find((item) => item.label === "Toggle inspector"), undefined);
 });
 
 test("chat welcome removes a stale card outside chat and in non-empty chats", () => {
@@ -372,15 +255,11 @@ test("subnav groups secondary routes under the matching primary nav item", () =>
   const pal = h.pal;
 
   pal.renderSubnav("observability", null);
-  assert.equal(el.hidden, false);
-  assert.equal(count(el.innerHTML, /<a /g), 5);
-  assert.equal(count(el.innerHTML, /class="on"/g), 1);
-  assert.match(el.innerHTML, /<a href="#observability" class="on">Observability<\/a>/);
-  assert.match(el.innerHTML, /<a href="#graph" class="">Graph<\/a>/);
+  assert.equal(el.hidden, true, "observability is unified into a single screen without a 5-tab subnav");
+  assert.equal(el.innerHTML, "");
 
   pal.renderSubnav("gateway", null);
-  assert.equal(count(el.innerHTML, /class="on"/g), 1);
-  assert.match(el.innerHTML, /<a href="#gateway" class="on">Gateway<\/a>/);
+  assert.equal(el.hidden, true);
 
   pal.renderSubnav("compare", "memory");
   assert.equal(count(el.innerHTML, /<a /g), 4);

@@ -237,7 +237,7 @@ function contractHarness(options = {}) {
       : { classList: { contains: (name) => (options.bodyClasses || []).includes(name) } };
     ctx.document = { getElementById: (id) => (id === "runflow" ? root : null), body };
   }
-  if (options.updateInspector) ctx.updateInspector = options.updateInspector;
+  if (options.updateChatTelemetry) ctx.updateChatTelemetry = options.updateChatTelemetry;
   if (options.contextVizRefresh) ctx.contextVizRefresh = options.contextVizRefresh;
   vm.runInNewContext(source + "\n;globalThis.__runflow = RUNFLOW;", ctx, { filename: "runflow.js" });
   return { ctx, watchers, root };
@@ -517,37 +517,37 @@ test("contract: done records done or error, clears in-flight, and every later ev
   assert.doesNotMatch(html, /stale draft/);
 });
 
-test("contract: runFlowRefresh notifies the inspector only in chat mode and contextVizRefresh whenever defined", () => {
+test("contract: runFlowRefresh notifies chat telemetry only in chat mode and contextVizRefresh whenever defined", () => {
   const calls = [];
   const chat = contractHarness({
     bodyClasses: ["mode-chat"],
-    updateInspector: () => calls.push("inspector"),
+    updateChatTelemetry: () => calls.push("telemetry"),
     contextVizRefresh: () => calls.push("viz"),
   });
   chat.ctx.runFlowRefresh();
-  assert.deepEqual(calls, ["inspector", "viz"]);
+  assert.deepEqual(calls, ["telemetry", "viz"]);
   chat.ctx.runFlowBegin("hi", "dashboard");
-  assert.deepEqual(calls, ["inspector", "viz", "inspector", "viz"]);
+  assert.deepEqual(calls, ["telemetry", "viz", "telemetry", "viz"]);
   calls.length = 0;
   chat.watchers[0]({ kind: "llm_start", iteration: 1, context: { messages: 1, chars: 10 } });
-  assert.deepEqual(calls, ["inspector", "viz"]);
+  assert.deepEqual(calls, ["telemetry", "viz"]);
 
   const other = contractHarness({
     bodyClasses: ["mode-observability"],
-    updateInspector: () => calls.push("inspector"),
+    updateChatTelemetry: () => calls.push("telemetry"),
     contextVizRefresh: () => calls.push("viz"),
   });
   calls.length = 0;
   other.ctx.runFlowRefresh();
   other.ctx.runFlowBegin("hi", "dashboard");
   other.watchers[0]({ kind: "tool_start", tool: "calendar" });
-  assert.deepEqual(calls, ["viz", "viz", "viz"], "the hero still refreshes outside chat; the inspector does not");
+  assert.deepEqual(calls, ["viz", "viz", "viz"], "the hero still refreshes outside chat; chat telemetry does not");
 
-  // No document.body: skip the inspector safely, still refresh the hero.
+  // No document.body: skip chat telemetry safely, still refresh the hero.
   calls.length = 0;
   const noBody = contractHarness({
     body: null,
-    updateInspector: () => calls.push("inspector"),
+    updateChatTelemetry: () => calls.push("telemetry"),
     contextVizRefresh: () => calls.push("viz"),
   });
   assert.doesNotThrow(() => noBody.ctx.runFlowRefresh());
@@ -557,7 +557,7 @@ test("contract: runFlowRefresh notifies the inspector only in chat mode and cont
   calls.length = 0;
   const noDocument = contractHarness({
     withDocument: false,
-    updateInspector: () => calls.push("inspector"),
+    updateChatTelemetry: () => calls.push("telemetry"),
     contextVizRefresh: () => calls.push("viz"),
   });
   assert.doesNotThrow(() => noDocument.ctx.runFlowBegin("hi", "dashboard"));
@@ -570,18 +570,18 @@ test("contract: runFlowRefresh notifies the inspector only in chat mode and cont
   assert.equal(bare.ctx.__runflow.llms.length, 1);
 });
 
-test("contract: a throwing inspector or context refresh never breaks the run card update", () => {
-  let inspectorCalls = 0, vizCalls = 0;
+test("contract: a throwing chat telemetry or context refresh never breaks the run card update", () => {
+  let teleCalls = 0, vizCalls = 0;
   const h = contractHarness({
     bodyClasses: ["mode-chat"],
-    updateInspector: () => { inspectorCalls++; throw new Error("inspector exploded"); },
+    updateChatTelemetry: () => { teleCalls++; throw new Error("telemetry exploded"); },
     contextVizRefresh: () => { vizCalls++; throw new Error("hero exploded"); },
   });
   assert.doesNotThrow(() => h.ctx.runFlowBegin("still works", "dashboard"));
-  assert.equal(inspectorCalls, 1);
+  assert.equal(teleCalls, 1);
   assert.equal(vizCalls, 1);
   assert.doesNotThrow(() => h.watchers[0]({ kind: "llm_start", run_id: "run-x", iteration: 1, context: { messages: 2, chars: 200 } }));
-  assert.equal(inspectorCalls, 2);
+  assert.equal(teleCalls, 2);
   assert.equal(vizCalls, 2);
   const rf = h.ctx.__runflow;
   assert.equal(rf.stage, "llm");

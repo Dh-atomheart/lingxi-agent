@@ -159,7 +159,9 @@ function applyConsoleTheme(t){
 // ignored, a theme other than exactly "light" or "dark" included, and an ask
 // with an unknown prompt id or a bad `since`.
 const ASK_PROMPTS = {
-  "brief-new": since => "Brief me on what's new in my Lingxi Memory since " + since + ".",
+  "brief-new": since => (typeof langZh === "function" && langZh())
+    ? "简要汇报一下，从 " + since + " 起我的 Lingxi Memory 有哪些新内容。"
+    : "Brief me on what's new in my Lingxi Memory since " + since + ".",
 };
 const ASK_SINCE_DAYS = 90;
 const ASK_SKEW_MS = 5 * 60 * 1000;   // a console clock a little ahead is not "the future"
