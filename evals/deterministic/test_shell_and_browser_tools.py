@@ -375,10 +375,13 @@ def test_a_windows_command_keeps_its_nested_quotes(home):
     """
     if __import__("platform").system() != "Windows":
         pytest.skip("windows-only quoting rule")
-    if shutil.which("powershell") is None:
-        pytest.skip("powershell is not on PATH here")
+    # Prefer PowerShell 7: Windows PowerShell 5.1's first cold start on hosted
+    # runners can exceed the 30s timeout; both are the same shell= command path.
+    shell = "pwsh" if shutil.which("pwsh") else "powershell"
+    if shutil.which(shell) is None:
+        pytest.skip("no PowerShell on PATH here")
     result = shell_tool.run(
-        home, 'powershell -NoProfile -Command "Write-Output \'quoted-ok\'"', timeout_s=30)
+        home, f'{shell} -NoProfile -Command "Write-Output \'quoted-ok\'"', timeout_s=60)
     assert result.ok is True, result.text
     assert "quoted-ok" in result.text, result.text
 
