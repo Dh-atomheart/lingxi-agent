@@ -82,6 +82,10 @@ def wb(tmp_path, monkeypatch):
     (ws / "id_rsa").write_text("SECRET_PRIVATE_KEY", encoding="utf-8")
     if shutil.which("git"):
         _git(ws, "init", "-q", "-b", "main")
+        # CI runners have no global git identity; commits made through the
+        # workbench RPC must see a local identity just like a developer repo.
+        _git(ws, "config", "user.name", "Eval")
+        _git(ws, "config", "user.email", "eval@example.invalid")
         (ws / "a.txt").write_text("base\n", encoding="utf-8")
         (ws / ".gitignore").write_text(".env*\ncredentials.json\napi_token.json\nid_rsa\n.lingxi-agent/\n",
                                       encoding="utf-8")
