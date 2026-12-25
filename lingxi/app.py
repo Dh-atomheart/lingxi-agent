@@ -16,7 +16,8 @@ from lingxi.loop import trim
 from lingxi.loop.agent import LoopResult, Observer, run_loop
 from lingxi.loop.models import get_client
 from lingxi.memory import brain, reports
-from lingxi.ops import pricing, receipt as receipts
+from lingxi.ops import pricing
+from lingxi.ops import receipt as receipts
 from lingxi.ops.tracing import Tracer, compose, metered
 from lingxi.plugins import store as plugin_store
 from lingxi.plugins.hooks import HookRunner

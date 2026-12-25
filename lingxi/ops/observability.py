@@ -30,7 +30,12 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from lingxi.ops.pricing import list_cost, price_for, row_cost_details, usage_summary
+from lingxi.ops.pricing import (  # noqa: F401  (price_for is part of this module's public surface)
+    list_cost,
+    price_for,
+    row_cost_details,
+    usage_summary,
+)
 from lingxi.ops.receipt import tool_cost
 
 SCHEMA = 2

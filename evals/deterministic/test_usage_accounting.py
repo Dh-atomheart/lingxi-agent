@@ -7,7 +7,6 @@ on 2026-12-22. No API keys and no network are used.
 from __future__ import annotations
 
 import json
-import sqlite3
 from types import SimpleNamespace
 
 import pytest

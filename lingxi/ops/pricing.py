@@ -338,7 +338,7 @@ def _as_utc(value: Any) -> datetime:
         out = value
     elif isinstance(value, str) and value:
         try:
-            out = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            out = datetime.fromisoformat(value)
         except ValueError:
             out = datetime.now(UTC)
     else:
@@ -364,12 +364,11 @@ def _when_matches(when: Any, now: datetime) -> bool:
                 return False
             if isinstance(hours.get("lt"), str) and clock >= hours["lt"]:
                 return False
-    if "all" in when and isinstance(when["all"], list):
-        if not all(_when_matches(part, now) for part in when["all"]):
-            return False
+    if ("all" in when and isinstance(when["all"], list)
+            and not all(_when_matches(part, now) for part in when["all"])):
+        return False
     if "any" in when and isinstance(when["any"], list):
-        if not any(_when_matches(part, now) for part in when["any"]):
-            return False
+        return any(_when_matches(part, now) for part in when["any"])
     return True
 
 
