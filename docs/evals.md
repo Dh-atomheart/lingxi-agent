@@ -89,9 +89,14 @@ it in. Run `make gate` → green → the eval history records the run.
 Every LLM call's tokens are appended to `~/.lingxi-agent/usage.jsonl`, an append-only
 ledger that a demo reset never wipes. The **Spend** tab of the
 **Observability** page shows the all-time cost and tokens, broken down per
-model and per day. Tokens × list price is the estimate. A metered deployment can also record what the platform
-charged, and for that turn the charge replaces the estimate. The Spend card and tab lead with one
-total, "$X total · $Y charged + $Z estimated", and the model, treg and memory split adds up to it.
+model and per day. Rows carry the cache-read, cache-write and reasoning subsets
+when the provider reports them; providers that report none stay visibly
+"not reported" instead of becoming a 0% hit rate. Cost is cache-aware at the
+current list rates (live catalog rates win when a provider publishes them). A
+provider-reported charge, list value or subscription allowance is kept as a
+fact beside the estimate; it is never overwritten by a later rate-table edit.
+The Spend card and tab lead with one total, "$X total · $Y charged + $Z
+estimated", and the model, treg and memory split adds up to it.
 
 ## Tracing is always on
 

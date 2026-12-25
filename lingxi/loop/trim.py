@@ -57,8 +57,11 @@ def shrink_seen(messages: list[dict], report: list[dict] | None = None) -> None:
                     report.append({
                         "reason": "shrink_seen",
                         "call_id": str(block.get("tool_use_id") or ""),
+                        "iteration": None,
                         "before_chars": before,
                         "after_chars": len(block["content"]),
+                        "saved_chars": before - len(block["content"]),
+                        "target": "messages",
                     })
 
 

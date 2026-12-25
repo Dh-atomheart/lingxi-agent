@@ -481,7 +481,8 @@ def test_the_summary_strip_and_spend_per_day(tmp_path):
     assert m["spend"]["model_usd"] == round(0.48 + 0.1 * sonnet_out + 500 / 1e6 * sonnet_in, 6)
     assert m["spend"]["treg_usd"] == 0.04 and m["spend"]["memory_usd"] == 0
     assert m["spend"]["charged_usd"] == 0.5 and m["spend"]["credits"] == 1000
-    assert m["tokens"] == {"in": 1_000_500, "out": 100_000, "calls": 3}
+    assert m["tokens"] == {"in": 1_000_500, "out": 100_000, "calls": 3,
+                           "cache_read": 0, "cache_write": 0}
     assert m["tools"]["treg"] == {"calls": 2, "errors": 0}
     assert m["tools"]["lingxi_memory"] == {"calls": 1, "errors": 1}
     assert m["turns"] == {"count": 2, "avg_loops": 2.0}

@@ -90,6 +90,26 @@ def test_measure_context_matches_exact_char_formula():
     assert ctx["accounting"] == "estimated"
     assert ctx["layers"]["system"] == len(system)
     assert ctx["layers"]["chat"] == expected_chars - len(system)
+    assert ctx["unit"] == "chars"
+    assert ctx["layers_total_chars"] == sum(ctx["layers"].values())
+    assert ctx["layers_total_chars"] == ctx["chars"] + ctx["layers"]["tools"]
+    assert ctx["window"] is None, "an undeclared model window must stay None, never a guessed default"
+    assert ctx["window_source"] is None
+
+
+def test_measure_context_window_only_from_explicit_declaration():
+    unknown = _measure_context("sys", [{"role": "user", "content": "hi"}])
+    assert unknown["window"] is None and unknown["window_source"] is None
+    declared = _measure_context("sys", [{"role": "user", "content": "hi"}],
+                                model_window=200000, window_source="registry")
+    assert declared["window"] == 200000
+    assert declared["window_source"] == "registry"
+    assert declared["unit"] == "chars" and declared["accounting"] == "estimated"
+    provider = _measure_context("sys", [{"role": "user", "content": "hi"}],
+                                model_window=128000, window_source="provider")
+    assert provider["window"] == 128000 and provider["window_source"] == "provider"
+    invalid = _measure_context("sys", [{"role": "user", "content": "hi"}], model_window=0)
+    assert invalid["window"] is None and invalid["window_source"] is None
 
 
 def test_shrink_seen_records_explicit_trim_reason():
@@ -170,6 +190,9 @@ def test_long_tool_result_is_trim_reported_only_on_llm_start():
         "call_id": "call_big",
         "before_chars": len(big),
         "after_chars": expected_after,
+        "saved_chars": len(big) - expected_after,
+        "iteration": 3,
+        "target": "messages",
     }]
     llms = [ev for kind, ev in events if kind == "llm"]
     assert len(llms) == 3
@@ -253,6 +276,23 @@ def test_tracer_skips_live_only_start_events(tmp_path):
     assert "llm" in types
 
 
+def test_tracer_never_records_raw_subagent_prompt_text(tmp_path):
+    """subagent_start/end are either live-only or a redacted summary; the
+    delegate events themselves never carry task text."""
+    (tmp_path / "traces").mkdir(parents=True, exist_ok=True)
+    settings = SimpleNamespace(home=tmp_path, provider="test", model="m1", otel_endpoint="")
+    tracer = Tracer(settings)
+    with tracer.turn("hello"):
+        tracer.event("subagent_start", {"agent": "pi", "parent_call_id": "c1", "model": "m1", "slug": "delegate-x"})
+        tracer.event("subagent_end", {"agent": "pi", "parent_call_id": "c1", "status": "done", "duration_ms": 5})
+    lines = [json.loads(line) for f in (tmp_path / "traces").glob("*.jsonl")
+             for line in f.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for record in lines:
+        if record["type"] in ("subagent_start", "subagent_end"):
+            assert not {"task", "prompt", "args", "output"} & set(record)
+            assert "SECRET-PROMPT" not in json.dumps(record)
+
+
 def test_observability_step_forwards_ttft_and_context():
     step = observability._step(
         {
@@ -290,9 +330,61 @@ def test_daemon_run_manager_stamps_run_id_on_events(tmp_path):
             if cur and cur["status"] == "done":
                 break
             time.sleep(0.02)
-        _run, events = mgr.events_after(run_id, 0)
+        final_run, events = mgr.events_after(run_id, 0)
         assert events
         for ev in events:
             assert ev.get("run_id") == run_id
+            assert isinstance(ev.get("created_at"), str) and ev["created_at"]
+        assert final_run["session_id"] == "" or isinstance(final_run["session_id"], str)
     finally:
         mgr.close()
+
+
+def test_delegate_tool_emits_attributed_subagent_pair(tmp_path, monkeypatch):
+    """The pi subagent events share the outer tool_start call id and iteration."""
+    from evals.helpers import ScriptedClient, response, text_block, tool_block
+    from lingxi.config import Settings
+    from lingxi.tools import experimental
+
+    monkeypatch.setenv("LINGXI_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setattr(experimental, "_PI_JSON_MODE", None)
+    monkeypatch.setattr(experimental.shutil, "which", lambda _: "/fake/bin/pi")
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return SimpleNamespace(stdout="Done. Created hello.py.", stderr="", returncode=0)
+
+    monkeypatch.setattr(experimental.subprocess, "run", fake_run)
+    tool = experimental.make_delegate_tool(
+        Settings(home=tmp_path / "home", provider="anthropic", model="test-model"))
+    tools = ToolRegistry()
+    tools.register(tool)
+    client = ScriptedClient([
+        response([tool_block("delegate_task", {"task": "create hello.py", "cwd": str(tmp_path)})], "tool_use"),
+        response([text_block("pi handled it.")]),
+    ])
+    events: list[tuple[str, dict]] = []
+    result = run_loop(
+        client=client, model="test-model", system="sys",
+        messages=[{"role": "user", "content": "delegate"}],
+        tools=tools, observer=lambda kind, ev: events.append((kind, ev)),
+    )
+    assert result.reply == "pi handled it."
+    tool_start = next(ev for kind, ev in events if kind == "tool_start")
+    starts = [ev for kind, ev in events if kind == "subagent_start"]
+    ends = [ev for kind, ev in events if kind == "subagent_end"]
+    assert len(starts) == 1 and len(ends) == 1
+    for ev in (starts[0], ends[0]):
+        assert ev["parent_call_id"] == tool_start["call_id"]
+        assert ev["iteration"] == 1
+        assert ev["agent"] == "pi"
+    assert starts[0]["model"] == "test-model"
+    assert starts[0]["slug"].startswith("delegate-")
+    assert "create hello.py" not in json.dumps(starts[0])
+    assert ends[0]["status"] == "done"
+    assert isinstance(ends[0]["duration_ms"], int) and ends[0]["duration_ms"] >= 0
+    assert ends[0]["error"] is None
+    # Ordering: start before tool completion, end paired before the loop's done.
+    kinds = [kind for kind, _ in events]
+    assert kinds.index("tool_start") < kinds.index("subagent_start") < kinds.index("subagent_end")

@@ -616,6 +616,10 @@ function obsSpend(d){
   const win = zh
     ? (OBS_WINDOWS_ZH[m.window] || "全部")
     : (OBS_WINDOWS.find(([k]) => k === m.window) || [, "all"])[1].toLowerCase();
+  const ledger = (s.ledger && typeof s.ledger === "object") ? s.ledger : {};
+  const cacheNote = ledger.cache_hit_pct != null
+    ? (zh ? ` · 缓存命中 ${ledger.cache_hit_pct}%` : ` · cache ${ledger.cache_hit_pct}% hit`)
+    : (ledger.cache_reported_calls ? "" : (zh ? " · 缓存未上报" : " · cache not reported"));
   let h = obsCap("spend") + obsCap("tokens");
   h += uiStatBand([
     {label: zh ? "合计" : "total", value: obsUsd(sp.total_usd), sub: `${esc(win)}${zh ? "：" : ": "}${obsSpendSplit(sp)}`},
@@ -629,7 +633,7 @@ function obsSpend(d){
     {label: zh ? "积分" : "credits", value: sp.credits == null ? "—" : obsNum(sp.credits),
      sub: zh ? "Lingxi Memory 积分" : "Lingxi Memory credits"},
     {label: zh ? "模型调用" : "model calls", value: obsNum(tok.calls),
-     sub: zh ? `输入 ${obsNum(tok.in)} / 输出 ${obsNum(tok.out)}` : `${obsNum(tok.in)} in / ${obsNum(tok.out)} out`},
+     sub: (zh ? `输入 ${obsNum(tok.in)} / 输出 ${obsNum(tok.out)}` : `${obsNum(tok.in)} in / ${obsNum(tok.out)} out`) + cacheNote},
   ]);
   h += uiCard(zh
     ? `<span class="r prose">每次模型调用的 Token 都会记录到 <code>usage.jsonl</code>，演示重置不会清除这个文件。
@@ -643,10 +647,10 @@ function obsSpend(d){
   const models = s.by_model || [];
   if (models.length){
     h += `<h2>${zh ? "按模型（累计）" : "By model, all-time"}</h2>` + table(zh
-      ? ["模型","供应商","调用次数","输入 Token","输出 Token","按标价估算"]
-      : ["model","provider","calls","tokens in","tokens out","at list price"], models.map(r =>
+      ? ["模型","供应商","调用次数","输入 Token","缓存读取","输出 Token","按标价估算"]
+      : ["model","provider","calls","tokens in","cache read","tokens out","at list price"], models.map(r =>
       `<tr><td><code>${esc(r.model)}</code></td><td class="meta">${esc(r.provider)}</td><td class="meta">${obsNum(r.calls)}</td>
-        <td class="meta">${obsNum(r.in)}</td><td class="meta">${obsNum(r.out)}</td><td class="meta">${obsUsd(r.usd)}</td></tr>`));
+        <td class="meta">${obsNum(r.in)}</td><td class="meta">${obsNum(r.cache_read || 0)}</td><td class="meta">${obsNum(r.out)}</td><td class="meta">${obsUsd(r.usd)}</td></tr>`));
   }
   const days = d.spend_by_day || [];
   if (days.length){
@@ -858,7 +862,7 @@ const obsChargedLine = sp => {
 };
 function obsCards(m, active){
   const zh = typeof langZh === "function" && langZh();
-  return `<div class="obs-strip">${OBS_TABS.map(([k, label]) => {
+  return `<div class="obs-strip" data-obs-strip>${OBS_TABS.map(([k, label]) => {
     if (zh) label = OBS_TAB_ZH[k] || label;
     const b = m ? obsCardBody(k, m) : {value: "…", sub: ""};
     const on = k === active;
@@ -1000,12 +1004,257 @@ function refreshObsModalIfOpen(){
   if (typeof stampSlots === "function") stampSlots(d);
 }
 
+// ---- Live phase / freshness pill + background patch ------------------------
+// The Observability page is kept alive across the 5s refresh while a run is
+// live or the reader has focus inside it: numbers and lists patch in place,
+// never replacing #view, the Hero root, or its toggle buttons.
+function _obsPhaseState(){
+  const zh = typeof langZh === "function" && langZh();
+  const rf = (typeof RUNFLOW !== "undefined" && RUNFLOW) ? RUNFLOW : null;
+  let phase = "idle";
+  if (rf && typeof rf.phase === "string" && rf.phase) phase = rf.phase;
+  else if (rf) phase = rf.active ? "awaiting" : (rf.error ? "error" : (rf.ended ? "done" : "idle"));
+  const running = phase === "submitting" || phase === "awaiting" || phase === "reasoning"
+    || phase === "streaming" || phase === "acting";
+  let label = zh ? "空闲" : "Idle";
+  if (phase === "submitting") label = zh ? "正在提交" : "Submitting";
+  else if (phase === "awaiting") label = zh ? "已受理，等待首个事件" : "Awaiting first event";
+  else if (phase === "reasoning"){
+    const n = rf && rf.inFlight && rf.inFlight.iteration != null ? rf.inFlight.iteration
+      : ((rf && Array.isArray(rf.llms) ? rf.llms.length : 0) + 1);
+    label = zh ? `模型推理 · 第 ${n} 次` : `Reasoning · call #${n}`;
+  }
+  else if (phase === "streaming") label = zh ? "流式生成中" : "Streaming reply";
+  else if (phase === "acting"){
+    const name = (rf && rf.inFlight && rf.inFlight.tool) || "tool";
+    label = zh ? `执行工具 · ${name}` : `Running tool · ${name}`;
+  }
+  else if (phase === "replaying") label = zh ? "同步历史记录中" : "Syncing history";
+  else if (phase === "done"){
+    const ms = rf && rf.latency_ms != null && isFinite(Number(rf.latency_ms)) ? Number(rf.latency_ms) : null;
+    const lat = ms != null ? (ms / 1000).toFixed(1) + "s" : "";
+    label = zh ? (lat ? `已完成 · ${lat}` : "已完成") : (lat ? `Done · ${lat}` : "Done");
+  }
+  else if (phase === "error"){
+    const stopped = rf && (rf.errorKind === "stopped" || rf.stopped === true || rf.error === "stopped");
+    label = stopped ? (zh ? "已停止" : "Stopped") : (zh ? "出错" : "Error");
+  }
+  const live = running && phase !== "replaying";
+  let fresh = "";
+  const last = rf ? Number(rf.lastEventAt) : NaN;
+  if (rf && rf.active && running && Number.isFinite(last) && last > 0){
+    const age = Date.now() - last;
+    if (age >= 4000){
+      const n = Math.max(1, Math.floor(age / 1000));
+      fresh = zh ? `最近事件 ${n} 秒前` : `Last event ${n}s ago`;
+    }
+  }
+  return {phase: phase, label: label, live: live, fresh: fresh, replaying: phase === "replaying"};
+}
+
+function _obsPhasePillHtml(){
+  const zh = typeof langZh === "function" && langZh();
+  const s = _obsPhaseState();
+  return `<span class="lx-obs-live-pill lx-obs-phase${s.live ? " live" : ""}${s.replaying ? " replaying" : ""}" id="lx-obs-phase" data-obs-phase="${esc(s.phase)}" aria-live="polite">${s.live ? '<span class="lx-dot-live"></span>' : ""}<span class="lx-obs-phase-label">${esc(s.label)}</span><span class="lx-obs-freshness" data-obs-freshness>${esc(s.fresh)}</span></span>`;
+}
+
+function _obsTileInner(k, label, m){
+  const zh = typeof langZh === "function" && langZh();
+  const lbl = zh ? (OBS_TAB_ZH[k] || label) : label;
+  const b = obsCardBody(k, m);
+  return `<span class="stat-label">${lbl}</span><b class="stat-value">${b.value}</b>${b.bar || ""}${b.sub || ""}`;
+}
+
+function _obsRecentItems(d){
+  const turns = (d && Array.isArray(d.turns)) ? d.turns : [];
+  const keyed = [];
+  turns.forEach((t, i) => {
+    if (!t) return;
+    const key = obsTurnKey(t, i);
+    if (keyed.some(x => x.key === key)) return;
+    keyed.push({key: key, turn: t});
+  });
+  return keyed.slice(0, 8);
+}
+
+function _obsRecentRowInner(t){
+  const zh = typeof langZh === "function" && langZh();
+  const title = t.user_message ? String(t.user_message).slice(0, 96) : (zh ? "未记录输入消息" : "no input recorded");
+  const meta = [
+    t.latency_ms != null ? secs(t.latency_ms) : null,
+    t.usd != null ? obsUsd(t.usd) + (t.has_receipt ? "" : (zh ? " 估算" : " est")) : null,
+    t.token_in != null ? (zh ? `输入 ${obsTok(t.token_in)} Token` : `${obsTok(t.token_in)} in`) : null,
+    (t.steps && t.steps.length) ? (zh ? `${t.steps.length} 步` : `${t.steps.length} steps`) : null,
+  ].filter(Boolean).join(" · ");
+  return `<span class="lx-obs-recent-main"><span class="lx-obs-recent-title">${esc(title)}</span><span class="lx-obs-recent-meta">${esc(meta)}</span></span>`;
+}
+
+function _obsRecentHtml(d){
+  const zh = typeof langZh === "function" && langZh();
+  const items = _obsRecentItems(d);
+  const rows = items.length
+    ? items.map(({key, turn}) => `<li class="lx-obs-recent-row" data-recent-key="${esc(key)}">${_obsRecentRowInner(turn)}</li>`).join("")
+    : `<li class="lx-obs-recent-empty meta">${zh ? "尚未记录已完成的轮次" : "No completed turns recorded yet"}</li>`;
+  return `<section class="lx-obs-recent" aria-label="${zh ? "最近完成的轮次" : "Recently completed turns"}">
+    <div class="lx-obs-recent-head"><h2>${zh ? "最近完成的轮次" : "Recently completed turns"}</h2></div>
+    <ol class="lx-obs-recent-list" id="lx-obs-recent">${rows}</ol>
+  </section>`;
+}
+
+function _obsPatchSummary(D){
+  if (typeof document === "undefined" || !document) return false;
+  const strip = document.querySelector ? document.querySelector("#lx-obs-dash .obs-strip") : null;
+  if (!strip || !OBS.data || !OBS.data.summary) return false;
+  const m = OBS.data.summary;
+  let changed = false;
+  OBS_TABS.forEach(([k, label]) => {
+    const tile = strip.querySelector ? strip.querySelector(`a.obs-tile[data-card="${k}"]`) : null;
+    if (!tile) return;
+    const sig = _obsTileInner(k, label, m);
+    if (tile._obsTileSig !== sig){
+      tile.innerHTML = sig;
+      tile._obsTileSig = sig;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+function _obsPatchPhase(){
+  if (typeof document === "undefined" || !document || !document.getElementById) return false;
+  const old = document.getElementById("lx-obs-phase");
+  if (!old) return false;
+  const html = _obsPhasePillHtml();
+  if (old._obsPhaseHtml === html) return false;
+  old._obsPhaseHtml = html;
+  const zh = typeof langZh === "function" && langZh();
+  const s = _obsPhaseState();
+  const phase = old.getAttribute("data-obs-phase");
+  let tmp = null;
+  if (old.parentNode && typeof old.insertAdjacentHTML === "function"){
+    old.insertAdjacentHTML("beforebegin", html);
+    tmp = old.previousElementSibling;
+  }
+  if (tmp && tmp.id === "lx-obs-phase"){
+    old.parentNode.removeChild(old);
+    tmp._obsPhaseHtml = html;
+  } else {
+    old.setAttribute("data-obs-phase", s.phase);
+    if (old.classList){
+      old.classList.toggle("live", s.live);
+      old.classList.toggle("replaying", s.replaying);
+    }
+    const lbl = old.querySelector(".lx-obs-phase-label");
+    if (lbl && lbl.textContent !== s.label) lbl.textContent = s.label;
+    const fr = old.querySelector(".lx-obs-freshness");
+    if (fr && fr.textContent !== s.fresh) fr.textContent = s.fresh;
+  }
+  void zh;
+  return true;
+}
+
+function _obsPatchRecent(D){
+  if (typeof document === "undefined" || !document || !document.getElementById) return false;
+  const list = document.getElementById("lx-obs-recent");
+  if (!list) return false;
+  const items = _obsRecentItems(OBS.data || D || {});
+  const rows = list.querySelectorAll ? list.querySelectorAll(".lx-obs-recent-row") : [];
+  const haveKeys = [];
+  for (let i = 0; i < rows.length; i++) haveKeys.push(rows[i].getAttribute("data-recent-key"));
+  const wantKeys = items.map(x => x.key);
+  let changed = false;
+  if (haveKeys.join("|") !== wantKeys.join("|")){
+    const zh = typeof langZh === "function" && langZh();
+    if (!items.length){
+      const html = `<li class="lx-obs-recent-empty meta">${zh ? "尚未记录已完成的轮次" : "No completed turns recorded yet"}</li>`;
+      if (list.innerHTML !== html){ list.innerHTML = html; changed = true; }
+    } else {
+      list.innerHTML = items.map(({key, turn}) => `<li class="lx-obs-recent-row" data-recent-key="${esc(key)}">${_obsRecentRowInner(turn)}</li>`).join("");
+      changed = true;
+    }
+    return changed;
+  }
+  // Same completed keys: refresh values/text in place (row nodes stay).
+  items.forEach(({key, turn}, i) => {
+    const row = rows[i];
+    if (row.innerHTML !== _obsRecentRowInner(turn)){ row.innerHTML = _obsRecentRowInner(turn); changed = true; }
+  });
+  return changed;
+}
+
+// Patch architecture badges/captions in place; never replaces its SVG.
+function _obsPatchArch(D){
+  if (typeof document === "undefined" || !document || !document.getElementById) return false;
+  const root = document.getElementById("lx-obs-arch");
+  if (!root || !root.querySelector || !D) return false;
+  const zh = typeof langZh === "function" && langZh();
+  const s = D.stats || {};
+  const skillsN = Array.isArray(D.skills) ? D.skills.length : 0;
+  const factsN = Array.isArray(D.facts) ? D.facts.length : 0;
+  const epiN = Array.isArray(D.episodes) ? D.episodes.length : 0;
+  const toolCatalogN = (D.tools && Array.isArray(D.tools.catalog)) ? D.tools.catalog.length : 0;
+  const sessionsN = Array.isArray(D.sessions) ? D.sessions.length : 0;
+  const every = D.consolidate_every || 5;
+  const pending = D.chat_pending || 0;
+  const setText = (sel, text) => {
+    const el = root.querySelector(sel);
+    if (el && el.textContent !== text){ el.textContent = text; return true; }
+    return false;
+  };
+  let changed = false;
+  if (setText('[data-node="gateway"] .lx-an-badge', String(sessionsN))) changed = true;
+  if (setText('[data-node="llm"] .lx-an-badge', String(s.turns || 0))) changed = true;
+  if (setText('[data-node="tools"] .lx-an-badge', String(toolCatalogN || s.tool_calls || 0))) changed = true;
+  if (setText('[data-node="procedural"] .lx-an-badge', String(skillsN))) changed = true;
+  if (setText('[data-node="semantic"] .lx-an-badge', String(factsN))) changed = true;
+  if (setText('[data-node="episodic"] .lx-an-badge', String(epiN))) changed = true;
+  if (setText('[data-node="trace"] .lx-an-badge', String(s.trace_files || 0))) changed = true;
+  if (setText('[data-node="trace"] .lx-an-sub', zh
+    ? `${s.trace_files || 0} 个文件 · 始终开启`
+    : `${s.trace_files || 0} file(s) · always on`)) changed = true;
+  if (setText('[data-node="consolidation"] .lx-an-title', zh
+    ? `记忆整理 · 每 ${every} 轮`
+    : `Consolidation · every ${every}`)) changed = true;
+  const pct = Math.min(100, Math.round((pending / Math.max(1, every * 2)) * 100));
+  if (setText('[data-node="consolidation"] .lx-an-sub', zh
+    ? `${pending}/${every * 2} 待整理 · ${pct}%`
+    : `${pending}/${every * 2} queued · ${pct}%`)) changed = true;
+  if (setText('[data-node="consolidation"] .lx-an-badge', String(pending))) changed = true;
+  const gateTotal = (s.gate_skips || 0) + (s.gate_retrieves || 0);
+  if (setText('[data-node="gate"] .lx-an-sub', zh
+    ? `${s.gate_skips || 0} 跳过 · ${s.gate_retrieves || 0} 检索`
+    : `${s.gate_skips || 0} skip · ${s.gate_retrieves || 0} retrieve`)) changed = true;
+  if (gateTotal){
+    const hit = zh
+      ? `命中率 ${Math.round(((s.gate_retrieves || 0) / gateTotal) * 100)}%`
+      : `${Math.round(((s.gate_retrieves || 0) / gateTotal) * 100)}% hit`;
+    if (setText('[data-node="gate"] .lx-an-badge', hit)) changed = true;
+  }
+  return changed;
+}
+
+// Called by main.js's 5s refresh when the Observability view is live or has
+// focus: patch numbers and lists inside the existing DOM; keep #view/Hero.
+function observeBackgroundPatch(D){
+  let changed = false;
+  try {
+    if (typeof contextVizRefresh === "function" && contextVizRefresh()) changed = true;
+  } catch (e) { /* one observer must not break the others */ }
+  try { if (_obsPatchPhase()) changed = true; } catch (e) { /* keep patching */ }
+  try { if (_obsPatchSummary(D)) changed = true; } catch (e) { /* keep patching */ }
+  try { if (_obsPatchArch(D)) changed = true; } catch (e) { /* keep patching */ }
+  try { if (_obsPatchRecent(D)) changed = true; } catch (e) { /* keep patching */ }
+  return changed;
+}
+
 VIEWS.observability = function(D, sub){
   const zh = typeof langZh === "function" && langZh();
   if (!OBS.loading && Date.now() - OBS.at > 5000) deferBg(loadObservability);
   const d = OBS.data;
   const activeCard = _obsModalSection && OBS_TABS.some(([k]) => k === _obsModalSection) ? _obsModalSection : "";
-  let h = `<div class="lx-obs-topbar">
+  let h = `<div class="lx-obs-dash" id="lx-obs-dash">
+  <div class="lx-obs-topbar">
+    ${_obsPhasePillHtml()}
     ${obsWindowBar()}
     <div class="lx-obs-quick-pills">
       ${uiButton(zh ? "主循环轨迹" : "Main Loop", {level: "secondary", size: "sm", onclick: "openObsModal('loop')"})}
@@ -1014,12 +1263,14 @@ VIEWS.observability = function(D, sub){
     </div>
   </div>`;
   if (typeof archSVG === "function"){
-    h += archSVG(D);
+    h += `<div class="lx-obs-arch" id="lx-obs-arch">${archSVG(D)}</div>`;
   }
   h += obsCards(d && d.summary, activeCard);
+  h += `</div>`;
   if (typeof lxObservabilityHero === "function"){
     h += lxObservabilityHero();
   }
+  h += _obsRecentHtml(d || D);
   return h;
 };
 // #evals/release (the Overview chart's Release box) opens Evals at "This

@@ -29,12 +29,14 @@ from __future__ import annotations
 import json
 import re
 
-from lingxi.ops.pricing import price_for
+from lingxi.ops.pricing import annotate_usage, list_cost
 
 # The receipt's keys, at every level. A new field is a deliberate change:
 # evals/deterministic/test_turn_receipt.py pins these sets.
 KEYS = ("turn_id", "model", "tools", "memory", "total_usd", "credits")
-MODEL_KEYS = ("id", "in", "out", "usd", "estimate", "calls")
+MODEL_KEYS = ("id", "in", "out", "cache_read", "cache_write", "reasoning",
+              "usd", "estimate", "billed_usd", "allowance_usd", "billing_source",
+              "context", "calls")
 TOOL_KEYS = ("tool", "provider", "usd", "status")
 MEMORY_KEYS = ("searches", "used", "kept", "report")
 SEARCH_KEYS = ("tool", "found", "trace_id")
@@ -103,6 +105,26 @@ def _search(tool: str, event: dict) -> dict:
             "trace_id": _id(out.get("retrieval_trace_id")) if out else None}
 
 
+def _receipt_context(value) -> dict | None:
+    """The last call's pre-call context measurement, numeric fields only."""
+    if not isinstance(value, dict):
+        return None
+    out: dict = {}
+    for key in ("messages", "chars", "layers_total_chars", "window", "tokens",
+                "cache_read", "cache_write"):
+        if isinstance(value.get(key), int | float) and not isinstance(value.get(key), bool):
+            out[key] = value[key]
+    if isinstance(value.get("layers"), dict):
+        layers = {k: v for k, v in value["layers"].items()
+                  if isinstance(v, int | float) and not isinstance(v, bool)}
+        if layers:
+            out["layers"] = layers
+    for key in ("accounting", "unit", "window_source"):
+        if isinstance(value.get(key), str) and value[key]:
+            out[key] = value[key]
+    return out or None
+
+
 def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider: str,
           default_model: str, used: int = 0, charges: dict | None = None) -> dict:
     """One receipt from a turn's (kind, event) pairs, in the order they came.
@@ -112,7 +134,15 @@ def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider:
     and `used` how many memories went into the prompt. `charges` is the
     metering proxy's answer for this turn, or None."""
     tokens_in = tokens_out = 0
-    usd = 0.0
+    cache_read = cache_write = reasoning = None
+    listed_usd = 0.0
+    billed_usd = 0.0
+    allowance_usd = 0.0
+    billed_reported = allowance_reported = False
+    list_reported_for_all = True
+    saw_call = False
+    billing_source = ""
+    last_context = None
     calls: dict[str, int] = {}
     tools: list[dict] = []
     searches: list[dict] = []
@@ -123,11 +153,44 @@ def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider:
             continue
         if kind == "llm":
             usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            if "cost_reported" not in usage:
+                usage = dict(usage)
+                annotate_usage(provider, ev.get("model") or default_model or "", usage)
             n_in, n_out = (max(int(usage.get(k) or 0), 0) for k in ("in", "out"))
             call_model = ev.get("model") or default_model or ""
-            p_in, p_out = price_for(provider, call_model)
             tokens_in, tokens_out = tokens_in + n_in, tokens_out + n_out
-            usd += n_in / 1e6 * p_in + n_out / 1e6 * p_out
+            saw_call = True
+            # Optional subsets stay None until a provider reports any; an
+            # unreported cache is not the same as a reported zero.
+            for key in ("cache_read", "cache_write", "reasoning"):
+                if usage.get(key) is not None:
+                    amount = max(int(usage[key]), 0)
+                    if key == "cache_read":
+                        cache_read = (cache_read or 0) + amount
+                    elif key == "cache_write":
+                        cache_write = (cache_write or 0) + amount
+                    else:
+                        reasoning = (reasoning or 0) + amount
+            listed_usd += list_cost(provider, call_model, usage,
+                                    ev.get("ts") if isinstance(ev.get("ts"), str) else None)
+            if usage.get("cost_reported"):
+                billed_usd += float(usage.get("cost") or 0.0)
+                billed_reported = True
+            else:
+                billed_usd += float(usage.get("cost") or usage.get("list_cost") or 0.0)
+            if usage.get("allowance") is not None:
+                allowance_usd += float(usage["allowance"])
+                allowance_reported = True
+            if not usage.get("list_reported"):
+                list_reported_for_all = False
+            if isinstance(usage.get("billing_source"), str) and usage["billing_source"]:
+                billing_source = usage["billing_source"]
+            ctx = _receipt_context(ev.get("context"))
+            if ctx is not None:
+                ctx["tokens"] = n_in
+                if usage.get("cache_read") is not None:
+                    ctx["cache_read"] = max(int(usage["cache_read"]), 0)
+                last_context = ctx
             call_kind = _name(ev.get("kind")) or "loop"
             calls[call_kind] = calls.get(call_kind, 0) + 1
         elif kind == "tool":
@@ -147,7 +210,18 @@ def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider:
         elif kind == "report":
             report = _id(ev.get("memory_id"))
 
+    # usd is what the receipt line calls the model's cost. Provider-reported
+    # list cost (OpenCode) wins because it is exact at the provider's clock;
+    # otherwise a provider-reported actual charge wins; otherwise it is the
+    # list-price estimate. A Go-plan receipt also carries what it actually
+    # billed (often $0) and the plan allowance it consumed.
+    usd = listed_usd
     estimate = True
+    if saw_call and list_reported_for_all:
+        estimate = False
+    elif saw_call and billed_reported:
+        usd = billed_usd
+        estimate = False
     credits = None
     if isinstance(charges, dict):
         exact = charges.get("model_usd")
@@ -156,18 +230,24 @@ def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider:
         got = charges.get("credits")
         if isinstance(got, int) and not isinstance(got, bool) and got >= 0:
             credits = got
-    model_usd = round(usd, 6)
+    model_usd = round(usd, 8)
     total = model_usd + sum(t["usd"] for t in tools if t["usd"] is not None)
     return {
         "turn_id": _id(turn_id) or "",
         # the configured model id, never text from a tool or the model
         "model": {"id": str(model or "")[:80],
-                  "in": tokens_in, "out": tokens_out, "usd": model_usd,
+                  "in": tokens_in, "out": tokens_out,
+                  "cache_read": cache_read, "cache_write": cache_write,
+                  "reasoning": reasoning, "usd": model_usd,
                   "estimate": estimate,
+                  "billed_usd": round(billed_usd, 8) if billed_reported else None,
+                  "allowance_usd": round(allowance_usd, 8) if allowance_reported else None,
+                  "billing_source": billing_source,
+                  "context": last_context,
                   "calls": [{"kind": k, "n": n} for k, n in calls.items()]},
         "tools": tools,
         "memory": {"searches": searches, "used": max(int(used or 0), 0),
                    "kept": kept, "report": report},
-        "total_usd": round(total, 6),
+        "total_usd": round(total, 8),
         "credits": credits,
     }

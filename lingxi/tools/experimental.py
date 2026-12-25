@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import secrets
 import shutil
 import subprocess
 import threading
@@ -228,66 +229,108 @@ def make_delegate_tool(settings: Settings) -> Tool:
         cmd += _project_pi_flags()   # the repo's own extensions + skills ride along
         cmd += ["-p", task, "-a", "--no-session"]
 
-        raw_events: list[str] = []
-        cost = 0.0
-        if json_mode:
-            try:
-                code, reply, stderr, raw_events, tin, tout, cost = _run_pi_json(
-                    cmd, workdir, timeout, notify)
-            except OSError as exc:
-                return f"Couldn't launch pi: {exc}"
-            _record_subagent_usage(settings, tin, tout)   # the arena's cost now sees pi
-            if code is None:
-                return (f"pi was still working after {timeout}s so I stopped it — try a smaller "
-                        f"task, or raise LINGXI_DELEGATE_TIMEOUT.")
-            stdout_text = reply
-        else:
-            try:
-                result = subprocess.run(cmd, cwd=workdir, stdin=subprocess.DEVNULL,
-                                        capture_output=True,
-                                        text=True, encoding="utf-8", errors="replace",
-                                        timeout=timeout, check=False, env=_delegate_env())
-            except subprocess.TimeoutExpired:
-                return (f"pi was still working after {timeout}s so I stopped it — try a smaller "
-                        f"task, or raise LINGXI_DELEGATE_TIMEOUT.")
-            except OSError as exc:
-                return f"Couldn't launch pi: {exc}"
-            code, stdout_text, stderr = result.returncode, result.stdout, result.stderr
+        # Attribution: the loop's tool-scope observer (agent.py) exposes the
+        # parent tool_use id and iteration; events emitted here are stamped
+        # with both by that wrapper. slug is random metadata, never the prompt.
+        parent_call_id = str(getattr(notify, "parent_call_id", "") or "")
+        started_at = time.perf_counter()
+        notify("subagent_start", {"agent": "pi", "parent_call_id": parent_call_id,
+                                  "model": settings.model or settings.provider,
+                                  "slug": "delegate-" + secrets.token_hex(4)})
+        outcome = {"status": "error", "error": None}
 
-        # Full pi transcript alongside the work (workspace) or in the outbox;
-        # in json mode the raw event stream is preserved too (pi-events.jsonl).
-        transcript = (workdir / "pi-transcript.log") if in_workspace else (
-            settings.home / "outbox" / f"delegate-{datetime.now():%Y%m%d-%H%M%S}.log")
-        transcript.parent.mkdir(parents=True, exist_ok=True)
-        transcript.write_text(f"$ {' '.join(cmd[:-4])} -p {task!r}   (cwd: {workdir})\n\n"
-                              f"--- reply ---\n{stdout_text}\n--- stderr ---\n{stderr}",
-                              encoding="utf-8")
-        if raw_events:
-            transcript.with_name(transcript.stem + "-events.jsonl").write_text(
-                "".join(raw_events), encoding="utf-8")
+        def finish(text: str, *, ok: bool = False, error: str | None = None) -> str:
+            outcome["status"] = "done" if ok else "error"
+            outcome["error"] = None if ok else (error or text[:200] or "error")
+            return text
 
-        if code != 0:
-            err = (stderr or stdout_text).strip()[-200:] or "no output"
-            return f"pi hit an error: {err} (full log: {transcript})"
-        summary = (stdout_text or "").strip()[-500:] or "(pi finished but printed nothing)"
-        if cost:
-            summary += f"\n(sub-agent spend: ~${cost:.4f}, logged to usage.jsonl)"
+        try:
+            raw_events: list[str] = []
+            cost = 0.0
+            if json_mode:
+                try:
+                    code, reply, stderr, raw_events, tin, tout, cost = _run_pi_json(
+                        cmd, workdir, timeout, notify)
+                except OSError as exc:
+                    return finish(f"Couldn't launch pi: {exc}", error=str(exc))
+                _record_subagent_usage(settings, tin, tout)   # the arena's cost now sees pi
+                if code is None:
+                    return finish(
+                        f"pi was still working after {timeout}s so I stopped it — try a smaller "
+                        f"task, or raise LINGXI_DELEGATE_TIMEOUT.",
+                        error=f"timeout after {timeout}s")
+                stdout_text = reply
+            else:
+                try:
+                    result = subprocess.run(cmd, cwd=workdir, stdin=subprocess.DEVNULL,
+                                            capture_output=True,
+                                            text=True, encoding="utf-8", errors="replace",
+                                            timeout=timeout, check=False, env=_delegate_env())
+                except subprocess.TimeoutExpired:
+                    return finish(
+                        f"pi was still working after {timeout}s so I stopped it — try a smaller "
+                        f"task, or raise LINGXI_DELEGATE_TIMEOUT.",
+                        error=f"timeout after {timeout}s")
+                except OSError as exc:
+                    return finish(f"Couldn't launch pi: {exc}", error=str(exc))
+                code, stdout_text, stderr = result.returncode, result.stdout, result.stderr
 
-        if not in_workspace:
-            return f"pi finished the delegated task in {workdir}.\n{summary}\n(full log: {transcript})"
+            # Full pi transcript alongside the work (workspace) or in the outbox;
+            # in json mode the raw event stream is preserved too (pi-events.jsonl).
+            transcript = (workdir / "pi-transcript.log") if in_workspace else (
+                settings.home / "outbox" / f"delegate-{datetime.now():%Y%m%d-%H%M%S}.log")
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text(f"$ {' '.join(cmd[:-4])} -p {task!r}   (cwd: {workdir})\n\n"
+                                  f"--- reply ---\n{stdout_text}\n--- stderr ---\n{stderr}",
+                                  encoding="utf-8")
+            if raw_events:
+                transcript.with_name(transcript.stem + "-events.jsonl").write_text(
+                    "".join(raw_events), encoding="utf-8")
 
-        # Scratch task: document the run (dated MANIFEST) and auto-run the script,
-        # feeding the run result back into the loop so the model can react to it.
-        files = workspace.created_files(workdir)
-        run = workspace.autorun(workdir)
-        workspace.write_manifest(workdir, settings.provider, settings.model or "(default)", task, files, run)
-        made = ", ".join(p.name for p in files[:6]) or "no files"
-        lines = [f"pi finished. Files saved to {workdir} ({made}).", summary]
-        if run is not None:
-            entry, code, out, secs = run
-            verdict = "still running (interactive)" if code is None else ("ran clean" if code == 0 else f"exited {code}")
-            lines.append(f"\nAuto-ran {entry}: {verdict} in {secs}s.\n{out[-400:]}")
-        return "\n".join(lines)
+            if code != 0:
+                err = (stderr or stdout_text).strip()[-200:] or "no output"
+                return finish(f"pi hit an error: {err} (full log: {transcript})", error=err)
+            summary = (stdout_text or "").strip()[-500:] or "(pi finished but printed nothing)"
+            if cost:
+                summary += f"\n(sub-agent spend: ~${cost:.4f}, logged to usage.jsonl)"
+
+            if not in_workspace:
+                return finish(
+                    f"pi finished the delegated task in {workdir}.\n{summary}\n(full log: {transcript})",
+                    ok=True)
+
+            # Scratch task: document the run (dated MANIFEST) and auto-run the script,
+            # feeding the run result back into the loop so the model can react to it.
+            files = workspace.created_files(workdir)
+            run = workspace.autorun(workdir)
+            workspace.write_manifest(workdir, settings.provider, settings.model or "(default)",
+                                     task, files, run)
+            made = ", ".join(p.name for p in files[:6]) or "no files"
+            lines = [f"pi finished. Files saved to {workdir} ({made}).", summary]
+            if run is not None:
+                entry, code, out, secs = run
+                verdict = "still running (interactive)" if code is None else ("ran clean" if code == 0 else f"exited {code}")
+                lines.append(f"\nAuto-ran {entry}: {verdict} in {secs}s.\n{out[-400:]}")
+            return finish("\n".join(lines), ok=True)
+        except Exception as exc:
+            if outcome["status"] != "done":
+                outcome["error"] = outcome["error"] or f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            workspace_rel = ""
+            if in_workspace:
+                try:
+                    from lingxi.ops.workbench_api import deliverables_root
+
+                    workspace_rel = workdir.resolve().relative_to(deliverables_root()).as_posix()
+                except Exception:
+                    workspace_rel = ""
+            notify("subagent_end", {
+                "agent": "pi", "parent_call_id": parent_call_id,
+                "status": outcome["status"],
+                "duration_ms": int((time.perf_counter() - started_at) * 1000),
+                "error": outcome["error"], "workspace_rel": workspace_rel,
+            })
 
     return Tool(
         name="delegate_task",

@@ -317,6 +317,11 @@ NETWORK_CALLERS = {
     ("views.js", "mcpPresetAction"): "user",  # install/remove a vetted MCP preset
     ("views.js", "testConnection"): "user",
     ("views.js", "saveProvider"): "user",
+    # WP-D workbench: one RPC helper, side-chat send, and the Tasks runs drawer
+    # list. All three are reached only from a person's click/tab open, never a timer.
+    ("workbench.js", "call"): "user",
+    ("workbench-sidechat.js", "sendMessage"): "user",
+    ("workbench-tasks.js", "loadRuns"): "user",
 }
 
 # The other ways a browser can put bytes on the wire, denied by name. This is
@@ -379,8 +384,8 @@ DECLARED_TIMERS = {
     # the demo animation: a self-rescheduling repaint, no request
     ("diagram.js", "hot", "setTimeout"): {"()=>el.classList.remove(cls)"},
     ("diagram.js", "playNext", "setTimeout"): {"playNext"},
-    # the graph card's repaint while a run is streaming: render() only
-    ("graph.js", "runGraph", "setInterval"): {"() => { if (graphRun.running) render(); }"},
+    # the graph card's one-second elapsed-text repaint while a run is visible
+    ("graph.js", "graphStartElapsed", "setTimeout"): {"graphTickElapsed"},
     # carries a render's provenance to a load it defers; the load itself is in
     # NETWORK_CALLERS and receives the captured flag
     ("main.js", "deferBg", "setTimeout"): {"() => load(bg)"},
@@ -393,7 +398,21 @@ DECLARED_TIMERS = {
     ("main.js", "<top level>", "setInterval"): {"tickLive"},
     # the dock's elapsed counter while waiting for the first token: repaint only
     ("render.js", "sendChat", "setInterval"):
-        {"() => { if (pending.pending && !pending.stream) syncChatLogs(); }"},
+        {"() => { if (pending.pending) syncChatLogs(); }"},
+    # the jump-to-latest pill releases its smooth-scroll lock even if no scroll
+    # event arrives; text/DOM state only, no request
+    ("chat-experience.js", "lxChatEnsureJump", "setTimeout"):
+        {"function(){ lxChatJumpSettle(log, api); }"},
+    # the composer caret returns to its blinking schedule after 8s of rest and
+    # removes a faded trail element; both paint chrome only, no request
+    ("composer-motion.js", "restartBlink", "setTimeout"):
+        {("function(){\n      caret.classList.remove(\"is-blinking\");\n"
+          "      caret.classList.add(\"is-rest\");\n    }")},
+    ("composer-motion.js", "addTrail", "setTimeout"): {"done"},
+    # a typed file-search query waits 180ms before its user-driven search; the
+    # debounce is local state only and never polls on its own
+    ("workbench-files.js", "onInput", "setTimeout"):
+        {"function(){\n        S.searchTimer = 0;\n        if (S) runSearch();\n      }"},
     # #evals/release scrolling Evals to "This release" once render is done: no request
     ("observe.js", "<top level>", "setTimeout"): {"obsJumpRelease"},
     # the dock's one-line confirmation (复制/导出): hide the toast again, and

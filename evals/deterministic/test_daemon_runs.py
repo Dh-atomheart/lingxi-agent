@@ -73,6 +73,8 @@ def test_events_are_ordered_reconnectable_and_final_result_is_kept(tmp_path, mon
         assert run_view["status"] == "done"
         assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
         assert [e["kind"] for e in events] == ["gate", "token", "token", "done"]
+        assert all(isinstance(e.get("created_at"), str) and e["created_at"] for e in events), (
+            "events_after must expose the persisted created_at timestamp")
         assert events[0]["decision"] == "keep" and events[2]["text"] == "world"
         reconnect, tail = manager.events_after(run["id"], after=2)
         assert reconnect["id"] == run["id"]
@@ -81,6 +83,26 @@ def test_events_are_ordered_reconnectable_and_final_result_is_kept(tmp_path, mon
         assert again["terminal"] is True and waited == []
         assert manager.get("run_not_a_valid_id") is None
         assert manager.events_after("run_0000000000000000", 0) == (None, [])
+    finally:
+        manager.stop()
+
+
+def test_run_session_id_is_persisted_and_returned(tmp_path):
+    manager = RunManager(tmp_path, runner=_echo_runner()).start()
+    try:
+        run, created = manager.submit("hello", "key-session", "dashboard", session_id="sess-42")
+        assert created is True
+        assert run["session_id"] == "sess-42"
+        done = _wait(lambda: manager.get(run["id"]) if manager.get(run["id"])["status"] == "done" else None)
+        assert done["session_id"] == "sess-42"
+        listed = manager.list(limit=1)[0]
+        assert listed["session_id"] == "sess-42"
+        with manager._lock:
+            row = manager._db.execute(
+                "SELECT session_id FROM runs WHERE id=?", (run["id"],)).fetchone()
+        assert row[0] == "sess-42", "session_id must be stored in the runs table, not only in memory"
+        plain, _ = manager.submit("other", "key-no-session")
+        assert plain["session_id"] == ""
     finally:
         manager.stop()
 

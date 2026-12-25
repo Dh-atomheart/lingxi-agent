@@ -50,7 +50,7 @@ from lingxi.loop.agent import error_text
 from lingxi.loop.models import models_for
 from lingxi.memory import tool_note
 from lingxi.memory_choice import card as memory_choice_card
-from lingxi.ops import browser_agent, commands, compare_history
+from lingxi.ops import browser_agent, commands, compare_history, telemetry
 from lingxi.ops.arena import (
     compare_clear,
     compare_delete_run,
@@ -72,7 +72,17 @@ PORT = 7777
 STATIC = Path(__file__).resolve().parent / "static"
 
 
-def chat(message: str) -> dict:
+def _clean_session_id(value) -> str:
+    """An explicit session id (e.g. a side:<parent>:<short> fork) or ""."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or len(value) > 200 or any(ord(ch) < 32 for ch in value):
+        return ""
+    return value
+
+
+def chat(message: str, session_id: str | None = None) -> dict:
     """One turn, one JSON result — the non-streaming door to the same room.
 
     The dashboard itself uses /api/chat/stream; this exists for scripts and for
@@ -88,11 +98,17 @@ def chat(message: str) -> dict:
         if kind == "done":
             final.update(ev)
 
-    chat_stream(message, collect_done)
+    sid = _clean_session_id(session_id)
+    if sid:
+        chat_stream(message, collect_done, session_id=sid)
+    else:
+        # Keep the historical two-argument call for normal turns (a number of
+        # tests and callers monkeypatch chat_stream with that signature).
+        chat_stream(message, collect_done)
     return final
 
 
-def chat_stream(message: str, emit) -> None:
+def chat_stream(message: str, emit, session_id: str | None = None) -> None:
     """Run one turn, calling emit(kind, event) for every harness event AS it
     happens — gate decision, tool calls, and the reply text token by token —
     so the browser can show thinking stream in (like the CLI/voice do). Ends
@@ -107,18 +123,41 @@ def chat_stream(message: str, emit) -> None:
         return
 
     events: list[dict] = []
+    done_telemetry = None
 
     def observer(kind, ev):
         if kind in ("gate", "consolidation", "route", "triage", "slot", "report"):
             events.append({"kind": kind, **ev})
         emit(kind, ev)
 
+    sid = _clean_session_id(session_id)
     with agent_lock:
         agent = get_agent()
-        maybe_rotate_session(agent)
-        start = datetime.now(UTC)
-        result = agent.respond(message, observer=observer, source="dashboard", stream=True)
-        latency_ms = int((datetime.now(UTC) - start).total_seconds() * 1000)
+        # An explicit session_id (Side Chat's side:<parent>:<short>) runs on
+        # its own chat_log thread and working memory, then puts the parent's
+        # live session and history back. Normal calls (no session_id) never
+        # take this branch and behave exactly as before.
+        previous = None
+        if sid:
+            if sid != agent.session.session_id:
+                previous = (agent.session.session_id, agent.session.history)
+                agent.session.switch(sid)
+        else:
+            maybe_rotate_session(agent)
+        try:
+            start = datetime.now(UTC)
+            result = agent.respond(message, observer=observer, source="dashboard", stream=True)
+            latency_ms = int((datetime.now(UTC) - start).total_seconds() * 1000)
+        finally:
+            if previous is not None:
+                agent.session.session_id = previous[0]
+                agent.session.history = previous[1]
+                agent.tools.session_id = previous[0]
+            try:
+                done_telemetry = telemetry.session_snapshot(
+                    agent.conn, agent.settings.home, agent.session.session_id)
+            except Exception:
+                done_telemetry = None
 
     gate = next((e for e in events if e["kind"] == "gate"), None)
     cons = next((e for e in events if e["kind"] == "consolidation"), None)
@@ -159,6 +198,10 @@ def chat_stream(message: str, emit) -> None:
         "receipt": getattr(result, "receipt", None),
         # Spec 021: the lines a plugin's hooks asked to show the person
         "notices": getattr(result, "notices", []),
+        # Completed session totals for the below-composer telemetry bar. The
+        # frontend swaps its in-flight estimate for this exact snapshot now,
+        # without waiting for the next 5-second /api/data refresh.
+        "telemetry": done_telemetry,
     })
 
 
@@ -472,8 +515,8 @@ def collect() -> dict:
         turns.append(current)
 
     # --- derive per-turn latency + dollar cost (the ops numbers humans feel)
-    if settings.base_url or settings.provider == "openrouter":
-        list_models()  # warm the per-model price cache (5-min cached fetch)
+    if settings.base_url or settings.provider in ("openrouter", "opencode_go", "opencode_zen"):
+        list_models()  # warm live per-model rates/cache prices/context windows
     price_in, price_out = price_for(settings.provider, settings.model or "")
     for t in turns:
         start, end = _parse_ts(t["ts"]), None
@@ -547,6 +590,11 @@ def collect() -> dict:
     # Peek at the shared agent WITHOUT building one — a page load should never
     # pay for an agent nobody has chatted with yet.
     live = browser_agent.current()
+    current_session = live.session.session_id if live is not None else dash_session()
+    try:
+        session_usage = telemetry.session_snapshot(conn, home, current_session)
+    except Exception:
+        session_usage = None
 
     # --- graph workflows: topology straight from the engine (never hand-drawn,
     # so the picture can't drift) + quick/full split from the trace events
@@ -605,7 +653,8 @@ def collect() -> dict:
         "chat_pending": conn.execute("SELECT COUNT(*) FROM chat_log WHERE consolidated=0").fetchone()[0],
         "chat_log": rows("SELECT role, content, consolidated, source, session_id, created_at FROM chat_log ORDER BY id DESC LIMIT 80")[::-1],
         "sessions": session_list(conn),
-        "current_session": (live.session.session_id if live is not None else dash_session()),
+        "current_session": current_session,
+        "session_usage": session_usage,
         "consolidate_every": settings.consolidate_every,
         "calendar": rows('SELECT title, start, "end", attendees, created_at FROM calendar_events ORDER BY start'),
         "outbox": outbox,
@@ -656,8 +705,8 @@ def observability_data(window: str = "7d") -> dict:
 
     settings = load_settings()
     settings.ensure_home()
-    if settings.base_url or settings.provider == "openrouter":
-        list_models()  # warm the per-model price cache, as collect() does
+    if settings.base_url or settings.provider in ("openrouter", "opencode_go", "opencode_zen"):
+        list_models()  # warm live per-model rates/cache prices/context windows
     try:   # the model "Judge this turn" would call: the provider's small model
         judge_model = models_for(settings.provider, settings.model or "", settings.small_model or "")[1]
     except Exception:
@@ -705,7 +754,8 @@ def session_list(conn) -> list[dict]:
     session_id label on chat_log rows — the same table, no new storage."""
     groups = conn.execute(
         """SELECT session_id, COUNT(*) AS messages, MAX(created_at) AS last_at
-           FROM chat_log GROUP BY session_id ORDER BY last_at DESC"""
+           FROM chat_log WHERE session_id NOT LIKE 'side:%'
+           GROUP BY session_id ORDER BY last_at DESC"""
     ).fetchall()
     out = []
     for g in groups:
@@ -1018,11 +1068,12 @@ def _thread_history(conn, sid: str) -> list[dict]:
     drift apart (they used to: 'switch' dropped meta and showed only text)."""
     if sid == "__all__":
         rows = conn.execute(
-            "SELECT role, content, meta FROM chat_log ORDER BY id DESC LIMIT 200"
+            "SELECT role, content, meta, created_at FROM chat_log "
+            "WHERE session_id NOT LIKE 'side:%' ORDER BY id DESC LIMIT 200"
         ).fetchall()[::-1]
     else:
         rows = conn.execute(
-            "SELECT role, content, meta FROM chat_log WHERE session_id=? ORDER BY id",
+            "SELECT role, content, meta, created_at FROM chat_log WHERE session_id=? ORDER BY id",
             (sid,),
         ).fetchall()
     # An assistant row's content is the model's record, which ends in a
@@ -1031,7 +1082,8 @@ def _thread_history(conn, sid: str) -> list[dict]:
     # GET /v1/conversations/<id> alike; render.js's histItem strips it again.
     return [{"role": r["role"],
              "content": tool_note.strip(r["content"]) if r["role"] == "assistant" else r["content"],
-             "meta": json.loads(r["meta"]) if r["meta"] else None} for r in rows]
+             "meta": json.loads(r["meta"]) if r["meta"] else None,
+             "ts": r["created_at"]} for r in rows]
 
 
 def conversation_list(conn) -> list[dict]:
@@ -1084,20 +1136,23 @@ def session_action(payload: dict) -> dict:
         settings.ensure_home()
         conn = connect(settings.home)
         sid = payload.get("id") or "default"
-        return {"ok": True, "session_id": sid, "history": _thread_history(conn, sid)}
+        return {"ok": True, "session_id": sid, "history": _thread_history(conn, sid),
+                "telemetry": telemetry.session_snapshot(conn, settings.home, sid)}
     with agent_lock:
         agent = get_agent()
         if action == "new":
             sid = datetime.now().strftime("s-%Y%m%d-%H%M%S")
             agent.session.start_new(sid)
-            return {"ok": True, "session_id": sid, "history": []}
+            return {"ok": True, "session_id": sid, "history": [],
+                    "telemetry": telemetry.session_snapshot(agent.conn, agent.settings.home, sid)}
         if action == "switch":
             sid = payload.get("id") or "default"
             agent.session.switch(sid)
             # Same meta-rich rows as the read-only "history" action, so a
             # switched thread renders its full turn cards (gate/stats/tools/
             # model) — not just the text. (These two paths used to disagree.)
-            return {"ok": True, "session_id": sid, "history": _thread_history(agent.conn, sid)}
+            return {"ok": True, "session_id": sid, "history": _thread_history(agent.conn, sid),
+                    "telemetry": telemetry.session_snapshot(agent.conn, agent.settings.home, sid)}
     return {"error": f"unknown action {action}"}
 
 
@@ -1456,6 +1511,38 @@ class Handler(BaseHTTPRequestHandler):
         ctype = STATIC_TYPES.get(target.suffix, "application/octet-stream")
         self._send(target.read_bytes(), ctype, no_cache=True)
 
+    def _send_json_status(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, default=str).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_workbench(self) -> None:
+        """POST /api/workbench — the closed-set workbench RPC (loopback only).
+        In daemon mode DaemonHandler's Host/Origin/token gate has already run."""
+        from lingxi.ops import workbench_api
+
+        client_ip = self.client_address[0] if self.client_address else ""
+        if not _loopback_client(client_ip):
+            self._send_json_status(403, {"ok": False, "error": "forbidden",
+                                         "message": "Workbench is only available from this computer"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0 or length > workbench_api.MAX_REQUEST_BYTES:
+            self._send_json_status(400, {"ok": False, "error": "bad_request",
+                                         "message": "Malformed or oversized request body"})
+            return
+        raw = self.rfile.read(length) if length else b"{}"
+        status, payload = workbench_api.handle_body(raw, client_ip=client_ip)
+        self._send_json_status(status, payload)
+
     def do_POST(self):
         if not same_origin(self.headers.get("Origin"), self.headers.get("Host")):
             body = json.dumps({"error": "this request came from another site"}).encode()
@@ -1466,6 +1553,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         length = int(self.headers.get("Content-Length", 0))
+        if self.path == "/api/workbench":
+            self._serve_workbench()
+            return
         # /api/voice takes a raw audio blob, not JSON — handle it first.
         if self.path == "/api/voice":
             raw = self.rfile.read(length)
@@ -1491,7 +1581,11 @@ class Handler(BaseHTTPRequestHandler):
                 emit("done", {"error": "empty message"})
                 return
             try:
-                chat_stream(message, emit)
+                sid = _clean_session_id(payload.get("session_id"))
+                if sid:
+                    chat_stream(message, emit, session_id=sid)
+                else:
+                    chat_stream(message, emit)
             except Exception as exc:  # surface as a terminal event, don't 500
                 emit("done", {"error": error_text(exc)})
             return
@@ -1636,7 +1730,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/chat":
                 message = (payload.get("message") or "").strip()
-                out = chat(message) if message else {"error": "empty message"}
+                out = (chat(message, session_id=payload.get("session_id"))
+                       if message else {"error": "empty message"})
             elif self.path == "/api/schedule":
                 out = schedule_action(payload)
             elif self.path == "/api/mcp":

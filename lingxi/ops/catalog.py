@@ -28,7 +28,7 @@ import os
 from pathlib import Path
 
 from lingxi.config import load_settings
-from lingxi.ops.pricing import remember_price
+from lingxi.ops.pricing import remember_context_window, remember_price
 
 _models_cache: dict[str, tuple[float, list]] = {}
 
@@ -166,27 +166,83 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
             continue
         pricing = m.get("pricing") or {}
         params = m.get("supported_parameters")
+        capabilities = m.get("capabilities") or {}
+        context = (m.get("context_length")
+                   or (m.get("top_provider") or {}).get("context_length")
+                   or (m.get("limit") or {}).get("context")
+                   or m.get("inputTokenLimit"))
+        tools = (m.get("capabilities") or {}).get("tools")
+        reasoning_cap = capabilities.get("reasoning")
+        if params is not None:
+            tool_flag = "tools" in params
+            reasoning_flag = "reasoning" in params
+        elif isinstance(tools, dict):
+            tool_flag = bool(tools.get("supported"))
+            reasoning_flag = (bool(reasoning_cap.get("supported"))
+                              if isinstance(reasoning_cap, dict) else None)
+        else:
+            tool_flag = reasoning_flag = None
+        # OpenCode Console's model list (and its Zen/Go variants) uses
+        # cost.text.{input.price,input.cache.read,output.price} in $/M already.
+        text_cost = ((m.get("cost") or {}).get("text") or {}) if isinstance(m.get("cost"), dict) else {}
+        oc_in = text_cost.get("input") if isinstance(text_cost, dict) else None
+        oc_out = text_cost.get("output") if isinstance(text_cost, dict) else None
         entry = {
             "id": mid,
-            "free": mid.endswith(":free") or pricing.get("prompt") == "0",
-            # None means the endpoint doesn't say (only OpenRouter reports this)
-            "tools": ("tools" in params) if params is not None else None,
+            "free": (mid.endswith(":free") or pricing.get("prompt") == "0"
+                     or (isinstance(oc_in, dict) and oc_in.get("price") == 0)),
+            # None means the endpoint doesn't say
+            "tools": tool_flag,
             # reasoning models spend tokens thinking out loud, which breaks the
             # gate's tiny budget: the UI steers them away from the gate slot
-            "reasoning": ("reasoning" in params) if params is not None else None,
-            "context": m.get("context_length"),
+            "reasoning": reasoning_flag,
+            "context": context if isinstance(context, int) and context > 0 else None,
         }
+        learned = False
         try:
             # OpenRouter prices are $/token strings; keep $/M for display + cost
             pin, pout = float(pricing["prompt"]) * 1e6, float(pricing["completion"]) * 1e6
-            remember_price(mid, pin, pout)
+            cache_read = _micro(pricing.get("input_cache_read"))
+            cache_write = _micro(pricing.get("input_cache_write"))
+            cache_long = _micro(pricing.get("input_cache_write_1h"))
+            remember_price(mid, pin, pout, provider=name, cache_read=cache_read,
+                           cache_write=cache_write, cache_write_long=cache_long,
+                           context_window=entry["context"])
             entry["price_in"], entry["price_out"] = round(pin, 3), round(pout, 3)
+            if cache_read is not None:
+                entry["price_cache_read"] = round(cache_read, 4)
+            learned = True
         except (KeyError, TypeError, ValueError):
             pass
+        if not learned and isinstance(oc_in, dict) and isinstance(oc_out, dict):
+            try:
+                pin, pout = float(oc_in["price"]), float(oc_out["price"])
+                oc_cache = oc_in.get("cache") or {}
+                cache_read = float(oc_cache.get("read")) if oc_cache.get("read") is not None else None
+                cache_write = float(oc_cache.get("write")) if oc_cache.get("write") is not None else None
+                remember_price(mid, pin, pout, provider=name, cache_read=cache_read,
+                               cache_write=cache_write,
+                               multipliers=(m.get("cost") or {}).get("multipliers"),
+                               context_window=entry["context"])
+                entry["price_in"], entry["price_out"] = round(pin, 3), round(pout, 3)
+                if cache_read is not None:
+                    entry["price_cache_read"] = round(cache_read, 4)
+                learned = True
+            except (KeyError, TypeError, ValueError):
+                pass
+        if not learned and entry["context"]:
+            remember_context_window(mid, entry["context"], provider=name)
         models.append(entry)
     models.sort(key=lambda x: (not x["free"], x["tools"] is False, x["id"]))
     _models_cache[url] = (time.time(), models, None)   # None error = a real listing
     return {**out, "listed": True, "models": models}
+
+
+def _micro(value):
+    """OpenRouter's per-token decimal string → USD per million tokens."""
+    if value is None:
+        return None
+    return float(value) * 1e6
 
 
 def _models_json() -> Path:

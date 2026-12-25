@@ -16,7 +16,7 @@ from lingxi.loop import trim
 from lingxi.loop.agent import LoopResult, Observer, run_loop
 from lingxi.loop.models import get_client
 from lingxi.memory import brain, reports
-from lingxi.ops import receipt as receipts
+from lingxi.ops import pricing, receipt as receipts
 from lingxi.ops.tracing import Tracer, compose, metered
 from lingxi.plugins import store as plugin_store
 from lingxi.plugins.hooks import HookRunner
@@ -159,7 +159,16 @@ class Lingxi:
                 captured["triage_reason"] = ev.get("reason")
             if kind == "graph_end":
                 captured["graph_path"] = ev.get("path")
-        notify = compose(observer, self.tracer.event, _capture)
+        def _account(kind, event):
+            # Price every model call before any observer sees it. The same
+            # annotated usage feeds the live desktop bar, the trace, the
+            # ledger and the turn receipt, so their numbers cannot drift.
+            if kind == "llm" and isinstance(event, dict) and isinstance(event.get("usage"), dict):
+                pricing.annotate_usage(self.settings.provider,
+                                       event.get("model") or self.settings.model or "",
+                                       event["usage"])
+
+        notify = compose(_account, observer, self.tracer.event, _capture)
         t0 = time.perf_counter()
         # 会话可能刚被 switch 过；工具要读的是这一轮真正在用的那个。
         self.tools.session_id = self.session.session_id

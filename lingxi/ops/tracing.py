@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from lingxi.config import Settings
+from lingxi.loop.usage import normalize_usage
 from lingxi.ops import observability
 
 
@@ -139,11 +140,30 @@ class Tracer:
         own (`kind` "loop"), and the side calls `metered()` reports with
         their own `kind` and model: "gate", "consolidation", "report",
         "triage" and "quick". Each row carries the turn's `turn_id`."""
-        usage = event.get("usage", {})
+        usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+        if "cost_reported" not in usage:
+            from lingxi.ops import pricing  # local: pricing imports loop.models
+            usage = dict(usage)
+            pricing.annotate_usage(self.settings.provider,
+                                   event.get("model") or self.settings.model or "",
+                                   usage)
         record = {"ts": _now(), "provider": self.settings.provider,
                   "model": event.get("model") or self.settings.model or "",
                   "kind": event.get("kind", "loop"), "turn_id": self.turn_id,
-                  "in": usage.get("in", 0), "out": usage.get("out", 0)}
+                  "in": int(usage.get("in") or 0), "out": int(usage.get("out") or 0)}
+        for key in ("cache_read", "cache_write", "cache_write_1h", "reasoning"):
+            if usage.get(key) is not None:
+                record[key] = int(usage[key])
+        # Freeze provider-reported billing facts, never computed list prices:
+        # correcting a rate table should reprice historical token rows.
+        if usage.get("cost_reported") and usage.get("cost") is not None:
+            record["cost_usd"] = float(usage["cost"])
+        if usage.get("list_reported") and usage.get("list_cost") is not None:
+            record["list_cost_usd"] = float(usage["list_cost"])
+        if usage.get("allowance") is not None:
+            record["allowance_usd"] = float(usage["allowance"])
+        if isinstance(usage.get("billing_source"), str) and usage["billing_source"]:
+            record["billing_source"] = usage["billing_source"]
         with (self.settings.home / "usage.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
 
@@ -232,8 +252,7 @@ class _MeteredMessages:
         usage = getattr(response, "usage", None)
         self._notify("llm", {"kind": self._kind, "call_kind": self._kind,
                              "model": kwargs.get("model", ""),
-                             "usage": {"in": getattr(usage, "input_tokens", 0) or 0,
-                                       "out": getattr(usage, "output_tokens", 0) or 0}})
+                             "usage": normalize_usage(usage)})
         return response
 
 

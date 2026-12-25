@@ -10,6 +10,7 @@ submit again with a new idempotency key.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import queue
@@ -48,6 +49,22 @@ def _message_hash(message: str) -> str:
     return hashlib.sha256(message.encode("utf-8")).hexdigest()
 
 
+def _accepts_session(runner: Callable[..., Any]) -> bool:
+    """Whether a runner can take a third `session_id` argument. Older two-arg
+    runners (and eval fakes) keep working untouched."""
+    try:
+        params = list(inspect.signature(runner).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    if "session_id" in {p.name for p in params}:
+        return True
+    if any(p.kind == p.VAR_POSITIONAL for p in params):
+        return True
+    positional = [p for p in params
+                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 3
+
+
 class RunManager:
     """One worker, one SQLite file, long-pollable append-only events."""
 
@@ -79,6 +96,7 @@ class RunManager:
         self._deferred_close = False
         self._worker: threading.Thread | None = None
         self.runner = runner or self._default_runner()
+        self._runner_accepts_session = _accepts_session(self.runner)
         self._recover_on_open()
 
     def _secure_db_files(self) -> None:
@@ -115,7 +133,8 @@ class RunManager:
                     finished_at TEXT,
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
                     error TEXT,
-                    final_json TEXT
+                    final_json TEXT,
+                    session_id TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC);
                 CREATE TABLE IF NOT EXISTS run_events (
@@ -135,6 +154,11 @@ class RunManager:
                 );
                 """
             )
+            # Idempotent additive migration for databases created before
+            # session_id existed (SQLite has no ADD COLUMN IF NOT EXISTS).
+            cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)").fetchall()}
+            if "session_id" not in cols:
+                self._db.execute("ALTER TABLE runs ADD COLUMN session_id TEXT DEFAULT ''")
             self._db.commit()
             self._prune_retained_locked()
 
@@ -230,7 +254,7 @@ class RunManager:
                     )
                     self._db.commit()
                     self._cond.notify_all()
-                self._execute(run_id, message)
+                self._execute(run_id, message, row["session_id"] or "")
         finally:
             with self._lock:
                 if self._deferred_close and not self._closed:
@@ -241,7 +265,7 @@ class RunManager:
                     except sqlite3.Error:
                         pass
 
-    def _execute(self, run_id: str, message: str) -> None:
+    def _execute(self, run_id: str, message: str, session_id: str = "") -> None:
         done_payload: dict[str, Any] | None = None
 
         def emit(kind: str, ev: dict[str, Any]) -> None:
@@ -257,7 +281,10 @@ class RunManager:
                 done_payload = payload
 
         try:
-            self.runner(message, emit)
+            if self._runner_accepts_session:
+                self.runner(message, emit, session_id)
+            else:
+                self.runner(message, emit)
             with self._lock:
                 row = self._run_row(run_id)
                 if row is None:
@@ -281,7 +308,8 @@ class RunManager:
                     self._finish_locked(run_id, "error", error=text)
 
     # -- public API -------------------------------------------------------
-    def submit(self, message: object, idempotency_key: object, source: object = "dashboard") -> tuple[dict[str, Any], bool]:
+    def submit(self, message: object, idempotency_key: object, source: object = "dashboard",
+               session_id: object = "") -> tuple[dict[str, Any], bool]:
         if not isinstance(message, str) or not message.strip():
             raise RunError(400, "message must be a non-empty string")
         if len(message) > MAX_MESSAGE_CHARS:
@@ -292,6 +320,7 @@ class RunManager:
         if not isinstance(source, str) or not source.strip():
             source = "dashboard"
         source = source.strip()[:32]
+        session = session_id.strip()[:200] if isinstance(session_id, str) else ""
         digest = _message_hash(message)
         with self._lock:
             if self._closed or not self._accepting:
@@ -314,8 +343,9 @@ class RunManager:
             run_id = "run_" + secrets.token_hex(10)
             now = _utc()
             self._db.execute(
-                "INSERT INTO runs(id,idempotency_key,message_hash,source,status,created_at) VALUES(?,?,?,?,?,?)",
-                (run_id, key, digest, source, "queued", now),
+                "INSERT INTO runs(id,idempotency_key,message_hash,source,status,created_at,session_id) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (run_id, key, digest, source, "queued", now, session),
             )
             self._messages[run_id] = message
             self._db.commit()
@@ -405,7 +435,8 @@ class RunManager:
             if run is None:
                 return None, []
             rows = self._db.execute(
-                "SELECT seq, kind, payload FROM run_events WHERE run_id=? AND seq>? ORDER BY seq",
+                "SELECT seq, kind, payload, created_at FROM run_events "
+                "WHERE run_id=? AND seq>? ORDER BY seq",
                 (run_id, max(0, int(after))),
             ).fetchall()
             events = []
@@ -418,6 +449,7 @@ class RunManager:
                     ev = {"raw": row["payload"]}
                 ev["kind"] = row["kind"]
                 ev["seq"] = row["seq"]
+                ev["created_at"] = row["created_at"]
                 events.append(ev)
             return run, events
 
@@ -497,6 +529,7 @@ class RunManager:
         item["cancel_requested"] = bool(item.get("cancel_requested"))
         return {
             "id": item["id"], "status": item["status"], "source": item["source"],
+            "session_id": item.get("session_id") or "",
             "created_at": item["created_at"], "started_at": item["started_at"],
             "finished_at": item["finished_at"], "cancel_requested": item["cancel_requested"],
             "error": item["error"], "final": final,

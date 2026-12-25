@@ -98,7 +98,23 @@ def test_node_output_never_rides_along(scripted):
     """Cards need names and timings, not payloads. node_end carrying a digest
     would put the whole briefing into every frame."""
     for kind, ev in [(k, e) for k, e in _run(scripted) if k == "node_end"]:
-        assert set(ev) <= {"workflow", "node", "ms", "keys", "error"}, ev
+        assert set(ev) == {"workflow", "node", "visit", "wave", "ms", "keys", "error"}, ev
+
+
+def test_graph_stream_frames_carry_run_id_and_wave(scripted):
+    out = _run(scripted)
+    starts = [ev for kind, ev in out if kind == "graph_start"]
+    ends = [ev for kind, ev in out if kind == "graph_end"]
+    assert len(starts) == 1 and len(ends) == 1
+    assert len(starts[0]["run_id"]) == 12
+    assert starts[0]["run_id"] == ends[0]["run_id"]
+    waves = {}
+    for kind, ev in out:
+        if kind in ("node_start", "node_end"):
+            waves.setdefault(ev["node"], ev["wave"])
+            assert ev["wave"] == waves[ev["node"]]
+    assert waves["a"] == waves["b"] == 0
+    assert waves["c"] == 1
 
 
 def _run(_):

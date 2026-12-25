@@ -391,6 +391,11 @@ class DaemonHandler(dashboard.Handler):
         if path_only == RUNS_PATH or path_only.startswith(RUNS_PATH + "/"):
             self._serve_runs_post(path_only)
             return
+        if path_only == "/api/workbench":
+            # Parent dispatch implements the closed-set workbench RPC; auth
+            # (Host/Origin/token) has already passed above.
+            self._serve_workbench()
+            return
         if path_only == "/api/chat/stream":
             manager = getattr(self.server, "run_manager", None)
             if manager is not None:
@@ -447,7 +452,8 @@ class DaemonHandler(dashboard.Handler):
         from lingxi.daemon.runs import RunError
 
         try:
-            run, _created = manager.submit(message, key, "dashboard")
+            run, _created = manager.submit(message, key, "dashboard",
+                                           payload.get("session_id") or "")
         except RunError as exc:
             write("done", {"error": exc.message})
             return
@@ -492,7 +498,8 @@ class DaemonHandler(dashboard.Handler):
 
             try:
                 run, created = manager.submit(
-                    payload.get("message"), payload.get("idempotency_key"), payload.get("source", "dashboard")
+                    payload.get("message"), payload.get("idempotency_key"),
+                    payload.get("source", "dashboard"), payload.get("session_id") or ""
                 )
             except RunError as exc:
                 code = {400: "bad_request", 409: "conflict", 429: "too_many_runs", 503: "unavailable"}.get(

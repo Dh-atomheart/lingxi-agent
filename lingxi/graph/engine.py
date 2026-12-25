@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -123,7 +124,9 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
     path: list[str] = []
     errors: dict[str, str] = state.setdefault("errors", {})
     t0 = time.perf_counter()
-    notify("graph_start", {"workflow": graph.name, "nodes": list(graph.nodes)})
+    wf_run_id = uuid.uuid4().hex[:12]
+    notify("graph_start", {"workflow": graph.name, "nodes": list(graph.nodes),
+                           "run_id": wf_run_id})
 
     def next_wave(jumps: list[str]) -> list[str]:
         """Forcible router/error jumps + nodes whose static deps have all fired."""
@@ -138,10 +141,14 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
             wave.append(name)
         return wave
 
-    def run_one(name: str) -> tuple[str, dict | None, str | None, int]:
+    def run_one(name: str, wave_no: int) -> tuple[str, dict | None, str | None, int]:
         node = graph.nodes[name]
         snapshot = dict(state)
-        snapshot["_notify"] = lambda kind, ev, _n=name: notify(kind, {**ev, "node": _n})
+        # A node's inner loop events (agent_node → run_loop) belong to that
+        # workflow node: tag them so the dashboard never mixes them into the
+        # top-level chat RUNFLOW counts.
+        snapshot["_notify"] = lambda kind, ev, _n=name: notify(
+            kind, {**ev, "node": _n, "workflow_run_id": wf_run_id})
         t = time.perf_counter()
         try:
             out = node.fn(snapshot)
@@ -159,6 +166,7 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
         if src == START:
             fired[dst].add(START)
     wave = next_wave([])
+    wave_no = 0
 
     while wave:
         if len(path) + len(wave) > max_steps:
@@ -166,12 +174,13 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
             break
         for name in wave:
             runs[name] += 1
-            notify("node_start", {"workflow": graph.name, "node": name, "visit": runs[name]})
+            notify("node_start", {"workflow": graph.name, "node": name,
+                                  "visit": runs[name], "wave": wave_no})
         if len(wave) == 1:  # solo node runs on this thread: trace order stays exact
-            results = [run_one(wave[0])]
+            results = [run_one(wave[0], wave_no)]
         else:
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                results = [f.result() for f in [pool.submit(run_one, n) for n in wave]]
+                results = [f.result() for f in [pool.submit(run_one, n, wave_no) for n in wave]]
 
         jumps: list[str] = []
         wave_writes: dict[str, str] = {}
@@ -185,8 +194,8 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
                         f"parallel branches must write disjoint keys")
                 wave_writes[key] = name
                 state[key] = out[key]
-            notify("node_end", {"workflow": graph.name, "node": name,
-                                "ms": ms, "keys": keys, "error": error})
+            notify("node_end", {"workflow": graph.name, "node": name, "visit": runs[name],
+                                "wave": wave_no, "ms": ms, "keys": keys, "error": error})
             if error:
                 errors[name] = error
                 if graph.nodes[name].on_error:
@@ -207,8 +216,10 @@ def run_graph(graph: Graph, state: dict, observer: Observer | None = None,
                     if src == name and dst != END:
                         fired[dst].add(name)
         wave = next_wave(jumps)
+        wave_no += 1
 
     first_error = next(iter(errors.values()), None)
     notify("graph_end", {"workflow": graph.name, "ms": int((time.perf_counter() - t0) * 1000),
-                         "steps": len(path), "path": path, "error": first_error})
+                         "steps": len(path), "path": path, "error": first_error,
+                         "run_id": wf_run_id})
     return state

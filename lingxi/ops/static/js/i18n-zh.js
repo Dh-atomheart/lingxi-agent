@@ -498,6 +498,18 @@ Object.assign(ZH, {
   "‹ Chat": "‹ 对话",
   "Ctrl+K": "Ctrl+K",
   "Esc": "Esc",
+
+  // --- workbench shell (index.html) + settings motion toggle
+  "Workbench": "工作台",
+  "Workbench (Ctrl+I)": "工作台（Ctrl+I）",
+  "Workspace workbench": "工作区工作台",
+  "Workbench tabs": "工作台标签页",
+  "Tab settings": "标签页设置",
+  "Hide workbench (Ctrl+I)": "隐藏工作台（Ctrl+I）",
+  "Hide workbench": "隐藏工作台",
+  "Drag to resize workbench": "拖动调整工作台宽度",
+  "Reduce motion": "减少动效",
+  "Motion": "动效",
 });
 
 // Strings with a number in them cannot be exact keys: "3 facts" would need one
@@ -518,4 +530,5 @@ ZH_PATTERNS.push(
   [/^tool · (.*)$/, m => `工具 · ${m[1]}`],
   [/^graph · (.*)$/, m => `工作流 · ${m[1]}`],
   [/^(\d+) retrievals?$/, m => `${m[1]} 次检索`],
+  [/^Last event (\d+)s ago$/, m => `最近事件 ${m[1]} 秒前`],
 );

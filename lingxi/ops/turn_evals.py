@@ -40,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from lingxi.ops import observability as obs
-from lingxi.ops.pricing import price_for
+from lingxi.ops.pricing import annotate_usage, price_for
 
 PASS, FAIL, NA = 1, 0, None
 DEFAULT_BUDGET_USD = 1.00
@@ -875,13 +875,16 @@ def judge_turn(home: Path, turn_id: str, client, model: str, provider: str,
             client.turn_id = ""
     text = "".join(getattr(b, "text", "") for b in getattr(resp, "content", []) or []
                    if getattr(b, "type", "") == "text")
-    usage = getattr(resp, "usage", None)
-    n_in, n_out = int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
-    cost = obs.llm_cost(provider, model, {"in": n_in, "out": n_out})
+    from lingxi.loop.usage import normalize_usage
+
+    usage = normalize_usage(getattr(resp, "usage", None))
+    annotate_usage(provider, model, usage)
+    n_in, n_out = int(usage.get("in") or 0), int(usage.get("out") or 0)
+    cost = obs.llm_cost(provider, model, usage)
     charged = client.charges(call_id) if hasattr(client, "charges") else None
     if isinstance(charged, dict) and isinstance(charged.get("model_usd"), int | float):
         cost = round(float(charged["model_usd"]), 6)
-    _record_usage(home, provider, model, call_id, n_in, n_out)
+    _record_usage(home, provider, model, call_id, n_in, n_out, usage=usage)
     verdict = parse_verdict(text)
     if verdict is None:
         raise JudgeRefused(f"The judge answered without a readable score ({money(cost)} spent).")
@@ -902,11 +905,24 @@ def write_score(home: Path, event: dict) -> None:
         f.write(json.dumps(obs.redact(record), ensure_ascii=False, default=str) + "\n")
 
 
-def _record_usage(home: Path, provider: str, model: str, call_id: str, n_in: int, n_out: int) -> None:
+def _record_usage(home: Path, provider: str, model: str, call_id: str, n_in: int, n_out: int,
+                  usage: dict | None = None) -> None:
     """The judge's tokens in the spend ledger (usage.jsonl), as kind
     "judge", so the Spend tab counts every model call this home paid for."""
     record = {"ts": datetime.now(UTC).isoformat(timespec="milliseconds"), "provider": provider,
               "model": model, "kind": "judge", "turn_id": call_id, "in": n_in, "out": n_out}
+    extra = usage if isinstance(usage, dict) else {}
+    for key in ("cache_read", "cache_write", "cache_write_1h", "reasoning"):
+        if extra.get(key) is not None:
+            record[key] = int(extra[key])
+    if extra.get("cost_reported") and extra.get("cost") is not None:
+        record["cost_usd"] = float(extra["cost"])
+    if extra.get("list_reported") and extra.get("list_cost") is not None:
+        record["list_cost_usd"] = float(extra["list_cost"])
+    if extra.get("allowance") is not None:
+        record["allowance_usd"] = float(extra["allowance"])
+    if isinstance(extra.get("billing_source"), str) and extra["billing_source"]:
+        record["billing_source"] = extra["billing_source"]
     with (home / "usage.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 

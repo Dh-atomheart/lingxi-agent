@@ -47,6 +47,7 @@ function _settingsGeneralPane() {
   const curTheme = typeof currentTheme === "function" ? currentTheme() : "system";
   const curLang = zh ? "zh" : "en";
   const teleOn = typeof localStorage !== "undefined" ? localStorage.getItem("lingxi_tele") !== "0" : true;
+  const motionOn = _motionPrefOn();
 
   const themeChoices = [
     {
@@ -113,7 +114,25 @@ function _settingsGeneralPane() {
             attrs: 'id="lx-set-tele-btn"',
           })}
         </div>
-      `, { title: zh ? "对话显示" : "Chat Display" })}
+          `, { title: zh ? "对话显示" : "Chat Display" })}
+
+      ${uiCard(`
+        <div class="lx-set-toggle-row">
+          <div class="lx-set-toggle-info">
+            <div class="lx-set-toggle-name">${zh ? "减少动效" : "Reduce motion"}</div>
+            <div class="lx-set-card-desc">${zh
+              ? "暂停脉冲、补间与过渡动画，保留静态状态与实时数据；系统已开启「减弱动态效果」时同样生效。"
+              : "Pause pulses, tweens and transitions while keeping static state and live data. The OS reduced-motion preference is also respected."}</div>
+          </div>
+          ${uiButton(motionOn ? (zh ? "已开启" : "On") : (zh ? "已关闭" : "Off"), {
+            level: motionOn ? "primary" : "secondary",
+            size: "sm",
+            onclick: "toggleSettingsMotion()",
+            cls: "lx-set-switch-btn" + (motionOn ? " on" : ""),
+            attrs: 'id="lx-set-motion-btn" aria-pressed="' + (motionOn ? "true" : "false") + '"',
+          })}
+        </div>
+      `, { title: zh ? "动效" : "Motion" })}
     </div>
   `;
 }
@@ -317,6 +336,37 @@ function toggleSettingsTele() {
   btn.classList.toggle("on", on);
   btn.classList.toggle("btn-primary", on);
   btn.classList.toggle("btn-secondary", !on);
+}
+
+// Motion preference: stored as "reduce" | "full" in localStorage["lingxi-motion"].
+// motion.js owns the live application (dataset.motion + OS media query); if the
+// module is absent we still persist and set the attribute so CSS calm rules work.
+function _motionPrefOn() {
+  try {
+    if (typeof document !== "undefined" && document.documentElement && document.documentElement.dataset.motion === "reduce") return true;
+    return localStorage.getItem("lingxi-motion") === "reduce";
+  } catch (e) { return false; }
+}
+
+function toggleSettingsMotion() {
+  const next = !_motionPrefOn();
+  if (typeof applyMotionPref === "function") applyMotionPref(next);
+  else if (typeof setMotionPref === "function") setMotionPref(next);
+  else {
+    try {
+      localStorage.setItem("lingxi-motion", next ? "reduce" : "full");
+      if (typeof document !== "undefined" && document.documentElement) document.documentElement.dataset.motion = next ? "reduce" : "full";
+    } catch (e) {}
+  }
+  const btn = document.getElementById("lx-set-motion-btn");
+  if (!btn) return;
+  const zh = _smZh();
+  const on = _motionPrefOn();
+  btn.textContent = on ? (zh ? "已开启" : "On") : (zh ? "已关闭" : "Off");
+  btn.classList.toggle("on", on);
+  btn.classList.toggle("btn-primary", on);
+  btn.classList.toggle("btn-secondary", !on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
 function openSettingsDatabaseView(sub) {

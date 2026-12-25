@@ -1,0 +1,1776 @@
+/* Lingxi Workbench — the right-hand workspace rail and its five tabs.
+ *
+ * One surface, one scroll owner, one visual grammar. The original workbench
+ * mixed IDE-sized panes, auto-margin flex rows and colliding class names in a
+ * 360px column; this layer gives each tab a full-height frame:
+ *   header / toolbar -> the primary content -> a pinned secondary strip.
+ *
+ * Alma's workspace dock informed the rules: 420px default, 300px floor,
+ * compact labelled tabs, quiet tinted selection, no permanent two-pane split
+ * at narrow width, file-list -> file-view flow, row-local busy state, and
+ * explicit empty/error states.
+ */
+
+#lx-workbench {
+  --wb-border: var(--lx-border-default, var(--rule));
+  --wb-subtle: var(--lx-border-subtle, var(--rule));
+  --wb-strong: var(--lx-border-strong, var(--rule-hard));
+  --wb-panel: var(--lx-bg-panel, var(--surface-raised));
+  --wb-elevated: var(--lx-bg-elevated, var(--surface-paper));
+  --wb-sunk: var(--lx-bg-sunk, var(--surface-sunk));
+  --wb-hover: var(--lx-bg-hover, var(--surface-raised));
+  --wb-text: var(--lx-text-primary, var(--text-ink));
+  --wb-muted: var(--lx-text-secondary, var(--text-muted));
+  --wb-faint: var(--lx-text-tertiary, var(--text-faint));
+  --wb-accent: var(--lx-accent, var(--accent));
+  --wb-accent-soft: var(--lx-accent-soft, color-mix(in srgb, var(--accent) 11%, transparent));
+  --wb-accent-text: var(--lx-accent-text, var(--accent-fg));
+  --wb-radius: var(--lx-radius-md, var(--radius));
+  --wb-radius-sm: var(--lx-radius-sm, var(--radius));
+  width: var(--lx-wb-w, 420px);
+  min-width: var(--lx-wb-w, 420px);
+  max-width: var(--lx-wb-w, 420px);
+  background: var(--wb-panel);
+  color: var(--wb-text);
+  font-family: var(--face-sans);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  container-type: inline-size;
+}
+
+#lx-workbench .lx-wb-head {
+  height: var(--lx-header-h, 48px);
+  min-height: var(--lx-header-h, 48px);
+  padding: 0 8px;
+  gap: 4px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-border);
+}
+
+#lx-workbench .lx-wb-tabs {
+  gap: 2px;
+  align-items: center;
+}
+
+#lx-workbench .lx-wb-tab {
+  height: 30px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: var(--wb-radius-sm);
+  color: var(--wb-faint);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  border-color: transparent;
+  background: transparent;
+}
+
+#lx-workbench .lx-wb-tab:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-tab.on {
+  background: var(--wb-elevated);
+  border-color: var(--wb-border);
+  color: var(--wb-text);
+  box-shadow: none;
+}
+
+#lx-workbench .lx-wb-tab-badge {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--lx-radius-pill, 999px);
+  background: var(--wb-sunk);
+  color: var(--wb-muted);
+  font-family: var(--face-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+#lx-workbench .lx-wb-tab.on .lx-wb-tab-badge {
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent-text);
+}
+
+#lx-workbench .lx-wb-actions {
+  gap: 2px;
+}
+
+#lx-workbench .lx-wb-actions .lx-ws-iconbtn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--wb-radius-sm);
+  background: transparent;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-actions .lx-ws-iconbtn:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-actions .lx-ws-iconbtn.on {
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent-text);
+}
+
+/* The body never scrolls: the active tab owns its own full-height frame and
+ * chooses its own single scroll region. */
+#lx-workbench .lx-wb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-body > * {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+#lx-workbench :focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 2px;
+}
+
+/* Screen-reader-only text (the branch picker's label and tab hints). */
+#lx-workbench .lx-wb-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+#lx-workbench .lx-wb-iconbtn,
+#lx-workbench .lx-wb-minibtn {
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  border-radius: var(--wb-radius-sm);
+}
+
+#lx-workbench .lx-wb-iconbtn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-color: var(--wb-border);
+  background: transparent;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-iconbtn:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-iconbtn.on {
+  background: var(--wb-accent-soft);
+  border-color: color-mix(in srgb, var(--wb-accent) 45%, var(--wb-border));
+  color: var(--wb-accent-text);
+}
+
+/* Shared segmented controls */
+#lx-workbench .lx-wb-seg,
+#lx-workbench .lx-wb-tasks-viewseg,
+#lx-workbench .lx-wb-clue-pills {
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-segbtn,
+#lx-workbench .lx-clue-pill {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--wb-radius-sm) - 1px);
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-segbtn:hover,
+#lx-workbench .lx-clue-pill:hover {
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-segbtn.on,
+#lx-workbench .lx-clue-pill.on {
+  border-color: var(--wb-border);
+  background: var(--wb-elevated);
+  color: var(--wb-text);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+#lx-workbench .lx-wb-search,
+#lx-workbench .lx-wb-git-msg,
+#lx-workbench .lx-clue-formgrid input,
+#lx-workbench .lx-clue-formgrid textarea,
+#lx-workbench .lx-clue-formgrid select,
+#lx-workbench .lx-clue-editor textarea,
+#lx-workbench textarea.lx-clue-editor,
+#lx-workbench .lx-side-input,
+#lx-workbench .lx-wb-editor {
+  font-family: var(--face-sans);
+  font-size: var(--text-sm);
+  color: var(--wb-text);
+  background: var(--wb-elevated);
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  outline: none;
+}
+
+#lx-workbench .lx-wb-search:focus,
+#lx-workbench .lx-wb-git-msg:focus,
+#lx-workbench .lx-clue-formgrid input:focus,
+#lx-workbench .lx-clue-formgrid textarea:focus,
+#lx-workbench .lx-clue-formgrid select:focus,
+#lx-workbench textarea.lx-clue-editor:focus,
+#lx-workbench .lx-side-input:focus,
+#lx-workbench .lx-wb-editor:focus {
+  border-color: var(--wb-accent);
+  box-shadow: none;
+}
+
+#lx-workbench .lx-wb-tree-note,
+#lx-workbench .lx-wb-files-notice {
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-tree-note {
+  padding: 10px 8px;
+}
+
+#lx-workbench .lx-wb-tree-note.lx-wb-error {
+  color: var(--lx-bad, var(--bad));
+}
+
+#lx-workbench .lx-wb-files-notice {
+  padding: 6px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-elevated);
+}
+
+/* ── Tasks ──────────────────────────────────────────────────────────────── */
+
+#lx-workbench .lx-wb-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-tasks-ctx {
+  flex: 0 0 auto;
+}
+
+#lx-workbench .lx-wb-tasks-ctx .lx-wb-ctxbar {
+  width: 100%;
+  padding: 8px 10px;
+  gap: 5px;
+  border: 1px solid var(--wb-subtle);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+  text-align: left;
+}
+
+#lx-workbench .lx-wb-ctxbar-title,
+#lx-workbench .lx-wb-runs-title {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-ctxbar-empty {
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-tasks-bar {
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-wb-tasks-top {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-tasks-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px;
+}
+
+#lx-workbench .lx-wb-tasks-empty {
+  flex: 1 1 auto;
+  min-height: 180px;
+  height: auto;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 20px;
+  border: 0;
+  border-radius: var(--wb-radius);
+  background: transparent;
+  font-size: var(--text-xs);
+}
+
+#lx-workbench .lx-wb-zoombtn {
+  width: auto;
+  min-width: 24px;
+  padding: 0 6px;
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-tasks-empty .lx-wb-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-tasks-empty .lx-wb-empty-hint {
+  max-width: 290px;
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-runs-drawer {
+  flex: 0 0 auto;
+  max-height: 46%;
+  overflow: auto;
+  padding: 0;
+  border-top: 1px solid var(--wb-border);
+  background: transparent;
+  box-shadow: none;
+}
+
+#lx-workbench .lx-wb-runs-head {
+  width: 100%;
+  min-height: 34px;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+#lx-workbench .lx-wb-runs-head:hover {
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-runs-counts {
+  font-size: 10px;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-runs-hint {
+  display: none;
+}
+
+#lx-workbench .lx-wb-runs-body {
+  gap: 10px;
+  padding: 2px 0 4px;
+}
+
+#lx-workbench .lx-wb-runs-sub {
+  font-family: var(--face-mono);
+  font-size: 10px;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-run-row,
+#lx-workbench .lx-wb-sched-row {
+  border: 1px solid var(--wb-subtle);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-elevated);
+  padding: 6px 8px;
+}
+
+/* ── Files ──────────────────────────────────────────────────────────────── */
+
+#lx-workbench .lx-wb-files {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+#lx-workbench .lx-wb-rootseg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-rootseg .lx-wb-segbtn {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#lx-workbench .lx-wb-files-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  position: relative;
+}
+
+#lx-workbench .lx-wb-files-more {
+  position: relative;
+}
+
+#lx-workbench .lx-wb-files-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+  cursor: pointer;
+  font-family: var(--face-mono);
+  line-height: 1;
+}
+
+#lx-workbench .lx-wb-files-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+#lx-workbench .lx-wb-files-more[open] > summary {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-files-moremenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 12;
+  min-width: 148px;
+  padding: 4px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+#lx-workbench .lx-wb-menurow {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wb-radius-sm);
+  background: transparent;
+  color: var(--wb-text);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-menurow:hover {
+  background: var(--wb-hover);
+}
+
+#lx-workbench .lx-wb-menurow.lx-wb-danger {
+  color: var(--lx-bad, var(--bad));
+}
+
+#lx-workbench .lx-wb-menurow:disabled {
+  color: var(--wb-faint);
+  cursor: default;
+}
+
+#lx-workbench .lx-wb-files-more-sep {
+  display: block;
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--wb-subtle);
+}
+
+#lx-workbench .lx-wb-files-searchrow {
+  flex: 0 0 auto;
+  min-width: 0;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+#lx-workbench .lx-wb-searchbox {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#lx-workbench .lx-wb-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--wb-radius-sm);
+}
+
+#lx-workbench .lx-wb-searchmode {
+  height: 32px;
+  padding: 0 8px;
+  flex: 0 0 auto;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-elevated);
+  color: var(--wb-muted);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-searchmode.on {
+  background: var(--wb-accent-soft);
+  border-color: color-mix(in srgb, var(--wb-accent) 45%, var(--wb-border));
+  color: var(--wb-accent-text);
+}
+
+#lx-workbench .lx-wb-files-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Single-pane: list OR file. Split: explorer beside preview (wide panels). */
+#lx-workbench .lx-wb-files[data-layout="merged"]:not(.has-file) .lx-wb-files-preview {
+  display: none;
+}
+
+#lx-workbench .lx-wb-files[data-layout="merged"].has-file .lx-wb-files-tree,
+#lx-workbench .lx-wb-files[data-layout="merged"].has-file .lx-wb-files-searchrow {
+  display: none;
+}
+
+#lx-workbench .lx-wb-files-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-wb-tree-row {
+  min-height: 30px;
+  padding: 0 6px;
+  gap: 4px;
+  border-radius: var(--wb-radius-sm);
+  font-size: var(--text-xs);
+}
+
+#lx-workbench .lx-wb-tree-row:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-tree-file.on {
+  background: var(--wb-accent-soft);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-tree-chev {
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-tree-loading {
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-files-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+}
+
+#lx-workbench .lx-wb-files[data-layout="split"] .lx-wb-files-main {
+  display: grid;
+  grid-template-columns: minmax(130px, 0.85fr) minmax(0, 1.35fr);
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
+}
+
+#lx-workbench .lx-wb-files[data-layout="split"] .lx-wb-files-tree,
+#lx-workbench .lx-wb-files[data-layout="split"] .lx-wb-files-preview {
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  overflow: auto;
+}
+
+#lx-workbench .lx-wb-files[data-layout="split"] .lx-wb-files-preview {
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-preview-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wb-subtle);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-preview-leading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 100%;
+}
+
+#lx-workbench .lx-wb-preview-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#lx-workbench .lx-wb-preview-root {
+  font-family: var(--face-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-preview-path {
+  font-family: var(--face-mono);
+  font-size: var(--text-xs);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  flex: 1 1 100%;
+}
+
+#lx-workbench .lx-wb-preview-actions .btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--wb-radius-sm);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#lx-workbench .lx-wb-preview-actions .btn-secondary,
+#lx-workbench .lx-wb-preview-actions .btn-tertiary {
+  border-color: transparent;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-preview-actions .btn-secondary:hover,
+#lx-workbench .lx-wb-preview-actions .btn-tertiary:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-preview-meta {
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--wb-subtle);
+  font-family: var(--face-mono);
+  font-size: 10px;
+  color: var(--wb-faint);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 14px;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-wb-preview-empty {
+  padding: 26px 18px;
+  align-items: center;
+  gap: 5px;
+  text-align: center;
+  font-size: var(--text-xs);
+}
+
+#lx-workbench .lx-wb-preview-empty .lx-wb-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-preview-empty .lx-wb-empty-hint {
+  max-width: 280px;
+  color: var(--wb-faint);
+  line-height: 1.55;
+}
+
+#lx-workbench .lx-wb-backbtn {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+#lx-workbench .lx-wb-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+#lx-workbench .lx-wb-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 8px 10px 10px;
+  padding: 10px;
+  resize: none;
+  font-family: var(--face-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+/* ── Changes (Git) ──────────────────────────────────────────────────────── */
+
+#lx-workbench .lx-wb-git {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+
+/* The top pane is a real column: header, scrolling change list, commit box.
+ * It is not the old auto-margin flex row that pushed the list off-screen. */
+#lx-workbench .lx-wb-git-top {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-git-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-wb-git-titlewrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#lx-workbench .lx-wb-git-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-branch {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--lx-radius-pill, 999px);
+  background: var(--wb-elevated);
+  color: var(--wb-muted);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-git-headacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+#lx-workbench .lx-wb-git-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-git-filter .lx-wb-segbtn {
+  height: 24px;
+  padding: 0 7px;
+}
+
+#lx-workbench .lx-wb-git-statuspane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-wb-git-group {
+  flex: 0 0 auto;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-git-grouphead {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--wb-subtle);
+  background: var(--wb-panel);
+  color: var(--wb-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+#lx-workbench .lx-wb-git-grouphead:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-grouptitle {
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-groupcount {
+  margin-left: auto;
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-git-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+#lx-workbench .lx-wb-git-item {
+  display: block;
+  min-height: 0;
+  border-bottom: 1px solid var(--wb-subtle);
+}
+
+#lx-workbench .lx-wb-git-item:last-child {
+  border-bottom: 0;
+}
+
+#lx-workbench .lx-wb-git-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 3px 6px 3px 4px;
+  border: 0;
+  color: var(--wb-muted);
+  font-size: var(--text-xs);
+}
+
+#lx-workbench .lx-wb-git-row:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-item.open > .lx-wb-git-row {
+  background: var(--wb-panel);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-difftoggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#lx-workbench .lx-wb-git-statusbadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--wb-sunk);
+  color: var(--wb-muted);
+  font-family: var(--face-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+#lx-workbench .lx-wb-git-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--face-mono);
+  font-size: 11px;
+  color: inherit;
+}
+
+#lx-workbench .lx-wb-git-rowacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+#lx-workbench .lx-wb-git-rowacts .lx-wb-minibtn {
+  height: 26px;
+  padding: 0 6px;
+  color: var(--wb-muted);
+  border-color: transparent;
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-wb-git-rowacts .lx-wb-minibtn:hover {
+  background: var(--wb-elevated);
+  border-color: var(--wb-border);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-rowacts .lx-wb-danger:hover {
+  color: var(--lx-bad, var(--bad));
+  border-color: color-mix(in srgb, var(--lx-bad, var(--bad)) 35%, var(--wb-border));
+}
+
+#lx-workbench .lx-wb-git-session {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--wb-subtle);
+  border-radius: 4px;
+  background: var(--wb-panel);
+  font-family: var(--face-mono);
+  font-size: 9.5px;
+  color: var(--wb-faint);
+  flex-shrink: 0;
+}
+
+#lx-workbench .lx-wb-git-diffbody {
+  max-height: 38vh;
+  margin: 0 6px 7px 22px;
+  border: 1px solid var(--wb-subtle);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-diff {
+  margin: 0;
+  max-height: 38vh;
+  padding: 4px 0;
+  background: var(--wb-panel);
+  font-family: var(--face-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow: auto;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-wb-diff-file {
+  padding: 4px 9px;
+  border-bottom: 1px solid var(--wb-subtle);
+  color: var(--wb-accent-text);
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-wb-diff-meta {
+  padding: 1px 9px;
+  color: var(--wb-faint);
+  font-size: 10px;
+}
+
+#lx-workbench .lx-wb-diff-hunk {
+  margin: 4px 0 1px;
+  padding: 2px 9px;
+  background: var(--wb-sunk);
+  color: var(--wb-muted);
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-wb-diff-line,
+#lx-workbench .lx-wb-diff-add,
+#lx-workbench .lx-wb-diff-del {
+  padding: 0 9px;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+#lx-workbench .lx-wb-diff-add {
+  background: color-mix(in srgb, var(--lx-ok, var(--ok)) 12%, transparent);
+  color: var(--lx-ok, var(--ok));
+}
+
+#lx-workbench .lx-wb-diff-del {
+  background: color-mix(in srgb, var(--lx-bad, var(--bad)) 11%, transparent);
+  color: var(--lx-bad, var(--bad));
+}
+
+#lx-workbench .lx-wb-git-commitbox {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+}
+
+#lx-workbench .lx-wb-git-msg {
+  width: 100%;
+  min-height: 44px;
+  max-height: 86px;
+  padding: 6px 8px;
+  resize: vertical;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+#lx-workbench .lx-wb-git-commitacts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-wb-git-commitacts .btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--wb-radius-sm);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#lx-workbench .lx-wb-git-commitnote {
+  flex: 1 1 110px;
+  order: 5;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-git-split {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 12px;
+  margin: 2px 0;
+  border: 0;
+  background: transparent;
+  cursor: row-resize;
+  outline: none;
+}
+
+#lx-workbench .lx-wb-git-split::before {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 3px;
+  border-radius: var(--lx-radius-pill, 999px);
+  background: var(--wb-subtle);
+  transition: background var(--lx-dur-fast, 120ms) var(--lx-ease-out, ease);
+}
+
+#lx-workbench .lx-wb-git-split:hover::before,
+#lx-workbench .lx-wb-git-split:focus-visible::before {
+  background: var(--wb-strong);
+}
+
+#lx-workbench .lx-wb-git-graphpane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-wb-git-graphhead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+
+#lx-workbench .lx-wb-git-graphhead .lx-wb-git-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#lx-workbench .lx-wb-git-graphhead .lx-wb-git-readonly {
+  padding: 1px 5px;
+  border: 1px solid var(--wb-subtle);
+  border-radius: 4px;
+  background: var(--wb-elevated);
+  font-family: var(--face-mono);
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-git-branchpick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-wb-git-branchsel {
+  height: 26px;
+  max-width: 130px;
+  padding: 0 18px 0 6px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background-color: var(--wb-elevated);
+  color: var(--wb-text);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-wb-git-graph {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+}
+
+#lx-workbench .lx-wb-git-graphwrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-wb-git-graphinner {
+  position: relative;
+  min-width: 0;
+  min-height: 100%;
+}
+
+#lx-workbench .lx-wb-git-graphinner > .lx-wb-git-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+#lx-workbench .lx-wb-git-commitlist {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+#lx-workbench .lx-wb-git-commitmain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-bottom: 1px solid var(--wb-subtle);
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#lx-workbench .lx-wb-git-commitmain:hover {
+  background: var(--wb-hover);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-commitmain.on {
+  background: var(--wb-accent-soft);
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-wb-git-commitmeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  flex-shrink: 0;
+  font-family: var(--face-mono);
+  font-size: 10px;
+  color: var(--wb-faint);
+  white-space: nowrap;
+}
+
+#lx-workbench .lx-wb-git-commitmeta .lx-wb-git-author {
+  display: none;
+}
+
+#lx-workbench .lx-wb-git-detail {
+  margin: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+}
+
+#lx-workbench .lx-wb-git-detailfiles {
+  gap: 2px;
+}
+
+#lx-workbench .lx-wb-git-detailfile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 0;
+  border-top: 1px solid var(--wb-subtle);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-wb-git-commitbody {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-wb-git-clean {
+  padding: 20px 10px;
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+/* ── Clues ──────────────────────────────────────────────────────────────── */
+
+#lx-workbench .lx-clue-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  padding: 12px 12px 8px;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-clue-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-clue-title,
+#lx-workbench .lx-side-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-clue-count {
+  margin-left: 5px;
+  font-family: var(--face-mono);
+  font-size: 10px;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-clue-headacts,
+#lx-workbench .lx-side-headacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-clue-headacts .btn,
+#lx-workbench .lx-side-headacts .btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--wb-radius-sm);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#lx-workbench .lx-clue-filters {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-clue-pills {
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-clue-collectionpick {
+  height: 28px;
+  padding: 0 7px;
+  gap: 5px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-panel);
+  color: var(--wb-faint);
+  font-size: 10.5px;
+}
+
+#lx-workbench .lx-clue-collectionpick select {
+  height: 24px;
+  max-width: 116px;
+  padding-top: 0;
+  padding-bottom: 0;
+  border: 0;
+  background-color: transparent;
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-clue-notice {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-elevated);
+  font-size: var(--text-xs);
+}
+
+#lx-workbench .lx-clue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-clue-card {
+  flex: 0 0 auto;
+  padding: 8px 9px;
+  gap: 4px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-elevated);
+}
+
+#lx-workbench .lx-clue-card:hover {
+  border-color: var(--wb-strong);
+}
+
+#lx-workbench .lx-clue-cardtitle {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-clue-excerpt,
+#lx-workbench .lx-clue-full {
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-clue-grouphead {
+  padding: 4px 2px 2px;
+}
+
+#lx-workbench .lx-clue-memhead {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#lx-workbench .lx-clue-memhead:hover {
+  color: var(--wb-text);
+}
+
+#lx-workbench .lx-clue-form {
+  flex: 0 0 auto;
+  padding: 9px;
+  gap: 7px;
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+}
+
+#lx-workbench .lx-clue-editor[data-clue-editor] {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: 42vh;
+  overflow: auto;
+  resize: none;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+#lx-workbench .lx-clue-hint {
+  display: none;
+}
+
+#lx-workbench .lx-clue-empty {
+  padding: 22px 14px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--wb-faint);
+}
+
+/* ── Side Chat ──────────────────────────────────────────────────────────── */
+
+#lx-workbench .lx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+
+#lx-workbench .lx-side-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-side-titlewrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#lx-workbench .lx-side-scope,
+#lx-workbench .lx-side-footnote {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-side-threads:empty {
+  display: none;
+}
+
+#lx-workbench .lx-side-threads {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+#lx-workbench .lx-side-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 18px;
+  border: 0;
+  border-radius: var(--wb-radius);
+  background: transparent;
+}
+
+#lx-workbench .lx-side-empty-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--wb-muted);
+}
+
+#lx-workbench .lx-side-empty-hint {
+  max-width: 290px;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--wb-faint);
+}
+
+#lx-workbench .lx-side-chat {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 8px;
+}
+
+#lx-workbench .lx-side-msgs {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 10px;
+  padding: 2px 2px 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-strong) transparent;
+}
+
+#lx-workbench .lx-side-msg-body {
+  border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius);
+  background: var(--wb-elevated);
+  color: var(--wb-text);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+#lx-workbench .lx-side-inputrow {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wb-subtle);
+}
+
+#lx-workbench .lx-side-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 58px;
+  max-height: 120px;
+  padding: 7px 8px;
+  resize: vertical;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+#lx-workbench .lx-side-inputrow .btn {
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border-radius: var(--wb-radius-sm);
+  font-family: var(--face-sans);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ── Narrow widths ──────────────────────────────────────────────────────── */
+
+@media (max-width: 1180px) {
+  #lx-workbench .lx-wb-tab {
+    padding: 0 7px;
+  }
+  #lx-workbench .lx-wb-tab-lbl {
+    max-width: 44px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 960px) {
+  #lx-workbench {
+    width: min(var(--lx-wb-w, 420px), calc(100vw - 24px));
+    min-width: 0;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+/* A narrow workbench keeps every tab reachable: labels give way to icons
+ * before the five tabs can overflow their own strip. */
+@container (max-width: 405px) {
+  .lx-wb-tab-lbl {
+    display: none;
+  }
+
+  .lx-wb-tab {
+    padding: 0 8px;
+    gap: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #lx-workbench *,
+  #lx-workbench *::before,
+  #lx-workbench *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

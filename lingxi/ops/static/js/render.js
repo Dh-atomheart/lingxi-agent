@@ -87,14 +87,14 @@ const toolRow = x => {
 // loadThreadInto: switch, history, the "__all__" timeline, the embedded chat).
 const stripToolNote = t => (t || "").replace(/\s*\[tools used: [\s\S]*$/, "").trim();
 function histItem(m){
-  if (m.role === "user") return {role:"user", text:m.content};
+  if (m.role === "user") return {role:"user", text:m.content, at:m.ts};
   const reply = stripToolNote(m.content);
   if (m.meta) return {role:"lingxi", reply, gate:m.meta.gate, slot:m.meta.slot,
                       graph:m.meta.graph, report:m.meta.report, used:m.meta.used,
                       tools:m.meta.tools, iterations:m.meta.iterations,
                       latency_ms:m.meta.latency_ms, model:m.meta.model,
-                      receipt:m.meta.receipt, notices:m.meta.notices};
-  return {role:"lingxi", reply, historical:true};
+                      receipt:m.meta.receipt, notices:m.meta.notices, at:m.ts};
+  return {role:"lingxi", reply, historical:true, at:m.ts};
 }
 
 const turnCard = t => {
@@ -303,6 +303,20 @@ function receiptParts(r){
         receiptUsd(m.usd || 0)}${m.estimate ? "（估算）" : ""}`
     : `${m.id || "model"} · ${receiptK(m.in || 0)} in / ${receiptK(m.out || 0)} out · ${
         receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`];
+  if (m.cache_read != null || m.cache_write != null) {
+    parts.push(zh
+      ? `缓存 读取 ${receiptK(m.cache_read || 0)} / 写入 ${receiptK(m.cache_write || 0)}`
+      : `cache ${receiptK(m.cache_read || 0)} read / ${receiptK(m.cache_write || 0)} write`);
+  }
+  if (m.reasoning != null) {
+    parts.push(zh ? `推理 ${receiptK(m.reasoning)} Token` : `${receiptK(m.reasoning)} reasoning`);
+  }
+  if (typeof m.billed_usd === "number") {
+    parts.push(zh ? `实扣 ${receiptUsd(m.billed_usd)}` : `billed ${receiptUsd(m.billed_usd)}`);
+  }
+  if (typeof m.allowance_usd === "number") {
+    parts.push(zh ? `额度 ${receiptUsd(m.allowance_usd)}` : `allowance ${receiptUsd(m.allowance_usd)}`);
+  }
   const priced = tools.filter(x => typeof x.usd === "number");
   if (priced.length){
     const label = priced.every(x => x.tool.startsWith("treg")) ? "treg" : (zh ? "付费工具" : "paid tools");
@@ -335,6 +349,25 @@ function receiptRows(r){
     : `${receiptN(m.in || 0)} in / ${receiptN(m.out || 0)} out · ${
         receiptUsd(m.usd || 0)}${m.estimate ? " est" : ""}`;
   const rows = [[label(zh ? "模型" : "Model"), esc(`${m.id || (zh ? "模型" : "model")} · ${callsText} · ${tokensText}`)]];
+  const cacheBits = [];
+  if (m.cache_read != null) cacheBits.push(zh ? `缓存读 ${receiptN(m.cache_read)}` : `cache read ${receiptN(m.cache_read)}`);
+  if (m.cache_write != null) cacheBits.push(zh ? `缓存写 ${receiptN(m.cache_write)}` : `cache write ${receiptN(m.cache_write)}`);
+  if (m.reasoning != null) cacheBits.push(zh ? `推理 ${receiptN(m.reasoning)}` : `reasoning ${receiptN(m.reasoning)}`);
+  if (cacheBits.length) rows.push([label(zh ? "缓存/推理" : "Cache / reasoning"), esc(cacheBits.join(" · "))]);
+  if (typeof m.billed_usd === "number" || typeof m.allowance_usd === "number") {
+    const bits = [];
+    if (typeof m.billed_usd === "number") bits.push(zh ? `实扣 ${receiptUsd(m.billed_usd)}` : `billed ${receiptUsd(m.billed_usd)}`);
+    if (typeof m.allowance_usd === "number") bits.push(zh ? `套餐额度 ${receiptUsd(m.allowance_usd)}` : `plan allowance ${receiptUsd(m.allowance_usd)}`);
+    if (m.billing_source) bits.push(String(m.billing_source));
+    rows.push([label(zh ? "计费" : "Billing"), esc(bits.join(" · "))]);
+  }
+  if (m.context && typeof m.context === "object") {
+    const c = m.context, bits = [];
+    if (c.tokens != null) bits.push(zh ? `上下文 ${receiptN(c.tokens)} Token` : `context ${receiptN(c.tokens)} tok`);
+    if (c.window != null) bits.push(zh ? `窗口 ${receiptN(c.window)}` : `window ${receiptN(c.window)}`);
+    if (c.tokens != null && c.window) bits.push(`${(c.tokens / c.window * 100).toFixed(1)}%`);
+    if (bits.length) rows.push([label(zh ? "上下文" : "Context"), esc(bits.join(" · "))]);
+  }
   if ((r.tools || []).length)
     rows.push([label(zh ? "工具" : "Tools"), r.tools.map(x => esc(
       [x.tool, x.provider, typeof x.usd === "number" ? receiptUsd(x.usd) : ""].filter(Boolean).join(" ")
@@ -444,6 +477,7 @@ const historicalCard = m => uiCard(`
   <div class="r">${renderMarkdown(m.reply)}</div>`, {cls: "reply"});
 
 function renderChatLog(){
+  if (typeof lxChatLogHtml === "function") return lxChatLogHtml();
   // The chat-mode empty state is the welcome card (renderChatWelcome). The
   // companion dock stays uncluttered too — no second explainer paragraph.
   if (!CHAT.length) return "";
@@ -455,17 +489,37 @@ function renderChatLog(){
 }
 
 function syncChatLogs(){
+  if (typeof lxChatSyncLogs === "function"){
+    try { lxChatSyncLogs(); } catch(e){ /* a chat paint must never break the page */ }
+    if (typeof renderChatWelcome === "function") renderChatWelcome();
+    if (typeof workbenchOnChatRendered === "function"){
+      try { workbenchOnChatRendered(); } catch(e){ /* workbench never breaks chat */ }
+    }
+    return;
+  }
   // one conversation, two surfaces: the Chat & watch tab and the side dock
   document.querySelectorAll(".chatlog").forEach(el => {
     el.innerHTML = renderChatLog();
     el.scrollTop = el.scrollHeight;      // dock scrolls its own container
   });
   if (typeof renderChatWelcome === "function") renderChatWelcome();
+  // Let the workbench refresh clue/file chips and any mention affordances
+  // that live alongside the rendered conversation (guarded: WP-D optional).
+  if (typeof workbenchOnChatRendered === "function"){
+    try { workbenchOnChatRendered(); } catch(e){ /* workbench never breaks chat */ }
+  }
 }
 
 // One streamed harness event updates the live card in place.
 function applyStreamEvent(pending, ev){
   const zh = _uiZh();
+  // Workflow/run events also feed the TaskTop model when the engine is loaded.
+  // tasktop.js is a pure reducer; the workbench Tasks tab consumes its snapshot.
+  if (typeof taskTopOnEvent === "function"){
+    try { taskTopOnEvent(ev); } catch(e){ /* never let the graph model break chat */ }
+  } else if (typeof window !== "undefined" && window.TaskTop && typeof window.TaskTop.onEvent === "function"){
+    try { window.TaskTop.onEvent(ev); } catch(e){}
+  }
   // Graph events arrive here too when a workflow is called from the chat box.
   // The trace poller animates the chart either way, but it runs every 450ms
   // and stages play on a 620ms stagger — going straight to graphLive() means
@@ -485,24 +539,44 @@ function applyStreamEvent(pending, ev){
   if (ev.kind === "report") pending.report = ev;
   else if (ev.kind === "consolidation") pending.consolidation = ev;
   else if (ev.kind === "gate") pending.gate = {decision: ev.decision, reason: ev.reason};
-  else if (ev.kind === "route")
-    pending.graph = {route: ev.target === "quick_reply" ? "quick" : "full",
-                     reason: (pending.graph || {}).reason};
-  else if (ev.kind === "triage") (pending.graph = pending.graph || {}).reason = ev.reason;
+  else if (ev.kind === "llm_start"){
+    pending.activeTool = null;
+    pending.thinkingAt = Date.now();
+  }
   else if (ev.kind === "text") pending.stream = (pending.stream || "") + (ev.delta || "");
+  else if (ev.kind === "tool_start"){
+    // The durable stream says what is running now. No arguments or output
+    // exist yet at this point, so the live row shows only the tool's name.
+    pending.activeTool = {tool: ev.tool || "tool", call_id: ev.call_id || "", started: Date.now()};
+    pending.stream = "";
+  }
   else if (ev.kind === "tool"){
+    pending.activeTool = null;
     (pending.tools = pending.tools || []).push({
       tool: ev.tool, args: ev.args, output: ev.output, read_first: ev.read_first,
-      status: (ev.output||"").toLowerCase().startsWith("error") ? "error" : "ok",
+      call_id: ev.call_id || "", duration_ms: ev.duration_ms,
+      status: ev.denied ? "denied"
+        : (ev.output||"").toLowerCase().startsWith("error") ? "error" : "ok",
       summary: (ev.output || "").split(". ")[0].slice(0,120)});
     pending.stream = "";   // a new assistant turn begins after the tool result
   } else if (ev.kind === "done"){
-    pending.pending = false; pending.stream = "";
+    pending.pending = false; pending.stream = ""; pending.activeTool = null;
+    pending.at = Date.now();
+    // Completed-session totals arrive with the final event; adopt them now
+    // instead of leaving the telemetry bar on the previous 5-second refresh.
+    if (ev.telemetry && typeof ev.telemetry === "object"
+        && typeof D !== "undefined" && D && typeof D === "object"){
+      D.session_usage = ev.telemetry;
+    }
     if (ev.error) pending.reply = (zh ? "出错：" : "Error: ") + ev.error;
     else Object.assign(pending, ev, {report: ev.report || pending.report,
                                      consolidation: ev.consolidation || pending.consolidation});
     // reply, tools, gate, iterations, latency_ms, consolidation, report
   }
+  else if (ev.kind === "route")
+    pending.graph = {route: ev.target === "quick_reply" ? "quick" : "full",
+                     reason: (pending.graph || {}).reason};
+  else if (ev.kind === "triage") (pending.graph = pending.graph || {}).reason = ev.reason;
 }
 
 // The composer is a <textarea> (index.html) so a long message wraps instead of
@@ -533,27 +607,44 @@ let sessionChange = null;
 async function sendChat(fromInput){
   const zh = _uiZh();
   const input = fromInput || document.getElementById("msg") || document.getElementById("dmsg");
-  const text = (input && input.value || "").trim();
-  if (!text) return;
+  const rawText = (input && input.value || "").trim();
+  if (!rawText) return;
   // One turn at a time: a second send while a reply is pending would fight
   // over the single active-run slot and the Stop button.
   if (CHAT.some(m => m.pending)) return;
   input.value = "";
   autogrow(input);          // an emptied box must shrink back to one row
-  CHAT.push({role:"user", text});
+  if (input._lxCaret && typeof input._lxCaret.refresh === "function"){
+    try { input._lxCaret.refresh(); } catch(e){}
+  }
+  if (typeof cluesSyncChips === "function"){ try { cluesSyncChips(); } catch(e){} }
+  const beforeSend = CHAT.length;
+  CHAT.push({role:"user", text: rawText, at: Date.now()});
   const pending = {role:"lingxi", pending:true, stream:"", started: Date.now()};
   CHAT.push(pending);
+  if (typeof lxChatMarkEntry === "function") lxChatMarkEntry(beforeSend, CHAT.length);
   syncChatLogs();
-  // tick the elapsed counter while we wait for the first token
-  const ticker = setInterval(() => { if (pending.pending && !pending.stream) syncChatLogs(); }, 1000);
+  // Tick the elapsed counter and live activity clock while the turn is open.
+  const ticker = setInterval(() => { if (pending.pending) syncChatLogs(); }, 1000);
   // ONE turn at a time, and it can be STOPPED. The server keeps generating (a
   // stream has no cancel frame), but aborting the fetch closes the connection,
   // the reader throws, and the card is marked stopped -- which is what "Stop"
   // has to mean from the only side the browser controls.
   setStreaming(pending);
-  if (typeof runFlowBegin === "function") runFlowBegin(text, window.lingxiDaemonMode ? "daemon" : "dashboard");
+  if (typeof runFlowBegin === "function") runFlowBegin(rawText, window.lingxiDaemonMode ? "daemon" : "dashboard");
   try {
     if (sessionChange) await sessionChange;   // a new chat is still opening
+    // Explicit @file:/@clue: mentions expand into bounded <referenced_context>
+    // on the wire only; the bubble keeps what the person typed. The helper
+    // reads referenced files asynchronously, is optional (WP-D clues), and any
+    // failure falls back to the plain typed message.
+    let text = rawText;
+    if (typeof cluesBuildReferencedMessage === "function"){
+      try {
+        const built = await cluesBuildReferencedMessage(rawText);
+        if (typeof built === "string" && built.trim()) text = built;
+      } catch(e){ text = rawText; }
+    }
     if (window.lingxiDaemonMode && typeof runSubmit === "function"){
       // Daemon mode: the run is durable and owned by the server. We only read
       // its persisted events; closing or reloading this page does not stop it
@@ -603,7 +694,8 @@ async function sendChat(fromInput){
     }
     }
   } catch(e){
-    Object.assign(pending, {pending:false, reply: isAbort(e) ? (zh ? "（已停止）" : "Stopped.")
+    Object.assign(pending, {pending:false, activeTool:null, at:Date.now(),
+      reply: isAbort(e) ? (zh ? "（已停止）" : "Stopped.")
       : (zh ? "出错：" : "Error: ") + e});
   }
   clearInterval(ticker);
@@ -740,15 +832,30 @@ function wireComposer(){
   // Enter sends; Shift+Enter is a real newline now that this is a textarea.
   // preventDefault stops the sending keystroke also inserting that newline.
   if (i) i.onkeydown = e => {
-    if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); sendChat(i); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); sendChat(i); }
     // Escape stops a reply that is still streaming. In the composer only: an
     // Escape anywhere else belongs to whatever menu or dialog is open.
     else if (e.key === "Escape" && CHAT.some(m => m.pending)){ e.preventDefault(); stopTurn(); }
   };
   if (i) i.oninput = () => autogrow(i);
+  if (i && typeof initComposerMotion === "function") initComposerMotion(i);
 }
 function wireDock(){
   wireComposer();
+  // File-path links in chat (rendered by util.js markdown or tool cards) open
+  // in the workbench Files tab when marked data-wb-file; the root is optional.
+  const log = document.getElementById("docklog");
+  if (log && !log._lxWbFileWired){
+    log._lxWbFileWired = true;
+    log.addEventListener("click", e => {
+      const a = e.target && e.target.closest ? e.target.closest("[data-wb-file]") : null;
+      if (!a) return;
+      const wb = window.LX_WORKBENCH;
+      if (!wb || typeof wb.openFile !== "function") return;
+      e.preventDefault();
+      try { wb.openFile(a.getAttribute("data-wb-file"), {root: a.getAttribute("data-wb-root") || undefined}); } catch(err){}
+    });
+  }
   const close = document.getElementById("dock-close"), reopen = document.getElementById("dock-reopen");
   const setClosed = v => { document.body.classList.toggle("dock-closed", v); localStorage.setItem("dockClosed", v?"1":"0"); };
   if (close) close.onclick = () => setClosed(true);

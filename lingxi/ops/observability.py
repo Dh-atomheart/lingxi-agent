@@ -30,7 +30,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from lingxi.ops.pricing import price_for, usage_summary
+from lingxi.ops.pricing import list_cost, price_for, row_cost_details, usage_summary
 from lingxi.ops.receipt import tool_cost
 
 SCHEMA = 2
@@ -303,12 +303,9 @@ def trace_record(event: dict, *, turn_id: str, servers: tuple[str, ...] = ()) ->
 
 
 def llm_cost(provider: str, model: str, usage: dict) -> float:
-    """The `pricing.py` estimate for one model call's tokens."""
+    """The cache-aware `pricing.py` list-value for one model call."""
     usage = usage if isinstance(usage, dict) else {}
-    p_in, p_out = price_for(provider or "", model or "")
-    n_in = max(int(usage.get("in") or 0), 0)
-    n_out = max(int(usage.get("out") or 0), 0)
-    return round(n_in / 1e6 * p_in + n_out / 1e6 * p_out, 6)
+    return round(list_cost(provider or "", model or "", usage), 6)
 
 
 # ---------------------------------------------------------------------------
@@ -413,13 +410,17 @@ def _step(ev: dict, servers, provider: str, model: str) -> dict | None:
         usd = ev.get("cost_usd")
         if not isinstance(usd, int | float) or isinstance(usd, bool):
             usd = llm_cost(ev.get("provider") or provider, call_model, usage)
-        return {**base, "call": ev.get("kind") or "loop", "model": call_model,
+        step = {**base, "call": ev.get("kind") or "loop", "model": call_model,
                 "in": int(usage.get("in") or 0), "out": int(usage.get("out") or 0),
                 "usd": round(float(usd), 6), "stop_reason": ev.get("stop_reason"),
                 "final_answer": ev.get("final_answer") is True,
                 "duration_ms": ev.get("duration_ms") if isinstance(ev.get("duration_ms"), int) else None,
                 "ttft_ms": ev.get("ttft_ms") if isinstance(ev.get("ttft_ms"), int) else None,
                 "context": ev.get("context") if isinstance(ev.get("context"), dict) else None}
+        for key in ("cache_read", "cache_write", "reasoning"):
+            if usage.get(key) is not None:
+                step[key] = int(usage[key])
+        return step
     if kind == "tool":
         info = describe(ev, servers)
         step = {**base, "kind": "memory" if info["source"] == "lingxi_memory" else "tool",
@@ -521,6 +522,10 @@ def build_turn(turn: dict, servers=(), provider: str = "", model: str = "",
     memory = (receipt_ev or {}).get("memory") if isinstance((receipt_ev or {}).get("memory"), dict) else None
     consolidation = next((s for s in steps if s["kind"] == "consolidation"), None)
     hot = hotspots(steps)
+    llm_with_cache = [s for s in steps if s["kind"] == "llm"
+                      and ("cache_read" in s or "cache_write" in s)]
+    cache_in = sum(s.get("in") or 0 for s in llm_with_cache)
+    cache_read_total = sum(s.get("cache_read") or 0 for s in llm_with_cache)
     out = {
         # Spec 012's slot, filled by spec 015: how good the turn was. The five
         # code checks run here on every read (source "code", value 1, 0, or
@@ -543,6 +548,10 @@ def build_turn(turn: dict, servers=(), provider: str = "", model: str = "",
         "loops": loops,
         "tokens_in": sum(s.get("in") or 0 for s in steps if s["kind"] == "llm"),
         "tokens_out": sum(s.get("out") or 0 for s in steps if s["kind"] == "llm"),
+        "cache_read": sum(s.get("cache_read") or 0 for s in steps if s["kind"] == "llm"),
+        "cache_write": sum(s.get("cache_write") or 0 for s in steps if s["kind"] == "llm"),
+        "cache_hit_pct": (round(cache_read_total / cache_in * 100, 1)
+                          if llm_with_cache and cache_in else None),
         "graph": _graph(turn["events"]),
         "hotspots": hot,
         "errors": turn_errors(steps),
@@ -790,7 +799,8 @@ def _charged_receipts(events: list[dict]) -> dict[str, dict]:
         if kind == "turn_start":
             current = ev.get("turn_id") or ""
         elif (kind == "receipt" and isinstance(ev.get("model"), dict)
-              and ev["model"].get("estimate") is False):
+              and ev["model"].get("estimate") is False
+              and ev["model"].get("billing_source") not in ("go", "go-plus")):
             # a receipt outside any turn still counts, joined to nothing
             out[ev.get("turn_id") or current or f"receipt-{n}"] = ev
     return out
@@ -875,10 +885,14 @@ def by_model(home: Path) -> list[dict]:
     for row in _ledger_rows(home):
         provider, model = str(row.get("provider") or "?"), str(row.get("model") or "?")
         b = out.setdefault((provider, model), {"provider": provider, "model": model,
-                                               "calls": 0, "in": 0, "out": 0, "usd": 0.0})
+                                               "calls": 0, "in": 0, "out": 0,
+                                               "cache_read": 0, "cache_write": 0,
+                                               "usd": 0.0})
         b["calls"] += 1
         b["in"] += int(row.get("in") or 0)
         b["out"] += int(row.get("out") or 0)
+        b["cache_read"] += int(row.get("cache_read") or 0)
+        b["cache_write"] += int(row.get("cache_write") or 0)
         b["usd"] += _row_cost(row)
     return sorted(({**b, "usd": round(b["usd"], 6)} for b in out.values()),
                   key=lambda r: (-r["usd"], -r["calls"], r["model"]))
@@ -900,8 +914,7 @@ def _ledger_rows(home: Path) -> list[dict]:
 
 
 def _row_cost(row: dict) -> float:
-    return llm_cost(row.get("provider") or "", row.get("model") or "",
-                    {"in": row.get("in"), "out": row.get("out")})
+    return row_cost_details(row)["list"]
 
 
 def summary(home: Path, events: list[dict], turns: list[dict], tools: dict,
@@ -930,6 +943,8 @@ def summary(home: Path, events: list[dict], turns: list[dict], tools: dict,
         "spend": spend_totals(spend_items(home, events, servers), start, events),
         "tokens": {"in": sum(int(r.get("in") or 0) for r in rows),
                    "out": sum(int(r.get("out") or 0) for r in rows),
+                   "cache_read": sum(int(r.get("cache_read") or 0) for r in rows),
+                   "cache_write": sum(int(r.get("cache_write") or 0) for r in rows),
                    "calls": len(rows)},
         "tools": {"treg": calls("treg"), "lingxi_memory": calls("lingxi_memory"), "other": calls("other")},
         "turns": {"count": len(in_window),
@@ -953,13 +968,16 @@ def spend_by_day(home: Path, events: list[dict], days: int = 14, servers=()) -> 
 
     def day(key: str) -> dict:
         return out.setdefault(key, {"date": key, "model": 0.0, "treg": 0.0, "memory": 0.0, "other": 0.0,
-                                    "charged": 0.0, "in": 0, "out": 0})
+                                    "charged": 0.0, "in": 0, "out": 0,
+                                    "cache_read": 0, "cache_write": 0})
 
     for row in _ledger_rows(home):
         key = str(row.get("ts") or "")[:10]
         if key:
             day(key)["in"] += int(row.get("in") or 0)
             day(key)["out"] += int(row.get("out") or 0)
+            day(key)["cache_read"] += int(row.get("cache_read") or 0)
+            day(key)["cache_write"] += int(row.get("cache_write") or 0)
     for item in spend_items(home, events, servers):
         if item["ts"][:10]:
             bucket = day(item["ts"][:10])

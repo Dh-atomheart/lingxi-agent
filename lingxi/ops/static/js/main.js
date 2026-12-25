@@ -34,6 +34,30 @@ const VIEW_NAMES_ZH = {overview:"概览", gateway:"网关", loop:"主循环", gr
                        memory:"记忆", tools:"工具", connections:"连接", models:"模型",
                        database:"数据库", settings:"行为", judgment:"评判",
                        observability:"可观测性", evals:"评测", compare:"竞技场", chat:"对话"};
+// Is keyboard focus (or a pointer-selected control) inside the view right now?
+// The 5s data refresh must not replace #view.innerHTML under it: rebuilding the
+// Observability hero would drop the Tiles/400-cell toggle buttons and reset the
+// reader's place mid-run. Returns false outside a real document (tests).
+function _observabilityHasFocus(){
+  try {
+    const view = document.getElementById("view");
+    const active = document.activeElement;
+    if (!view || !active) return false;
+    if (active === document.body || active === document.documentElement) return false;
+    return view.contains(active);
+  } catch(e){ return false; }
+}
+function _observabilityKeepAlive(){
+  const live = typeof RUNFLOW !== "undefined" && RUNFLOW && (RUNFLOW.active || RUNFLOW.replay);
+  return !!live || _observabilityHasFocus();
+}
+// Workbench (WP-D) hides itself on non-chat views so the dock stays the only
+// right-hand column there; workbench.js owns the saved preference.
+function _syncWorkbenchShell(){
+  try {
+    if (typeof syncWorkbenchForView === "function") syncWorkbenchForView(activeView || "chat");
+  } catch(e){ /* workbench.js not loaded */ }
+}
 function render(){
   if (!D) return;
   const zh = typeof langZh === "function" && langZh();
@@ -67,6 +91,7 @@ function render(){
     document.getElementById("title").textContent = zh ? "初始化 Lingxi" : "Set up Lingxi";
     document.getElementById("view").innerHTML = VIEWS.setup(D);
     activeView = "setup"; activeSub = null;
+    _syncWorkbenchShell();
     return;
   }
   document.body.classList.remove("first-run");
@@ -86,6 +111,7 @@ function render(){
       if (typeof updateChatTelemetry === "function") updateChatTelemetry();
       if (typeof renderChatWelcome === "function") renderChatWelcome();
     }
+    _syncWorkbenchShell();
     return;
   }
   // Legacy observability sub-routes (#overview, #gateway, #loop, #graph) land on
@@ -105,6 +131,7 @@ function render(){
     }
     activeView = "observability"; activeSub = null;
     if (modalSec && typeof openObsModal === "function") openObsModal(modalSec);
+    _syncWorkbenchShell();
     return;
   }
   if (v === "observability" && sub && ["turns", "tools", "memory", "spend", "gateway", "loop", "graph"].includes(sub)){
@@ -120,6 +147,7 @@ function render(){
     activeView = "observability"; activeSub = null;
     history.replaceState(null, "", "#observability");
     if (typeof openObsModal === "function") openObsModal(sub);
+    _syncWorkbenchShell();
     return;
   }
   document.body.classList.toggle("mode-chat", isChatMode);
@@ -146,8 +174,19 @@ function render(){
       ? (TITLES_ZH[`${view}/${effSub}`] || TITLES_ZH[view] || VIEW_NAMES_ZH[view] || view)
       : (TITLES[`${view}/${effSub}`] || TITLES[view] || view[0].toUpperCase()+view.slice(1));
     if (view === "overview" || view === "graph" || view === "observability"){
-      // don't rebuild mid-animation or the glowing SVG gets wiped
-      if (activeView !== view || !animating){ document.getElementById("view").innerHTML = VIEWS[view](D, sub); }
+      // don't rebuild mid-animation or the glowing SVG gets wiped.
+      // A live or focused Observability page keeps its DOM root across the 5s
+      // refresh too: patch the numbers/lists in place instead of replacing the
+      // hero (which owns the Tiles/400-cell buttons and their focus).
+      const keepObs = view === "observability" && activeView === view && _observabilityKeepAlive();
+      if (keepObs){
+        if (typeof observeBackgroundPatch === "function") observeBackgroundPatch(D);
+        else if (!_observabilityHasFocus() && (activeView !== view || !animating)){
+          document.getElementById("view").innerHTML = VIEWS[view](D, sub);
+        }
+      } else if (activeView !== view || !animating){
+        document.getElementById("view").innerHTML = VIEWS[view](D, sub);
+      }
     } else if ((view === "memory" || view === "settings" || view === "database" || view === "compare" || view === "models" || view === "connections" || view === "judgment") && editing && !subChanged){
       // don't wipe an in-progress edit on the 5s refresh — but DO switch sub-tabs
       // ("judgment" is here for hover: rebuilding the table mid-hover destroys the
@@ -165,6 +204,7 @@ function render(){
     }
     activeView = view; activeSub = sub;
   }
+  _syncWorkbenchShell();
   const setBadge = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
   setBadge("n-gw", (D.chat_log||[]).length || "");
   setBadge("n-loop", D.stats.turns || "");
@@ -211,6 +251,26 @@ function tickLive(){
   }
   sub.hidden = true;
   if (sub.innerHTML) sub.innerHTML = "";
+  // Quiet watchdog: a "live" run whose last real event is 4s old is not
+  // streaming. Update only the freshness label and pause the pulse in place;
+  // never rebuild the hero from this 1s text tick.
+  const rf = typeof RUNFLOW !== "undefined" ? RUNFLOW : null;
+  if (rf){
+    const heroStage = document.querySelectorAll("#lx-hero-flow .lx-hf-stage");
+    const fresh = document.querySelector(".lx-hero-freshness");
+    const base = rf.lastEventAt || rf.acceptedAt || rf.startedAt || 0;
+    const age = base ? Date.now() - base : 0;
+    if (rf.active && !rf.replay && base && age >= 4000){
+      const zh = typeof langZh === "function" && langZh();
+      if (fresh) fresh.textContent = zh ? `最近事件 ${Math.floor(age / 1000)} 秒前` : `Last event ${Math.floor(age / 1000)}s ago`;
+      heroStage.forEach(el => el.classList.add("is-quiet"));
+    } else if (rf.active && !rf.replay && base){
+      heroStage.forEach(el => el.classList.remove("is-quiet"));
+      if (fresh) fresh.textContent = "";
+    } else {
+      heroStage.forEach(el => el.classList.remove("is-quiet"));
+    }
+  }
 }
 let dockRestored = false;
 async function restoreDock(background = false){
@@ -262,6 +322,10 @@ async function refresh(background = false){
     D = await res.json(); lastFetch = Date.now();
     adoptServerLang(D);   // 中文: LINGXI_LANG=zh fills in when the browser has no preference
     resumeLive();   // a real reply: whatever paused us is over
+    // Seed the TaskTop model with the described workflows (guarded: WP-B).
+    if (typeof taskTopSetDescribe === "function"){
+      try { taskTopSetDescribe(D.graph || null); } catch(e){ /* TaskTop stays optional */ }
+    }
     render(); tickLive();
     if (typeof refreshSettingsModalIfOpen === "function") refreshSettingsModalIfOpen();
     if (typeof refreshObsModalIfOpen === "function") refreshObsModalIfOpen();
@@ -412,6 +476,31 @@ function encodeWAV(chunks, rate){
 }
 function wireMic(){ const b = document.getElementById("mic"); if (b) b.onclick = toggleMic; }
 
+// --- Workbench shell (WP-D owns workbench.js): one trigger tab in the dock
+// header and the global Ctrl+I / Cmd+I toggle. Everything here is guarded so
+// the dashboard still boots if the workbench scripts are absent.
+function wireWorkbenchShell(){
+  const toggle = document.getElementById("lx-wb-toggle");
+  if (toggle && !toggle._lxWired){
+    toggle._lxWired = true;
+    toggle.addEventListener("click", e => {
+      e.preventDefault();
+      if (typeof toggleWorkbench === "function") toggleWorkbench();
+    });
+  }
+  if (!window._lxWbKeyWired){
+    window._lxWbKeyWired = true;
+    document.addEventListener("keydown", e => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (String(e.key || "").toLowerCase() !== "i") return;
+      if (typeof toggleWorkbench !== "function") return;
+      if (typeof _palOpen !== "undefined" && _palOpen) return;
+      e.preventDefault();
+      toggleWorkbench();
+    });
+  }
+}
+
 // --- the two timer-driven polls (5s data, 450ms live-harness animation) —
 // stopped while the tab is hidden so a background tab can't hold a hosted
 // container awake, and restarted when it's shown again. Named intervals
@@ -443,6 +532,10 @@ watchSlots();
 watchI18n();   // 中文: translate the shell now and every node that appears later
 wireDock(); wireChrome(); wireMic();
 if (typeof wirePalette === "function") wirePalette();
+wireWorkbenchShell();
+if (typeof initWorkbench === "function") initWorkbench();
+if (typeof initSelectionMenu === "function") initSelectionMenu();
+if (typeof initClueMentions === "function") initClueMentions();
 refresh().then(() => { if (window.lingxiDaemonMode && typeof resumeDaemonRun === "function") resumeDaemonRun(); });
 pollEvents();   // initial load: a real user action, no header
 setInterval(tickLive, 1000);   // status text only, no fetch of its own

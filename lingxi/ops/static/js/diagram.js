@@ -182,7 +182,8 @@ function archEvalsLine(d){
   return r ? `发布闸门：确定性评测 ${word(r.deterministic)} · 模型评判 ${word(r.judge)}` : "发布闸门：运行 make gate";
 }
 
-// Live harness animation: light up the diagram as a turn flows through.
+// Stage map used ONLY by the explicit demo preview (archPreviewPulse). Live
+// highlighting reads RUNFLOW.phase directly through archSyncLive() below.
 const STAGE = {
   turn_start:    {nodes:["gateway","wm"],             edges:["e-gw-wm"],                                   label:"message in"},
   gate:          {nodes:["gate"],                     edges:["e-gate-wm"],                                 label:"retrieval gate"},
@@ -191,12 +192,51 @@ const STAGE = {
   turn_end:      {nodes:["reply","trace","observe"],  edges:["e-reply-gw","e-reply-trace","e-reply-save"], label:"reply & trace"},
   consolidation: {nodes:["consolidation","semantic"], edges:["e-consol-sem"],                              label:"consolidating memory"},
 };
-let evCursor = null, evQueue = [], playing = false, animating = false;
+let evCursor = null;
+var _previewing = false;
+let _archPreviewIdx = 0, _archPreviewTimer = null;
+const _archHotTimers = new Set();
+const _ARCH_PREVIEW_STEPS = [
+  {type: "turn_start"},
+  {type: "gate", decision: "retrieve"},
+  {type: "llm"},
+  {type: "tool"},
+  {type: "turn_end"},
+  {type: "consolidation"},
+];
+
+function _archEsc(value){
+  return typeof esc === "function" ? esc(value) : String(value == null ? "" : value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+// Safe accessor: diagram tests and pages without runflow.js still load.
+function _archRunflow(){
+  try {
+    return (typeof RUNFLOW !== "undefined" && RUNFLOW) ? RUNFLOW : null;
+  } catch (e) { return null; }
+}
+
+function _archCalm(){
+  try {
+    if (typeof motionCalm === "function" && motionCalm()) return true;
+  } catch (e) { /* default to motion */ }
+  return false;
+}
+
+function _archHidden(){
+  try {
+    return typeof document !== "undefined" && document && document.hidden === true;
+  } catch (e) { return false; }
+}
+
+function archIsPreviewing(){ return !!_previewing; }
 
 function hot(sel, cls, ms){
   document.querySelectorAll(sel).forEach(el => {
     el.classList.add(cls);
-    setTimeout(()=>el.classList.remove(cls), ms);
+    if (_archCalm()) return;
+    const tid = setTimeout(()=>el.classList.remove(cls), ms);
+    _archHotTimers.add(tid);
   });
 }
 
@@ -210,7 +250,10 @@ function animateStage(ev){
     turn_end: "回复并写入追踪", consolidation: "整理记忆",
   } : {};
   const label = zh ? (labels[ev.type] || spec.label) : spec.label;
-  document.querySelectorAll(".arch-status").forEach(st => st.innerHTML = `<span class="live-dot"></span>${label}`);
+  document.querySelectorAll(".arch-status").forEach(st => {
+    const html = `<span class="live-dot"></span>${_archEsc(label)}`;
+    if (st._archHtml !== html){ st.innerHTML = html; st._archHtml = html; }
+  });
   spec.nodes.forEach(n => hot(`[data-node="${n}"]`, "hot", 1000));
   spec.edges.forEach(e => hot(`[data-edge="${e}"]`, "live", 1000));
   if (ev.type === "gate" && ev.decision === "retrieve"){
@@ -219,38 +262,230 @@ function animateStage(ev){
   }
 }
 
+function _archClearHotTimers(){
+  _archHotTimers.forEach(tid => { try { clearTimeout(tid); } catch (e) { /* ignore */ } });
+  _archHotTimers.clear();
+}
+
+function _archClearClasses(){
+  if (typeof document === "undefined" || !document || !document.querySelectorAll) return;
+  document.querySelectorAll(".arch .hot, .arch .live, .arch .done, .arch .lx-ae-err").forEach(el => {
+    el.classList.remove("hot", "live", "done", "lx-ae-err");
+  });
+  document.querySelectorAll(".arch-svg, svg.arch").forEach(svg => {
+    svg.classList.remove("is-replaying", "is-error", "is-done", "is-previewing");
+  });
+}
+
+function _archSetStatus(html){
+  if (typeof document === "undefined" || !document || !document.querySelectorAll) return;
+  document.querySelectorAll(".arch-status").forEach(st => {
+    if (st._archHtml !== html){ st.innerHTML = html; st._archHtml = html; }
+  });
+}
+
+// Stop the explicitly labelled preview: clears its timer and visuals. Never
+// touches RUNFLOW.
+function cancelArchPreview(){
+  if (_archPreviewTimer != null){ try { clearTimeout(_archPreviewTimer); } catch (e) { /* ignore */ } }
+  _archPreviewTimer = null;
+  _previewing = false;
+  _archPreviewIdx = 0;
+  _archClearHotTimers();
+  _archClearClasses();
+  _archSetStatus("");
+  _archLastSyncKey = "";
+  _archIdleKey = "";
+  _archIdleActive = false;
+}
+
 function archPreviewPulse(){
-  if (playing) return;
-  evQueue.push(
-    {type: "turn_start"},
-    {type: "gate", decision: "retrieve"},
-    {type: "llm"},
-    {type: "tool"},
-    {type: "turn_end"},
-    {type: "consolidation"},
-  );
+  if (typeof document === "undefined" || !document || _archHidden()) return;
+  const rf = _archRunflow();
+  // Real live work always wins over the demo; never interrupt it or write RUNFLOW.
+  if (rf && rf.active){ cancelArchPreview(); return; }
+  if (_previewing) return;
+  if (typeof document.querySelector !== "function" || !document.querySelector(".arch")) return;
+  _previewing = true;
+  _archPreviewIdx = 0;
+  _archLastSyncKey = "";
+  _archIdleKey = "";
+  _archIdleActive = false;
+  const svg = document.querySelector(".arch");
+  if (svg && svg.classList) svg.classList.add("is-previewing");
+  if (_archCalm()){
+    // Reduced motion: step through synchronously with no timers, then settle.
+    _ARCH_PREVIEW_STEPS.forEach(step => {
+      const spec = STAGE[step.type];
+      if (!spec) return;
+      const zh = _archZh();
+      const labels = zh ? {turn_start:"收到消息", gate:"检索闸门", llm:"智能体推理", tool:"工具执行", turn_end:"回复并写入追踪", consolidation:"整理记忆"} : {};
+      const label = zh ? (labels[step.type] || spec.label) : spec.label;
+      _archSetStatus(_archEsc(label));
+      spec.nodes.forEach(n => document.querySelectorAll(`[data-node="${n}"]`).forEach(el => el.classList.add("hot")));
+      spec.edges.forEach(e => document.querySelectorAll(`[data-edge="${e}"]`).forEach(el => el.classList.add("live")));
+    });
+    _archClearClasses();
+    _archSetStatus("");
+    _previewing = false;
+    _archPreviewIdx = 0;
+    return;
+  }
   playNext();
 }
 
 function playNext(){
-  if (!evQueue.length){
-    playing = false; animating = false;
-    document.querySelectorAll(".arch-status").forEach(st => st.innerHTML = "");
+  if (!_previewing || _archHidden()){ cancelArchPreview(); return; }
+  const rf = _archRunflow();
+  if (rf && rf.active){ cancelArchPreview(); archSyncLive(); return; }
+  if (_archPreviewIdx >= _ARCH_PREVIEW_STEPS.length){
+    _previewing = false;
+    _archPreviewTimer = null;
+    _archPreviewIdx = 0;
+    _archClearClasses();
+    _archSetStatus("");
+    _archLastSyncKey = "";
     return;
   }
-  playing = true; animating = true;
-  animateStage(evQueue.shift());
-  setTimeout(playNext, 620);
+  const step = _ARCH_PREVIEW_STEPS[_archPreviewIdx++];
+  animateStage(Object.assign({}, step));
+  _archPreviewTimer = setTimeout(playNext, 620);
+}
+
+// ---- Live highlighting mapped directly from RUNFLOW.phase -----------------
+// No replay queue, no serial 620ms cadence: each RUNFLOW change is reflected as
+// the current phase (or quiet when idle/done). Read-only observer of RUNFLOW.
+let _archLastSyncKey = "";
+let _archIdleKey = "";
+let _archIdleActive = false;
+
+function _archPhaseOf(rf){
+  if (!rf) return "idle";
+  if (typeof rf.phase === "string" && rf.phase) return rf.phase;
+  if (rf.active) return rf.stage === "tool" ? "acting" : (rf.stage === "llm" ? "reasoning" : "awaiting");
+  return rf.error ? "error" : (rf.ended ? "done" : "idle");
+}
+
+function _archApplyPhase(phase, rf, zh){
+  _archClearClasses();
+  const svg = document.querySelector(".arch");
+  const hot = (n, cls) => document.querySelectorAll(`[data-node="${n}"]`).forEach(el => el.classList.add(cls || "hot"));
+  const liveEdge = e => document.querySelectorAll(`[data-edge="${e}"]`).forEach(el => el.classList.add("live"));
+  const replaying = phase === "replaying";
+  const err = phase === "error";
+  if (svg && svg.classList){
+    if (replaying) svg.classList.add("is-replaying");
+    if (err) svg.classList.add("is-error");
+    if (phase === "done") svg.classList.add("is-done");
+  }
+  let label = "";
+  if (phase === "submitting"){
+    label = zh ? "正在提交" : "Submitting";
+    hot("gateway");
+  } else if (phase === "awaiting"){
+    label = zh ? "已受理，等待首个事件" : "Awaiting first event";
+    hot("gateway"); liveEdge("e-gw-wm");
+  } else if (phase === "reasoning"){
+    const n = rf && rf.inFlight && rf.inFlight.iteration != null ? rf.inFlight.iteration : 1;
+    label = zh ? `模型推理 · 第 ${n} 次` : `Reasoning · call #${n}`;
+    hot("llm"); liveEdge("e-wm-loop");
+  } else if (phase === "streaming"){
+    label = zh ? "流式生成中" : "Streaming reply";
+    hot("reply"); liveEdge("e-reply-gw");
+  } else if (phase === "acting"){
+    const name = (rf && rf.inFlight && rf.inFlight.tool) || "tool";
+    label = zh ? `执行工具 · ${name}` : `Running tool · ${name}`;
+    hot("tools");
+  } else if (replaying){
+    label = zh ? "同步历史记录中" : "Syncing history";
+  } else if (phase === "done"){
+    const ms = rf && rf.latency_ms != null && isFinite(Number(rf.latency_ms)) ? Number(rf.latency_ms) : null;
+    const lat = ms != null ? (ms / 1000).toFixed(1) + "s" : "";
+    label = zh ? (lat ? `已完成 · ${lat}` : "已完成") : (lat ? `Done · ${lat}` : "Done");
+  } else if (err){
+    const stopped = rf && (rf.errorKind === "stopped" || rf.stopped === true || rf.error === "stopped");
+    label = stopped ? (zh ? "已停止" : "Stopped") : (zh ? "出错" : "Error");
+    if (rf && rf.inFlight && rf.inFlight.kind === "tool") hot("tools", "lx-ae-err");
+    else hot("gateway", "lx-ae-err");
+  }
+  const running = phase === "submitting" || phase === "awaiting" || phase === "reasoning"
+    || phase === "streaming" || phase === "acting";
+  _archSetStatus(label ? (running ? '<span class="live-dot"></span>' : "") + _archEsc(label) : "");
+}
+
+// Cheap, memoized sync from RUNFLOW.phase. Callable from pollEvents, a single
+// window event from runflow.js, or a 1s tick; it never schedules its own timer.
+function archSyncLive(){
+  if (_archHidden()) return false;
+  try {
+    const rf = _archRunflow();
+    if (rf && rf.active && _previewing) cancelArchPreview();
+    if (_previewing) return false;
+    if (!document.querySelector || !document.querySelector(".arch")) return false;
+    const phase = _archPhaseOf(rf);
+    if (phase === "idle" && _archIdleActive) return false;
+    const inF = rf && rf.inFlight ? rf.inFlight : null;
+    const zh = _archZh();
+    const key = [phase, rf && rf.active ? 1 : 0, rf && rf.run_id != null ? rf.run_id : "",
+      inF && inF.kind || "", inF && inF.iteration != null ? inF.iteration : "", inF && inF.tool || "",
+      rf && rf.errorKind || "", rf && rf.error || "", rf && rf.replay ? 1 : 0,
+      rf && rf.latency_ms != null ? rf.latency_ms : "", zh ? 1 : 0].join("|");
+    if (key === _archLastSyncKey) return false;
+    _archLastSyncKey = key;
+    _archIdleKey = "";
+    _archIdleActive = false;
+    _archApplyPhase(phase, rf, zh);
+    return true;
+  } catch (e) { return false; }
+}
+
+// /api/events is a static sync for turns from other entry points (CLI, voice,
+// Telegram) when this tab is idle. It never queues an animation or sets a timer.
+function archSyncIdleEvents(events){
+  if (!Array.isArray(events) || !events.length) return false;
+  if (_archHidden() || _previewing) return false;
+  const rf = _archRunflow();
+  if (rf && (rf.active || rf.replay || rf.ended || (rf.phase && rf.phase !== "idle"))) return false;
+  let ev = null;
+  for (let i = events.length - 1; i >= 0; i--){
+    const e = events[i];
+    if (e && (e.type === "turn_end" || e.type === "consolidation") && STAGE[e.type]){ ev = e; break; }
+  }
+  if (!ev || !document.querySelector || !document.querySelector(".arch")) return false;
+  const zh = _archZh();
+    const key = [ev.type, ev.decision || "", ev.ts || "", ev.turn_id || "", zh ? 1 : 0].join("|");
+    if (key === _archIdleKey) return false;
+    _archIdleKey = key;
+    _archIdleActive = true;
+    _archLastSyncKey = "";
+  _archClearClasses();
+  const spec = STAGE[ev.type];
+  spec.nodes.forEach(n => document.querySelectorAll(`[data-node="${n}"]`).forEach(el => el.classList.add("done")));
+  spec.edges.forEach(e => document.querySelectorAll(`[data-edge="${e}"]`).forEach(el => el.classList.add("done")));
+  const labels = zh ? {turn_end: "回复并写入追踪", consolidation: "整理记忆"} : {};
+  const label = zh ? (labels[ev.type] || spec.label) : spec.label;
+  _archSetStatus(_archEsc(label));
+  return true;
 }
 
 async function pollEvents(background = false){
   try {
     const r = await (await fetch("/api/events" + (evCursor == null ? "" : "?cursor=" + evCursor),
       background ? {headers: BG} : undefined)).json();
-    if (evCursor != null && r.events.length){
-      evQueue.push(...r.events);
-      if (!playing) playNext();
+    if (evCursor != null && Array.isArray(r.events) && r.events.length){
+      try { archSyncIdleEvents(r.events); } catch (e) { /* static sync only */ }
     }
     evCursor = r.cursor;
   } catch(e){ /* server busy */ }
+  try { archSyncLive(); } catch (e) { /* phase sync is best-effort */ }
+}
+
+// runflow.js announces phase changes on this one window event; the listener
+// only updates existing diagram classes/text and schedules nothing.
+if (typeof window !== "undefined" && window && typeof window.addEventListener === "function"){
+  try {
+    window.addEventListener("lx-runflow-change", () => {
+      try { archSyncLive(); } catch (e) { /* keep the page alive */ }
+    });
+  } catch (e) { /* listener optional */ }
 }

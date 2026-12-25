@@ -50,6 +50,9 @@ POST_ROUTES = {
     "/api/schedule",
     # Tools page: install/remove a vetted MCP preset (loopback only).
     "/api/mcp",
+    # WP-A workbench: ONE closed-set RPC endpoint for files/git/clues/sidechat
+    # (loopback only, registered in daemon/server.py too).
+    "/api/workbench",
 }
 
 # Paths served on GET, either exactly or as a prefix.

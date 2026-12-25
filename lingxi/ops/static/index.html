@@ -10,7 +10,9 @@
 <link rel="stylesheet" href="/static/design/type.css">
 <link rel="stylesheet" href="/static/design/controls.css">
 <link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/desktop-theme.css"></head><body>
+<link rel="stylesheet" href="/static/desktop-theme.css">
+<link rel="stylesheet" href="/static/chat-experience.css">
+<link rel="stylesheet" href="/static/workbench.css"></head><body>
 <nav id="nav" class="rail">
   <div class="r-top">
     <a class="r-home" href="#chat" title="灵犀 Lingxi"><i class="mark" aria-hidden="true"></i><span
@@ -66,6 +68,7 @@
       <span class="arch-status"></span>
     </div>
     <div class="sesshead">
+      <button type="button" id="lx-wb-toggle" class="lx-wb-toggle" title="Workbench (Ctrl+I)" aria-label="Workbench" aria-expanded="false" aria-controls="lx-workbench"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span class="lx-wb-toggle-lbl">Workbench</span><span id="lx-wb-toggle-badge" class="lx-wb-toggle-badge" hidden></span></button>
       <button id="dock-close" title="Collapse chat">&rsaquo;</button>
     </div>
   </div>
@@ -95,6 +98,18 @@
   </div>
   <div id="lx-chat-telemetry" class="lx-chat-telemetry" aria-label="Session telemetry"></div>
 </aside>
+<div class="resizer lx-wb-resizer" id="wb-resizer" title="Drag to resize workbench" hidden></div>
+<aside id="lx-workbench" class="lx-workbench" aria-label="Workspace workbench" hidden>
+  <header class="lx-wb-head">
+    <div class="lx-wb-tabs" id="lx-wb-tabs" role="tablist" aria-label="Workbench tabs"></div>
+    <div class="lx-wb-actions">
+      <button type="button" class="lx-ws-iconbtn" id="lx-wb-gear" onclick="toggleWorkbenchPrefs(event)" title="Tab settings" aria-label="Tab settings"></button>
+      <button type="button" class="lx-ws-iconbtn" id="lx-wb-close" onclick="toggleWorkbench(false)" title="Hide workbench (Ctrl+I)" aria-label="Hide workbench"></button>
+    </div>
+  </header>
+  <div class="lx-wb-body" id="lx-wb-body" role="tabpanel"></div>
+  <footer class="lx-wb-drawer" id="lx-wb-drawer" hidden></footer>
+</aside>
 <div id="lx-palette" class="lx-pal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Command palette" inert>
   <div class="lx-pal">
     <div class="lx-pal-input-row">
@@ -114,13 +129,17 @@
 <script src="/static/js/i18n.js"></script>
 <script src="/static/js/i18n-zh.js"></script>
 <script src="/static/js/theme.js"></script>
+<script src="/static/js/motion.js"></script>
 <script src="/static/js/ui.js"></script>
 <script src="/static/js/blocks.js"></script>
 <script src="/static/js/memory.js"></script>
 <script src="/static/js/models.js"></script>
 <script src="/static/js/render.js"></script>
+<script src="/static/js/composer-motion.js"></script>
+<script src="/static/js/chat-experience.js"></script>
 <script src="/static/js/runs.js"></script>
 <script src="/static/js/runflow.js"></script>
+<script src="/static/js/tasktop.js"></script>
 <script src="/static/js/contextviz.js"></script>
 <script src="/static/js/diagram.js"></script>
 <script src="/static/js/graph.js"></script>
@@ -132,5 +151,12 @@
 <script src="/static/js/memorychoice.js"></script>
 <script src="/static/js/settings-modal.js"></script>
 <script src="/static/js/dock.js"></script>
+<script src="/static/js/workbench.js"></script>
+<script src="/static/js/workbench-tasks.js"></script>
+<script src="/static/js/workbench-files.js"></script>
+<script src="/static/js/workbench-git.js"></script>
+<script src="/static/js/workbench-clues.js"></script>
+<script src="/static/js/workbench-sidechat.js"></script>
+<script src="/static/js/selection-menu.js"></script>
 <script src="/static/js/palette.js"></script>
 <script src="/static/js/main.js"></script></body></html>

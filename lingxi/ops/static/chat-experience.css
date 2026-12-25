@@ -1,0 +1,881 @@
+/* Lingxi message experience — the chat column and its composer.
+ *
+ * Loaded after desktop-theme.css in the dashboard and after style.css in the
+ * embedded chat, so both surfaces share one message grammar: right-aligned
+ * user bubbles, unboxed assistant prose, a quiet activity rail that folds when
+ * the answer arrives, and a footer that holds actions and provenance.
+ *
+ * Values stay on design tokens (with the pre-desktop fallbacks where the
+ * dashboard-only --lx-* layer does not exist in embed.html).
+ */
+
+/* ── Message column ─────────────────────────────────────────────────────── */
+
+#dock .chatlog {
+  --lx-c-dur-fast: var(--lx-dur-fast, var(--motion-fast));
+  --lx-c-dur-base: var(--lx-dur-base, var(--motion-fast));
+  --lx-c-ease: var(--lx-ease-out, var(--motion-ease));
+  gap: 22px;
+  scroll-behavior: auto;
+}
+
+body.mode-chat #dock .chatlog {
+  padding-top: 28px;
+  padding-bottom: 18px;
+}
+
+.lx-msg {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.lx-msg-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.lx-msg-assistant {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.lx-msg[hidden] { display: none !important; }
+
+#dock .lx-msg-user .bubble,
+.lx-msg-user .bubble {
+  align-self: flex-end;
+  max-width: 80%;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--lx-radius-lg, var(--radius)) var(--lx-radius-sm, var(--radius))
+    var(--lx-radius-lg, var(--radius)) var(--lx-radius-lg, var(--radius));
+  background: var(--surface-raised);
+  color: var(--text-ink);
+  font-family: var(--face-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#dock .lx-msg-user .bubble {
+  background: var(--lx-bg-panel, var(--surface-raised));
+  border-color: var(--lx-border-subtle, var(--rule));
+}
+
+.lx-user-foot,
+.lx-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.lx-user-foot {
+  justify-content: flex-end;
+  width: 100%;
+  padding: 0 3px;
+}
+
+.lx-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 10px;
+  padding: 0 2px;
+}
+
+.lx-foot-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.lx-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.lx-foot-time {
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.lx-copy-btn.btn {
+  height: 24px;
+  padding: 0 7px;
+  border-color: transparent;
+  color: var(--text-faint);
+  font-family: var(--face-sans);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.lx-copy-btn.btn:hover,
+.lx-copy-btn.btn:focus-visible {
+  border-color: var(--rule);
+  background: var(--surface-raised);
+  color: var(--text-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lx-msg .lx-copy-btn {
+    opacity: 0;
+    transition: opacity var(--lx-c-dur-fast) var(--lx-c-ease),
+                color var(--lx-c-dur-fast) var(--lx-c-ease),
+                border-color var(--lx-c-dur-fast) var(--lx-c-ease),
+                background var(--lx-c-dur-fast) var(--lx-c-ease);
+  }
+  .lx-msg:hover .lx-copy-btn,
+  .lx-msg:focus-within .lx-copy-btn {
+    opacity: 1;
+  }
+}
+
+.lx-foot .meta {
+  margin-top: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.lx-foot .receipt {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.lx-foot .receipt-line.btn {
+  width: auto;
+  padding: 0;
+  color: var(--text-faint);
+  font-family: var(--face-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.lx-foot .receipt-line.btn:hover { color: var(--text-muted); }
+
+.lx-foot .receipt-gap { padding: 0 5px; }
+
+.lx-foot .receipt-detail {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface-paper);
+  font-size: 11px;
+}
+
+/* ── Assistant prose: no bubble, no card, just the reply on the page ────── */
+
+.lx-msg-assistant .lx-reply-slot {
+  min-width: 0;
+  padding: 0 2px;
+}
+
+#dock .lx-msg-assistant .lx-prose,
+.lx-msg-assistant .lx-prose {
+  margin-top: 0;
+  color: var(--text-ink);
+  font-family: var(--face-sans);
+  font-size: 14px;
+  line-height: 1.72;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lx-prose .mdp {
+  margin: 0 0 10px;
+}
+
+.lx-prose .mdp:last-child { margin-bottom: 0; }
+
+.lx-prose .mdh {
+  margin: 16px 0 7px;
+  color: var(--text-ink);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.lx-prose .mdh:first-child { margin-top: 0; }
+
+.lx-prose .mdlist {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+.lx-prose .mdlist li { margin: 3px 0; }
+
+.lx-prose strong { font-weight: 500; color: var(--text-ink); }
+
+.lx-prose a { color: var(--accent-fg); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+
+.lx-prose code {
+  padding: 1px 4px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text-ink);
+  font-size: 12px;
+}
+
+.lx-prose .mdcode {
+  margin: 10px 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--lx-radius-md, var(--radius));
+  background: var(--surface-sunk);
+}
+
+.lx-prose .mdcode-head {
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface-raised);
+}
+
+.lx-prose .mdcode-lang {
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--text-faint);
+}
+
+.lx-prose .mdcode-copy.btn {
+  height: 24px;
+  padding: 0 7px;
+  font-family: var(--face-sans);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.lx-prose .mdcode pre {
+  padding: 10px 12px;
+  color: var(--text-ink);
+  font-size: 12px;
+  line-height: 1.62;
+}
+
+.lx-prose .mdtable {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.lx-prose .mdtable th,
+.lx-prose .mdtable td {
+  padding: 6px 9px;
+  border: 1px solid var(--rule);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.lx-prose .mdtable th {
+  background: var(--surface-raised);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.lx-reply-slot .report-card,
+.lx-reply-slot .kept {
+  margin-top: 12px;
+  border-radius: var(--lx-radius-md, var(--radius));
+}
+
+/* ── Discrete turn facts ────────────────────────────────────────────────── */
+
+.lx-msg-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  margin: 0 0 7px;
+}
+
+.lx-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid var(--rule);
+  border-radius: var(--shape-chip, var(--radius));
+  color: var(--text-muted);
+  font-family: var(--face-mono);
+  font-size: 10px;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.lx-tag.is-live {
+  border-color: var(--accent);
+  background: var(--lx-accent-soft, color-mix(in srgb, var(--accent) 11%, transparent));
+  color: var(--accent-fg);
+}
+
+.lx-tag.is-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.lx-tag-reason {
+  color: var(--text-faint);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.lx-plugin-notice { margin-top: 8px; }
+
+/* ── Activity rail: thinking / tools, a line until opened ───────────────── */
+
+.lx-live-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  margin: 0 0 4px;
+  padding: 0 2px;
+  color: var(--text-secondary, var(--text-muted));
+  font-family: var(--face-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.lx-live-row .lx-spark,
+.lx-live-row .lx-live-dot {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.lx-live-dot {
+  display: inline-block;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: lxLivePulse 1.4s ease-in-out infinite;
+}
+
+.lx-live-label {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.lx-live-clock,
+.lx-act-meta {
+  color: var(--text-faint);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lx-live-clock { margin-left: 2px; }
+
+.lx-act {
+  margin: 0 0 8px;
+}
+
+.lx-act-head {
+  display: flex;
+  align-items: center;
+  width: auto;
+  max-width: 100%;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--lx-radius-sm, var(--radius));
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--face-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--lx-c-dur-fast) var(--lx-c-ease),
+              color var(--lx-c-dur-fast) var(--lx-c-ease);
+}
+
+.lx-act-head:hover {
+  background: var(--surface-raised);
+  color: var(--text-ink);
+}
+
+.lx-act-head:focus-visible,
+.lx-step-head:focus-visible,
+.lx-chat-jump:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lx-act-head-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.lx-act-head .lx-spark,
+.lx-act-head .lx-live-dot {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.lx-act-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.lx-act-label {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lx-act:hover .lx-act-label,
+.lx-act.is-live .lx-act-label { color: var(--text-ink); }
+
+.lx-chev {
+  flex: 0 0 auto;
+  margin-left: 1px;
+  color: currentColor;
+  opacity: 0.58;
+  transform: rotate(-90deg);
+  transition: transform var(--lx-c-dur-base) var(--lx-c-ease),
+              opacity var(--lx-c-dur-fast) var(--lx-c-ease);
+}
+
+.lx-fold.is-open > .lx-fold-head .lx-chev {
+  opacity: 0.8;
+  transform: rotate(0deg);
+}
+
+/* Grid rows animate between 0fr and 1fr, so the browser owns the height
+ * measurement and an interrupted toggle retargets from its current height. */
+.lx-fold-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: grid-template-rows var(--lx-c-dur-base) var(--lx-c-ease),
+              opacity var(--lx-c-dur-fast) linear,
+              visibility 0s linear var(--lx-c-dur-base);
+}
+
+.lx-fold.is-open > .lx-fold-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: grid-template-rows var(--lx-c-dur-base) var(--lx-c-ease),
+              opacity var(--lx-c-dur-fast) linear,
+              visibility 0s linear 0s;
+}
+
+.lx-fold-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lx-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 5px 10px;
+  padding: 3px 0 3px 12px;
+  border-left: 1px solid var(--rule);
+}
+
+.lx-step {
+  min-width: 0;
+}
+
+.lx-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--lx-radius-sm, var(--radius));
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--face-sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--lx-c-dur-fast) var(--lx-c-ease),
+              color var(--lx-c-dur-fast) var(--lx-c-ease);
+}
+
+.lx-step-head:hover {
+  background: var(--surface-raised);
+  color: var(--text-ink);
+}
+
+.lx-step-name {
+  flex: 0 0 auto;
+  max-width: 46%;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--face-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lx-step-running .lx-step-name { color: var(--text-ink); }
+
+.lx-step-error .lx-step-name { color: var(--bad); }
+
+.lx-step-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lx-step-duration,
+.lx-step-cost {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-family: var(--face-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lx-step-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.lx-step-dot.is-bad { background: var(--bad); }
+
+.lx-step-denied .lx-step-dot { background: var(--warn); }
+
+.lx-step .lx-spin {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--rule);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: lxSpin 0.9s linear infinite;
+}
+
+.lx-step > .lx-fold-body > .lx-fold-inner {
+  padding: 0 0 5px 17px;
+}
+
+.lx-step-pre {
+  max-height: 230px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--lx-radius-sm, var(--radius));
+  background: var(--surface-sunk);
+  color: var(--text-muted);
+  font-family: var(--face-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Streaming answer cursor: one cell-wide bar at the end of the last block.
+ * It rests at 60% under reduced motion instead of disappearing. */
+.lx-reply.is-streaming > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.02em;
+  margin-left: 3px;
+  border-radius: 1px;
+  background: var(--text-ink);
+  vertical-align: -0.14em;
+  animation: lxStreamCaret 1.2s ease-in-out infinite;
+}
+
+/* ── Arrival motion (new local messages only) ───────────────────────────── */
+
+.lx-msg-enter {
+  animation: lxMsgEnter 280ms var(--lx-c-ease) both;
+}
+
+@keyframes lxMsgEnter {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes lxSpin { to { transform: rotate(360deg); } }
+@keyframes lxLivePulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@keyframes lxStreamCaret {
+  0%, 100% { opacity: 0.4; transform: scaleY(1); }
+  50% { opacity: 0.9; transform: scaleY(1.05); }
+}
+
+/* ── Jump-to-latest pill ────────────────────────────────────────────────── */
+
+.lx-chat-jump {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--lx-border-strong, var(--rule-hard));
+  border-radius: var(--lx-radius-pill, var(--shape-pill, 999px));
+  background: var(--surface-paper);
+  color: var(--text-muted);
+  font-family: var(--face-sans);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 5px);
+  transition: opacity var(--lx-c-dur-fast) var(--lx-c-ease),
+              transform var(--lx-c-dur-fast) var(--lx-c-ease),
+              color var(--lx-c-dur-fast) var(--lx-c-ease),
+              border-color var(--lx-c-dur-fast) var(--lx-c-ease);
+}
+
+.lx-chat-jump.on {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+.lx-chat-jump:hover {
+  border-color: var(--accent);
+  color: var(--text-ink);
+}
+
+.lx-chat-jump svg { display: block; flex-shrink: 0; }
+
+/* ── Composer: custom caret layer ───────────────────────────────────────── */
+
+.lx-input-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.lx-input-wrap.has-lx-caret > textarea {
+  caret-color: transparent;
+}
+
+#dock .chatbar .lx-input-wrap > textarea,
+.lx-input-wrap > textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.lx-native-caret-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.lx-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.lx-caret.is-visible { opacity: 1; }
+
+.lx-caret.is-rest { opacity: 1; }
+
+.lx-caret.is-blinking {
+  animation: lxCaretBlink 1.2s cubic-bezier(0.42, 0, 0.58, 1) infinite;
+}
+
+.lx-caret.is-gliding {
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lx-caret-trail {
+  position: absolute;
+  border-radius: 1px;
+  opacity: 0.6;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.lx-caret-trail.to-right {
+  background: linear-gradient(to right, transparent, var(--accent));
+  transform-origin: right center;
+}
+
+.lx-caret-trail.to-left {
+  background: linear-gradient(to left, transparent, var(--accent));
+  transform-origin: left center;
+}
+
+@keyframes lxCaretBlink {
+  0%, 40% { opacity: 1; }
+  50%, 90% { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+
+/* ── Composer: streaming edge arc ───────────────────────────────────────── */
+
+@property --lx-comp-spin {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+#dock .chatbar.is-streaming::after,
+.chatbar.is-streaming::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--lx-comp-spin),
+    var(--lx-border-default, var(--rule)) 0deg 216deg,
+    color-mix(in srgb, var(--acc) 42%, transparent) 259deg,
+    var(--acc) 288deg,
+    color-mix(in srgb, var(--acc) 42%, transparent) 317deg,
+    var(--lx-border-default, var(--rule)) 360deg
+  );
+  -webkit-mask: linear-gradient(var(--text-ink) 0 0) content-box, linear-gradient(var(--text-ink) 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(var(--text-ink) 0 0) content-box, linear-gradient(var(--text-ink) 0 0);
+  mask-composite: exclude;
+  animation: lxCompArc 3s linear infinite;
+  --acc: var(--accent);
+}
+
+@keyframes lxCompArc {
+  to { --lx-comp-spin: 360deg; }
+}
+
+/* The non-streaming edge must not inherit the animated pseudo. */
+.chatbar:not(.is-streaming)::after { content: none; }
+
+/* ── Compact widths ─────────────────────────────────────────────────────── */
+
+@media (max-width: 560px) {
+  #dock .lx-msg-user .bubble,
+  .lx-msg-user .bubble { max-width: 90%; }
+  .lx-act-meta { display: none; }
+  .lx-step-summary { display: none; }
+  .lx-foot-info { flex-basis: 100%; }
+  .lx-chat-jump { font-size: 11px; }
+}
+
+/* ── Reduced motion: keep the information, drop the movement ────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .lx-msg-enter { animation: none !important; }
+  .lx-caret.is-blinking { animation: none !important; opacity: 1; }
+  .lx-caret.is-gliding { transition: none !important; }
+  .lx-caret-trail { display: none !important; }
+  .lx-fold-body,
+  .lx-chev,
+  .lx-chat-jump,
+  .lx-act-head,
+  .lx-step-head { transition: none !important; }
+  .lx-step .lx-spin { animation: none !important; border-color: var(--rule); border-top-color: var(--accent); }
+  .lx-live-dot { animation: none !important; opacity: 0.8; }
+  .lx-reply.is-streaming > :last-child::after { animation: none !important; opacity: 0.6; }
+  .chatbar.is-streaming::after {
+    animation: none !important;
+    background: var(--accent) !important;
+    opacity: 0.5;
+  }
+}
+
+html[data-motion="reduce"] .lx-msg-enter,
+html[data-motion="reduce"] .lx-caret.is-blinking,
+html[data-motion="reduce"] .lx-step .lx-spin,
+html[data-motion="reduce"] .lx-live-dot,
+html[data-motion="reduce"] .lx-reply.is-streaming > :last-child::after,
+html[data-motion="reduce"] .chatbar.is-streaming::after {
+  animation: none !important;
+}
+
+html[data-motion="reduce"] .lx-fold-body,
+html[data-motion="reduce"] .lx-chev,
+html[data-motion="reduce"] .lx-caret.is-gliding,
+html[data-motion="reduce"] .lx-chat-jump,
+html[data-motion="reduce"] .lx-act-head,
+html[data-motion="reduce"] .lx-step-head {
+  transition: none !important;
+}
+
+html[data-motion="reduce"] .chatbar.is-streaming::after {
+  background: var(--accent) !important;
+  opacity: 0.5;
+}
+
+html[data-motion="reduce"] .lx-caret { opacity: 1; }
+html[data-motion="reduce"] .lx-caret-trail { display: none !important; }

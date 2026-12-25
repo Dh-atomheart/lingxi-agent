@@ -301,7 +301,12 @@ test("contract: llm_start opens a provisional call with context and trimmed work
   assert.equal(rf.active, true);
   assert.equal(rf.stage, "llm");
   assert.equal(rf.run_id, "run-1");
-  assert.deepEqual(rfPlain(rf.inFlight), { kind: "llm", iteration: 1 });
+  assert.equal(rf.inFlight.kind, "llm");
+  assert.equal(rf.inFlight.iteration, 1);
+  assert.equal(rf.inFlight.call_id, "");
+  assert.ok(typeof rf.inFlight.startedAt === "number" && rf.inFlight.startedAt > 0);
+  assert.equal(rf.inFlight.context.chars, 2500);
+  assert.equal(rf.inFlight.context.messages, 3);
   assert.equal(rf.model, "claude-test");
   assert.equal(rf.llms.length, 1);
   const call = rf.llms[0];
@@ -370,7 +375,9 @@ test("contract: llm completion fills the provisional entry, clears in-flight and
   on({ kind: "llm_start", run_id: "run-1", iteration: 2, model: "claude-test", context: { messages: 5, chars: 3350, layers: secondLayers, accounting: "estimated" } });
   assert.equal(h.ctx.__runflow.llms.length, 2);
   assert.equal(h.ctx.__runflow.llms[1].pending, true);
-  assert.deepEqual(rfPlain(h.ctx.__runflow.inFlight), { kind: "llm", iteration: 2 });
+  assert.equal(h.ctx.__runflow.inFlight.kind, "llm");
+  assert.equal(h.ctx.__runflow.inFlight.iteration, 2);
+  assert.equal(h.ctx.__runflow.inFlight.call_id, "");
   on({ kind: "llm", iteration: 2, stop_reason: "end_turn", usage: { in: 1400, out: 30 }, duration_ms: 640, ttft_ms: 90, model: "claude-test" });
   assert.equal(h.ctx.__runflow.llms.length, 2);
   const second = h.ctx.__runflow.llms[1];
@@ -441,7 +448,11 @@ test("contract: tool_start marks a named tool in flight but only a completed too
 
   const rf = h.ctx.__runflow;
   assert.equal(rf.stage, "tool");
-  assert.deepEqual(rfPlain(rf.inFlight), { kind: "tool", tool: "calendar", iteration: 2 });
+  assert.equal(rf.inFlight.kind, "tool");
+  assert.equal(rf.inFlight.tool, "calendar");
+  assert.equal(rf.inFlight.iteration, 2);
+  assert.equal(rf.inFlight.call_id, "");
+  assert.ok(typeof rf.inFlight.startedAt === "number" && rf.inFlight.startedAt > 0);
   assert.equal(rf.tools.length, 0, "a started tool is not a completed tool");
   assert.doesNotMatch(JSON.stringify(rf), /private meeting title|"args"/, "tool arguments are not kept");
   let html = h.ctx.runFlowCard();
@@ -642,4 +653,208 @@ test("contract: events from another run id do not leak, and reset clears a finis
   assert.equal(rf.llms.length, 0);
   assert.equal(rf.tools.length, 0);
   assert.equal(rf.inFlight, null);
+});
+
+// --- WP-B/F: explicit phase state machine, call attribution, motion guards ---
+
+function phaseHarness(options = {}) {
+  const watchers = [];
+  const root = { innerHTML: "" };
+  const counters = { raf: 0, timers: 0 };
+  const clock = options.clock || { now: 1000 };
+  const ctx = {
+    console, Math, Number, String, Object, Array, JSON, Promise,
+    Date: { now: () => clock.now },
+    window: { lingxiDaemonMode: false },
+    turnWatchers: watchers,
+    esc: (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    langZh: () => false,
+    renderMarkdown: (s) => String(s),
+    setTimeout: () => { counters.timers++; return 1; },
+    clearTimeout: () => {},
+    document: {
+      hidden: !!options.hidden,
+      documentElement: { dataset: { motion: options.motion || "" } },
+      body: { classList: { contains: () => false } },
+      addEventListener: () => {},
+      getElementById: (id) => (id === "runflow" ? root : null),
+    },
+  };
+  if (options.withRaf) {
+    ctx.requestAnimationFrame = (fn) => { counters.raf++; return counters.raf; };
+    ctx.cancelAnimationFrame = () => {};
+  }
+  if (options.motionCalm !== undefined) ctx.motionCalm = () => options.motionCalm;
+  if (options.motionHidden !== undefined) ctx.motionHidden = () => options.motionHidden;
+  vm.runInNewContext(source + "\n;globalThis.__runflow = RUNFLOW; globalThis.__phaseLabel = runFlowPhaseLabel; globalThis.__isLive = runFlowIsLive; globalThis.__setReplay = runFlowSetReplay; globalThis.__await = runFlowAwaiting; globalThis.__setRunId = runFlowSetRunId;", ctx, { filename: "runflow.js" });
+  return { ctx, watchers, root, counters, clock };
+}
+
+test("phase: submitting -> awaiting -> reasoning -> streaming -> acting -> done only on real events", () => {
+  const clock = { now: 1000 };
+  const h = phaseHarness({ clock });
+  const rf = h.ctx.__runflow;
+  h.ctx.runFlowBegin("hello", "dashboard");
+  assert.equal(rf.phase, "submitting");
+  assert.equal(rf.livePhase, "submitting");
+  assert.equal(rf.lastEventAt, 0);
+  const seen = [rf.phase];
+  const on = h.watchers[0];
+
+  clock.now = 1100;
+  on({ kind: "gate", decision: "retrieve" });
+  seen.push(rf.phase);
+  assert.equal(rf.phase, "awaiting");
+  assert.equal(rf.lastEventAt, 1100);
+
+  clock.now = 1200;
+  on({
+    kind: "llm_start", run_id: "run-1", iteration: 1, call_id: "call-llm-1", model: "m1",
+    context: {
+      messages: 2, chars: 1800, accounting: "estimated", unit: "chars",
+      layers: { system: 800, tools: 400, memory: 100, results: 200, chat: 300 },
+      layers_total_chars: 1800, window: 100000, window_source: "registry",
+    },
+  });
+  seen.push(rf.phase);
+  assert.equal(rf.phase, "reasoning");
+  assert.equal(rf.lastEventAt, 1200);
+  assert.equal(rf.inFlight.kind, "llm");
+  assert.equal(rf.inFlight.iteration, 1);
+  assert.equal(rf.inFlight.call_id, "call-llm-1");
+  assert.equal(rf.inFlight.startedAt, 1200);
+  assert.equal(rf.inFlight.context.chars, 1800);
+  assert.equal(rf.inFlight.context.unit, "chars");
+  assert.equal(rf.inFlight.context.layers_total_chars, 1800);
+  assert.deepEqual(rfPlain(rf.inFlight.context.layers), { system: 800, tools: 400, memory: 100, results: 200, chat: 300 });
+  assert.equal(rf.llms[0].call_id, "call-llm-1");
+  assert.equal(rf.llms[0].context.chars, 1800);
+  assert.equal(rf.llms[0].context_window, 100000);
+  assert.match(h.ctx.__phaseLabel(), /Reasoning · call #1/);
+
+  clock.now = 1300;
+  on({ kind: "text", delta: "Hi" });
+  seen.push(rf.phase);
+  assert.equal(rf.phase, "streaming");
+  assert.equal(rf.lastEventAt, 1300);
+  assert.match(h.ctx.__phaseLabel(), /Streaming reply/);
+
+  clock.now = 1400;
+  on({ kind: "tool_start", tool: "calendar", call_id: "call-tool-1", iteration: 1 });
+  seen.push(rf.phase);
+  assert.equal(rf.phase, "acting");
+  assert.equal(rf.lastEventAt, 1400);
+  assert.equal(rf.inFlight.kind, "tool");
+  assert.equal(rf.inFlight.tool, "calendar");
+  assert.equal(rf.inFlight.call_id, "call-tool-1");
+  assert.equal(rf.inFlight.iteration, 1);
+  assert.equal(rf.inFlight.startedAt, 1400);
+  assert.match(h.ctx.__phaseLabel(), /Running tool · calendar/);
+
+  // A tool without structured status completes as ok and returns to awaiting.
+  clock.now = 1500;
+  on({ kind: "tool", tool: "calendar", call_id: "call-tool-1", status: "ok", duration_ms: 12, output: "ok" });
+  assert.equal(rf.phase, "awaiting");
+  assert.equal(rf.tools[0].call_id, "call-tool-1");
+  assert.equal(rf.inFlight, null);
+
+  clock.now = 1600;
+  on({ kind: "done", reply: "Finished.", latency_ms: 1200, model: "m1" });
+  seen.push(rf.phase);
+  assert.deepEqual(seen, ["submitting", "awaiting", "reasoning", "streaming", "acting", "done"]);
+  assert.equal(rf.active, false);
+  assert.equal(rf.lastEventAt, 1600);
+  const html = h.ctx.runFlowCard();
+  assert.match(html, /data-phase="done"/);
+  assert.doesNotMatch(html, /data-phase="idle"/);
+  assert.equal(h.ctx.__phaseLabel(), "Done · 1.2s");
+  assert.equal(h.ctx.__isLive(), false);
+
+  // Late events cannot move the phase or freshness timestamp after done.
+  clock.now = 9999;
+  on({ kind: "text", delta: "late" });
+  assert.equal(rf.phase, "done");
+  assert.equal(rf.lastEventAt, 1600);
+});
+
+test("phase: seeded run id starts awaiting; replaying is visibly syncing, never Live", () => {
+  const h = phaseHarness();
+  const rf = h.ctx.__runflow;
+  h.ctx.runFlowBegin("resume", "daemon", "run-seed");
+  assert.equal(rf.phase, "awaiting");
+  assert.equal(rf.run_id, "run-seed");
+  const on = h.watchers[0];
+  on({ kind: "llm_start", iteration: 1, call_id: "c1", context: { messages: 1, chars: 100, layers: { system: 100 } } });
+  assert.equal(rf.phase, "reasoning");
+  h.ctx.__setReplay(true);
+  assert.equal(rf.phase, "replaying");
+  assert.equal(h.ctx.__isLive(), false);
+  const replayHtml = h.ctx.runFlowCard();
+  assert.match(replayHtml, /Syncing history/);
+  assert.doesNotMatch(replayHtml, /Live run flow/);
+  assert.doesNotMatch(replayHtml, /rf-live/);
+  assert.doesNotMatch(h.ctx.__phaseLabel(), /Live|Idle/);
+  h.ctx.__setReplay(false);
+  assert.equal(rf.phase, "reasoning", "after replay catches up the real in-flight phase resumes");
+  assert.equal(h.ctx.__isLive(), true);
+  assert.match(h.ctx.runFlowCard(), /Live run flow/);
+});
+
+test("motion: hidden or calm runflow schedules zero rAF/setTimeout and hidden does no DOM work", () => {
+  const hidden = phaseHarness({ hidden: true, withRaf: true });
+  hidden.ctx.runFlowBegin("hidden", "dashboard");
+  hidden.watchers[0]({ kind: "llm_start", iteration: 1, call_id: "c1", context: { messages: 1, chars: 10 } });
+  hidden.watchers[0]({ kind: "text", delta: "a" });
+  hidden.watchers[0]({ kind: "done", reply: "a" });
+  assert.equal(hidden.counters.raf, 0, "document.hidden never requests an animation frame");
+  assert.equal(hidden.counters.timers, 0);
+  assert.equal(hidden.root.innerHTML, "", "hidden page performs no DOM patch");
+  hidden.ctx.document.hidden = false;
+  hidden.ctx.runFlowRefresh();
+  assert.equal(hidden.counters.raf, 0, "reconcile after unhide commits synchronously without rAF");
+  assert.equal(hidden.counters.timers, 0);
+  assert.match(hidden.root.innerHTML, /data-phase="done"/, "one reconcile reaches the latest state");
+
+  const calm = phaseHarness({ withRaf: true, motionCalm: true });
+  calm.ctx.runFlowBegin("calm", "dashboard");
+  calm.watchers[0]({ kind: "llm_start", iteration: 1, call_id: "c1", context: { messages: 1, chars: 10 } });
+  calm.watchers[0]({ kind: "text", delta: "x" });
+  calm.watchers[0]({ kind: "done", reply: "x" });
+  assert.equal(calm.counters.raf, 0, "calm mode lands synchronously without rAF");
+  assert.equal(calm.counters.timers, 0);
+  assert.match(calm.root.innerHTML, /data-phase="done"/);
+
+  // Normal motion schedules via rAF (proving the spy would have seen it).
+  const live = phaseHarness({ withRaf: true });
+  live.ctx.runFlowBegin("motion", "dashboard");
+  assert.equal(live.counters.raf, 1, "visible non-calm updates coalesce into one rAF");
+  assert.equal(live.root.innerHTML, "");
+  live.watchers[0]({ kind: "text", delta: "x" });
+  assert.equal(live.counters.raf, 1, "a pending frame is not duplicated");
+  assert.equal(live.counters.timers, 0);
+});
+
+test("tool: structured status, denied and error win over output text", () => {
+  const h = contractHarness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("tools", "dashboard");
+  const cases = [
+    [{ kind: "tool", tool: "a", status: "error", output: "friendly text", duration_ms: 7, call_id: "c1" }, "error"],
+    [{ kind: "tool", tool: "b", status: "denied", output: "fine", call_id: "c2" }, "denied"],
+    [{ kind: "tool", tool: "c", error: "boom", output: "almost ok", call_id: "c3" }, "error"],
+    [{ kind: "tool", tool: "d", timed_out: true, output: "still ok text", call_id: "c4" }, "error"],
+    [{ kind: "tool", tool: "e", status: "ok", output: "Error: only text", call_id: "c5" }, "ok"],
+    [{ kind: "tool", tool: "f", output: "Error: fallback text", call_id: "c6" }, "error"],
+  ];
+  for (const [ev] of cases) {
+    on({ kind: "tool_start", tool: ev.tool, call_id: ev.call_id, iteration: 1 });
+    on(ev);
+  }
+  const rf = h.ctx.__runflow;
+  assert.deepEqual(Array.from(rf.tools, (t) => t.status), cases.map(([, status]) => status));
+  assert.deepEqual(Array.from(rf.tools, (t) => t.call_id), ["c1", "c2", "c3", "c4", "c5", "c6"]);
+  assert.equal(rf.phase, "error", "a structured tool error leaves the visible phase in error");
+  on({ kind: "done", reply: "ok", latency_ms: 50 });
+  assert.equal(rf.phase, "done");
+  assert.match(h.ctx.runFlowCard(), /6 tool call\(s\) · f · 5 failed\/denied/);
 });

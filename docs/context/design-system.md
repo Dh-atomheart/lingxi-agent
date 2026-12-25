@@ -17,6 +17,15 @@ this file before changing how anything looks.
   `style.css`. It defines the high-contrast neutral `--lx-*` tokens and the
   chat-first, palette, inspector and observability styles. New redesign values
   belong here, never in the copied `tokens.css`/`controls.css` files.
+- `chat-experience.css` is loaded after `desktop-theme.css` (and after
+  `style.css` in `embed.html`) and styles the message column and composer on
+  both surfaces. It uses the same design tokens with pre-desktop fallbacks and
+  contains no colours or shadows outside those tokens.
+- `workbench.css` loads last in the dashboard and owns the right-hand
+  Workbench frame: full-height tab surfaces, compact Tasks/Clues/Side Chat
+  layouts, the single-pane Files explorer/preview flow, Source Control rows
+  and graph overlay. It uses the `--lx-*`/fallback tokens, adds no shadows and
+  collapses to icon-only tabs when the panel is narrower than 405px.
 - **To get a new token, colour or primitive, open an issue** that describes
   the screen that needs it. A maintainer changes the master and syncs it. A PR
   that edits the copied files is declined.

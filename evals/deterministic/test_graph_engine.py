@@ -175,13 +175,74 @@ def test_observer_event_sequence_and_payload_schemas():
     assert kinds[0] == "graph_start" and kinds[-1] == "graph_end"
     assert kinds == ["graph_start", "node_start", "node_end", "route",
                      "node_start", "node_end", "graph_end"]
-    schemas = {"graph_start": {"workflow", "nodes"},
-               "node_start": {"workflow", "node", "visit"},
-               "node_end": {"workflow", "node", "ms", "keys", "error"},
+    schemas = {"graph_start": {"workflow", "nodes", "run_id"},
+               "node_start": {"workflow", "node", "visit", "wave"},
+               "node_end": {"workflow", "node", "visit", "wave", "ms", "keys", "error"},
                "route": {"workflow", "router", "target", "reason"},
-               "graph_end": {"workflow", "ms", "steps", "path", "error"}}
+               "graph_end": {"workflow", "ms", "steps", "path", "error", "run_id"}}
     for kind, ev in events:
-        assert schemas[kind] <= set(ev), f"{kind} missing {schemas[kind] - set(ev)}"
+        assert set(ev) == schemas[kind], (
+            f"{kind} payload keys drifted: extra={set(ev) - schemas[kind]} "
+            f"missing={schemas[kind] - set(ev)}")
+
+
+def test_graph_run_id_is_stable_within_a_run_and_new_each_run():
+    events, observer = collect_events()
+    run_graph(linear_graph(), {}, observer=observer)
+    ids = {ev["run_id"] for _kind, ev in events if "run_id" in ev}
+    assert len(ids) == 1, f"one run must share one run_id, got {ids}"
+    run_id = next(iter(ids))
+    assert len(run_id) == 12 and all(c in "0123456789abcdef" for c in run_id)
+    assert dict(events)["graph_start"]["run_id"] == run_id
+    assert dict(events)["graph_end"]["run_id"] == run_id
+
+    again, observer2 = collect_events()
+    run_graph(linear_graph(), {}, observer=observer2)
+    assert dict(again)["graph_start"]["run_id"] != run_id
+    assert dict(again)["graph_end"]["run_id"] == dict(again)["graph_start"]["run_id"]
+
+
+def test_parallel_wave_numbering_and_inner_node_scope():
+    """Nodes sharing a wave carry the same incrementing `wave`; inner agent_node
+    events are tagged with their containing workflow node and run id."""
+    g = Graph("scoped")
+
+    def agent_like(state):
+        notify = state["_notify"]
+        notify("llm_start", {"iteration": 1, "context": {"chars": 10}})
+        notify("llm", {"iteration": 1})
+        return {"inner": True}
+
+    g.add_node(Node("left", agent_like))
+    g.add_node(Node("right", lambda s: {"right": True}))
+    g.add_node(Node("join", lambda s: {"joined": True}))
+    g.add_edge(START, "left")
+    g.add_edge(START, "right")
+    g.add_edge("left", "join")
+    g.add_edge("right", "join")
+    g.add_edge("join", END)
+    events, observer = collect_events()
+    run_graph(g, {}, observer=observer)
+    starts = [(ev["node"], ev["wave"], ev["visit"]) for kind, ev in events if kind == "node_start"]
+    ends = [(ev["node"], ev["wave"], ev["visit"]) for kind, ev in events if kind == "node_end"]
+    assert ("left", 0, 1) in starts and ("right", 0, 1) in starts
+    assert ("join", 1, 1) in starts
+    assert ends == starts, "node_end repeats the start's visit and wave"
+    run_id = dict(events)["graph_start"]["run_id"]
+    assert dict(events)["graph_end"]["run_id"] == run_id
+
+    # The nested observer inside a graph node stamps node + workflow_run_id on
+    # inner loop events without changing the outer engine events.
+    scoped: list[tuple[str, dict]] = []
+    g2 = Graph("inner")
+    g2.add_node(Node("agent", lambda s: (s["_notify"]("llm_start", {"iteration": 1}), {"ok": 1})[1]))
+    g2.add_edge(START, "agent")
+    g2.add_edge("agent", END)
+    run_graph(g2, {}, observer=lambda kind, ev: scoped.append((kind, ev)))
+    inner_ev = next(ev for kind, ev in scoped if kind == "llm_start")
+    assert inner_ev["node"] == "agent"
+    assert inner_ev["workflow_run_id"] == dict(scoped)["graph_start"]["run_id"]
+    assert scoped[0][0] == "graph_start"
 
 
 def test_describe_reports_every_node_and_edge():

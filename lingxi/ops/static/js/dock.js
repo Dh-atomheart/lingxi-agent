@@ -24,6 +24,7 @@ function newChat(){
     if (r && r.session_id){
       SESSION = r.session_id;
       if (typeof D !== "undefined" && D) D.current_session = r.session_id;
+      if (typeof D !== "undefined" && D) D.session_usage = r.telemetry || null;
       // A new thread starts with a clean live-flow card. Without this a just
       // finished turn's tokens, tools and reply stayed attached to the next
       // chat, and switching threads showed the previous thread's metrics.
@@ -49,6 +50,7 @@ function newChat(){
 async function loadThreadInto(id, {mode = "history", setSession = false, guard = false, background = false} = {}){
   const r = await postJSON("/api/session", {action: mode, id}, background ? BG : {});
   if (!r.ok) return null;
+  if (r.telemetry && typeof D !== "undefined" && D) D.session_usage = r.telemetry;
   const fresh = (r.history || []).map(histItem);
   if (guard && fresh.length === CHAT.length) return fresh;   // unchanged -> skip repaint
   if (setSession) {

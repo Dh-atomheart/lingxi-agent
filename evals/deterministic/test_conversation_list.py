@@ -53,6 +53,17 @@ def test_list_answers_id_title_last_at_and_count(home):
     assert first["last_at"]
 
 
+def test_side_chat_sessions_stay_out_of_main_history(home):
+    """Side chats are local scratch threads; their side:<parent>:<id> rows use
+    chat_log but must not leak into the main conversation picker or All."""
+    _seed(home, "side:s-20261003-091500:abc", ("user", "side question"),
+          ("assistant", "side answer"))
+    listed = {c["id"] for c in dashboard.session_list(home.conn)}
+    assert "side:s-20261003-091500:abc" not in listed
+    all_rows = dashboard._thread_history(home.conn, "__all__")
+    assert "side question" not in [row["content"] for row in all_rows]
+
+
 @pytest.fixture
 def server(home):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)

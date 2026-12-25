@@ -1235,6 +1235,23 @@ function connectionModalKeydown(event){
   if (event.key === "Escape") closeConnectionModal();
 }
 
+// Overview's run summary shares the single renderers: TaskTop's ordered
+// RunLine when tasktop.js is loaded, else the hero flow card from
+// contextviz.js. The old standalone run-flow markup is no longer duplicated.
+function overviewRunStepsCard(){
+  const zh = typeof langZh === "function" && langZh();
+  const title = `<div class="lx-sec-head"><h2>${zh ? "运行步骤" : "Run steps"}</h2></div>`;
+  if (typeof runLineHtml === "function" && typeof RUNFLOW !== "undefined" && RUNFLOW){
+    try {
+      return `${title}<section class="lx-overview-tasktop" id="lx-overview-tasktop" aria-label="${zh ? "运行步骤流" : "Run line"}">${runLineHtml(RUNFLOW)}</section>`;
+    } catch (e) { /* fall through to the shared hero card */ }
+  }
+  if (typeof lxHeroFlowInner === "function"){
+    return `${title}<div class="lx-hero-card lx-overview-flow" id="lx-overview-flow">${lxHeroFlowInner()}</div>`;
+  }
+  return "";
+}
+
 const VIEWS = {
   models(d){
     // Provider card grid (logo / status dot / edit / enable-disable). Editing
@@ -1291,8 +1308,19 @@ const VIEWS = {
     const zh = typeof langZh === "function" && langZh();
     const s = d.stats;
     const u = d.usage || {total_cost:0};
+    const hasBilled = Number(u.billed_calls) > 0;
+    const hasAllowance = Number(u.allowance_calls) > 0;
+    const spendSub = hasAllowance
+      ? (zh ? `额度 ${money(u.total_allowance || 0)} · 实扣 ${money(u.total_billed || 0)}`
+            : `allowance ${money(u.total_allowance || 0)} · billed ${money(u.total_billed || 0)}`)
+      : (hasBilled
+        ? (zh ? `实扣 ${money(u.total_billed || 0)} · 标价 ${money(u.total_cost || 0)}`
+              : `billed ${money(u.total_billed || 0)} · list ${money(u.total_cost || 0)}`)
+        : (u.cache_hit_pct != null
+          ? (zh ? `缓存命中 ${u.cache_hit_pct}% · 按标价估算` : `cache ${u.cache_hit_pct}% hit · list estimate`)
+          : (zh ? "全部时间 · 按标价估算" : "all-time · list estimate")));
     return `${memoryChoiceCard(d)}${uiStatBand([
-        {label: zh ? "累计花费" : "spent", value:money(u.total_cost), sub: zh ? "全部时间" : "all-time", tone:"ok"},
+        {label: zh ? "累计开销（标价）" : "spent (list)", value:money(u.total_cost), sub:spendSub, tone:"ok"},
         {label: zh ? "平均耗时" : "avg turn", value:secs(s.latency_avg)},
         {label: zh ? "总轮次" : "turns", value:s.turns},
         {label: zh ? "工具调用" : "tool calls", value:s.tool_calls},
@@ -1303,7 +1331,7 @@ const VIEWS = {
       <h2>${zh ? "交互式系统架构图 — 点击任意节点跳转或查看实时状态" : "Interactive architecture — click any node"} <span class="arch-status"></span></h2>
     </div>
     ${archSVG(d)}
-    ${runFlowCard()}
+    ${overviewRunStepsCard()}
     <div class="lx-sec-head"><h2>${zh ? "检索闸门 — 核心记忆路由决策" : "Retrieval gate — the hero decision"}</h2></div>
     ${gateSplit(s)}
     <div class="lx-sec-head"><h2>${zh ? "工作流图 — 结构化任务路由" : "Graph workflows — when a turn needs shape"}</h2></div>
@@ -1342,6 +1370,10 @@ const VIEWS = {
         ? `当前每轮均运行经典主循环。可在设置中心的「行为与工作流」开启，或设置 <code>LINGXI_GRAPH_WORKFLOWS=1</code>。`
         : `every turn currently runs the classic loop. Enable it in Behaviour settings or set <code>LINGXI_GRAPH_WORKFLOWS=1</code>.`}`,
         uiButton(zh ? "前往设置" : "Open Settings", {level: "secondary", size: "sm", onclick: "openSettingsModal('behaviour')"}));
+    if (typeof graphTopCard === "function"){
+      h += `<div class="lx-sec-head"><h2>${zh ? "实时任务拓扑" : "Live task topology"} <span class="meta">${zh ? "图 / 树 · 可折叠已结算分支" : "Graph / Tree · fold settled branches"}</span></h2></div>`;
+      h += graphTopCard();
+    }
     const NOTE = {
       triage: zh
         ? `<b>每条消息都会自动运行。</b> 受 graph-workflows 开关控制。

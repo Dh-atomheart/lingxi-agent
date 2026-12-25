@@ -28,6 +28,7 @@ from typing import Any
 
 import anthropic
 
+from lingxi.loop.usage import normalize_usage
 from lingxi.tools.registry import Attachment, ToolOutput, ToolRegistry
 
 # Observers let the gateway show tool calls live and let ops/tracing record
@@ -150,9 +151,14 @@ def _tool_result_block(call_id: str, text: str, images: list[Attachment]) -> dic
 
 
 def _measure_context(system: str, messages: list[dict], tool_schemas: list | None = None,
-                     memory_chars: int | None = None) -> dict:
+                     memory_chars: int | None = None, *,
+                     model_window: int | None = None,
+                     window_source: str | None = None) -> dict:
     """Measure sent context size and coarse char layers honestly (pre-call estimate).
-    Preserves the exact `messages` and `chars` formula pinned by timing evals."""
+    Preserves the exact `messages` and `chars` formula pinned by timing evals.
+    `layers` and `chars` are characters (`unit: chars`), never tokens. `window`
+    is filled only from an explicit model registry/provider declaration; an
+    unknown model stays None (never a guessed default)."""
     sent_messages = len(messages)
     results_chars = 0
     chat_chars = 0
@@ -174,22 +180,65 @@ def _measure_context(system: str, messages: list[dict], tool_schemas: list | Non
     mem_chars = min(len(system), mem_chars + max(0, memory_chars or 0))
     sys_chars = len(system) - mem_chars
     tools_chars = len(json.dumps(tool_schemas, ensure_ascii=False, default=str)) if tool_schemas else 0
+    layers = {
+        "system": sys_chars,
+        "tools": tools_chars,
+        "memory": mem_chars,
+        "results": results_chars,
+        "chat": chat_chars,
+    }
+    explicit = (isinstance(model_window, int) and not isinstance(model_window, bool)
+                and model_window > 0)
+    window = model_window if explicit else None
+    if window is not None:
+        source = window_source if window_source in ("registry", "provider") else "provider"
+    else:
+        source = None
     return {
         "messages": sent_messages,
         "chars": len(system) + msg_total,
-        "layers": {
-            "system": sys_chars,
-            "tools": tools_chars,
-            "memory": mem_chars,
-            "results": results_chars,
-            "chat": chat_chars,
-        },
+        "layers": layers,
         "accounting": "estimated",
+        "unit": "chars",
+        "layers_total_chars": sum(layers.values()),
+        "window": window,
+        "window_source": source,
     }
 
 
-def _trim_with_diff(trim: Callable[..., None], messages: list[dict]) -> list[dict]:
-    """Run `trim(messages)` and report actual cuts, never inventing events."""
+def _registry_window_for(model: str) -> int | None:
+    """The explicit context window: a providers.toml `context_window` row, or a
+    value learned from the provider's own catalog / an official price table.
+    No declaration means None — provider windows are never guessed here."""
+    if not model:
+        return None
+    try:
+        from lingxi.loop.models import REGISTRY
+    except Exception:
+        return None
+    for row in REGISTRY.values():
+        window = row.get("context_window") if isinstance(row, dict) else None
+        if not (isinstance(window, int) and not isinstance(window, bool) and window > 0):
+            continue
+        names = {row.get(key) for key in ("model", "small_model", "flagship", "fast")}
+        if model in names:
+            return window
+    try:
+        from lingxi.ops.pricing import context_window_for
+
+        learned = context_window_for(model)
+        if learned is not None:
+            return learned
+    except Exception:
+        pass
+    return None
+
+
+def _trim_with_diff(trim: Callable[..., None], messages: list[dict],
+                    iteration: int | None = None) -> list[dict]:
+    """Run `trim(messages)` and report actual cuts, never inventing events.
+    Every record names the message body as its target (never all context or
+    tokens), its saved char count, and the iteration that trimmed it."""
     records: list[dict] = []
     before = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
     try:
@@ -201,7 +250,35 @@ def _trim_with_diff(trim: Callable[..., None], messages: list[dict]) -> list[dic
     after = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
     if not records and after < before:
         records.append({"reason": "trim", "before_chars": before, "after_chars": after})
+    for record in records:
+        record.setdefault("target", "messages")
+        if not isinstance(record.get("saved_chars"), int):
+            b, a = record.get("before_chars"), record.get("after_chars")
+            record["saved_chars"] = max(0, b - a) if isinstance(b, int) and isinstance(a, int) else 0
+        if iteration is not None and record.get("iteration") is None:
+            record["iteration"] = iteration
     return records
+
+
+class _ToolScopedObserver:
+    """`notify` seen by one running tool: binds its parent call and iteration.
+
+    Tools such as delegate_task emit subagent_start/subagent_end without
+    knowing the outer tool_use id. This wrapper stamps every event emitted
+    during the call, and exposes the binding as attributes for tools that
+    want to name it directly."""
+
+    def __init__(self, notify: Observer, call_id: str, iteration: int) -> None:
+        self._notify = notify
+        self.parent_call_id = call_id
+        self.iteration = iteration
+
+    def __call__(self, kind: str, event: LoopEvent) -> None:
+        if isinstance(event, dict):
+            event = {**event}
+            event.setdefault("parent_call_id", self.parent_call_id)
+            event.setdefault("iteration", self.iteration)
+        self._notify(kind, event)
 
 
 def run_loop(
@@ -217,6 +294,8 @@ def run_loop(
     trim: Callable[..., None] | None = None,
     before_tool: Callable[[str, dict], tuple[str | None, str]] | None = None,
     memory_chars: int | None = None,
+    model_window: int | None = None,
+    window_source: str | None = None,
 ) -> LoopResult:
     """Run one agent turn. `messages` is mutated in place — after the call it
     contains the full working memory of the turn (assistant thoughts, tool
@@ -242,15 +321,20 @@ def run_loop(
     notify = observer or (lambda kind, ev: None)
     result = LoopResult(reply="")
     can_stream = stream and hasattr(client.messages, "stream")
+    if model_window is None:
+        declared = _registry_window_for(model)
+        if declared is not None:
+            model_window, window_source = declared, "registry"
 
     for iteration in range(1, max_iterations + 1):
         result.iterations = iteration
         trim_records: list[dict] = []
         if trim is not None and iteration > 1:
-            trim_records = _trim_with_diff(trim, messages)
+            trim_records = _trim_with_diff(trim, messages, iteration)
 
         tool_schemas = tools.schemas()
-        ctx = _measure_context(system, messages, tool_schemas, memory_chars=memory_chars)
+        ctx = _measure_context(system, messages, tool_schemas, memory_chars=memory_chars,
+                               model_window=model_window, window_source=window_source)
         start_ev: dict = {"iteration": iteration, "kind": "loop", "model": model, "context": ctx}
         if trim_records:
             start_ev["trimmed"] = trim_records
@@ -288,7 +372,7 @@ def run_loop(
             )
         llm_done = time.perf_counter()
         llm_ev: dict = {"iteration": iteration, "stop_reason": response.stop_reason,
-                        "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
+                        "usage": normalize_usage(getattr(response, "usage", None)),
                         "duration_ms": int((llm_done - llm_started) * 1000),
                         "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
                         "context": ctx}
@@ -318,7 +402,9 @@ def run_loop(
             if deny is not None:
                 output = f"A plugin hook stopped this call before it ran: {deny}"
             else:
-                produced = tools.execute(call.name, call.input, notify=notify)
+                produced = tools.execute(
+                    call.name, call.input,
+                    notify=_ToolScopedObserver(notify, call.id, iteration))
                 output = produced.text
                 if extra:
                     output = f"{output}\n\n{extra}"
@@ -338,23 +424,26 @@ def run_loop(
     # rather than throwing it away. If that call fails, say so the old way.
     result.limit_reached = True
     result.reply = _final_answer(client, model, system, messages, tools, max_tokens,
-                                 notify, trim, max_iterations + 1, memory_chars) or LIMIT_REPLY
+                                 notify, trim, max_iterations + 1, memory_chars,
+                                 model_window, window_source) or LIMIT_REPLY
     return result
 
 
 def _final_answer(client, model: str, system: str, messages: list[dict], tools: ToolRegistry,
                   max_tokens: int, notify: Observer, trim, iteration: int,
-                  memory_chars: int | None = None) -> str:
+                  memory_chars: int | None = None, model_window: int | None = None,
+                  window_source: str | None = None) -> str:
     """The one tools-off call after max_iterations: its text, or "" when it
     failed or wrote none. The tool definitions are still sent, because
     Anthropic refuses a history with tool_use blocks and no tools; tool_choice
     "none" is what stops the model calling one."""
     trim_records: list[dict] = []
     if trim is not None:
-        trim_records = _trim_with_diff(trim, messages)
+        trim_records = _trim_with_diff(trim, messages, iteration)
     final_system = f"{system}\n\n{LIMIT_NOTE}"
     tool_schemas = tools.schemas()
-    ctx = _measure_context(final_system, messages, tool_schemas, memory_chars=memory_chars)
+    ctx = _measure_context(final_system, messages, tool_schemas, memory_chars=memory_chars,
+                           model_window=model_window, window_source=window_source)
     start_ev: dict = {"iteration": iteration, "kind": "final", "model": model, "context": ctx}
     if trim_records:
         start_ev["trimmed"] = trim_records
@@ -371,7 +460,7 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     # and the receipt counts it apart; final_answer is the flag to look for
     final_ev: dict = {"iteration": iteration, "kind": "final", "final_answer": True,
                       "stop_reason": response.stop_reason,
-                      "usage": {"in": response.usage.input_tokens, "out": response.usage.output_tokens},
+                      "usage": normalize_usage(getattr(response, "usage", None)),
                       "duration_ms": int((time.perf_counter() - started) * 1000),
                       "ttft_ms": None,
                       "context": ctx}

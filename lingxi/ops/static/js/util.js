@@ -110,8 +110,10 @@ const reveal = (path, label) => uiButton(esc(label), {level: "tertiary", size: "
 // --- memory CRUD (dashboard side). `editing` pauses the 5s rebuild so an
 // in-progress edit isn't wiped (same idea as the animation guard).
 let editing = false;
-async function postJSON(url, body, headers = {}){
-  const res = await fetch(url,{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
+async function postJSON(url, body, headers = {}, signal = undefined){
+  const init = {method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body)};
+  if (signal) init.signal = signal;
+  const res = await fetch(url, init);
   noteStatus(res.status);
   const out = await res.json();
   // User-correctable server errors are shown in toasts/alerts: localize the

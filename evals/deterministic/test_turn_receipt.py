@@ -85,11 +85,16 @@ EVENTS = [
         {"subject": "Dorian", "content": "Dorian prices below Mem0.", "project": None,
          "memory_id": "mem-b", "sent": True}]}),
 ]
-# 12,000 in and 1,850 out on Sonnet at $3/$15, 410 in and 52 out on Haiku at $1/$5
-MODEL_USD = 0.06442
+# 12,000 in and 1,850 out on Sonnet at $2/$10 (current list), 410 in and 52 out
+# on Haiku at $1/$5
+MODEL_USD = 0.04317
 EXPECTED = {
     "turn_id": "t_7f3a",
-    "model": {"id": SONNET, "in": 12410, "out": 1902, "usd": MODEL_USD, "estimate": True,
+    "model": {"id": SONNET, "in": 12410, "out": 1902,
+              "cache_read": None, "cache_write": None, "reasoning": None,
+              "usd": MODEL_USD, "estimate": True,
+              "billed_usd": None, "allowance_usd": None, "billing_source": "",
+              "context": None,
               "calls": [{"kind": "gate", "n": 1}, {"kind": "loop", "n": 3},
                         {"kind": "consolidation", "n": 1}]},
     "tools": [{"tool": "treg_catalog_call_read", "provider": "tomba", "usd": 0.01, "status": "ok"},
@@ -100,7 +105,7 @@ EXPECTED = {
                "used": 4, "kept": [{"memory_id": "mem-a", "sent": True},
                                      {"memory_id": "mem-b", "sent": True}],
                "report": "rep-1003"},
-    "total_usd": 0.09442,
+    "total_usd": 0.07317,
     "credits": None,
 }
 
@@ -455,7 +460,7 @@ def test_the_receipt_line_renders_live_and_reopened():
     console.log(JSON.stringify({{card, reopened, parts, local}}));""")
     assert got["parts"] == ["claude-sonnet-5 · 12.4k in / 1.9k out · $0.066", "treg 2 · $0.030",
                             "memory 4 used · 2 kept · report saved", "$0.096 · 2,400 credits"]
-    assert got["local"][0].endswith("$0.064 est") and got["local"][-1] == "$0.094"
+    assert got["local"][0].endswith("$0.043 est") and got["local"][-1] == "$0.073"
     for html in (got["card"], got["reopened"]):
         line = html[html.index('class="receipt"'):]
         assert 'onclick="toggleReceipt(this)"' in line and 'aria-expanded="false"' in line
@@ -475,7 +480,7 @@ def test_a_turn_with_no_tools_and_no_memory_leaves_those_parts_out():
     bare = _build([("llm", {"usage": {"in": 900, "out": 40}})], used=0)
     got = _node(f"""console.log(JSON.stringify(
       {{parts: vm.runInContext("receiptParts", ctx)({json.dumps(bare)})}}));""")
-    assert got["parts"] == ["claude-sonnet-5 · 900 in / 40 out · $0.003 est", "$0.003"]
+    assert got["parts"] == ["claude-sonnet-5 · 900 in / 40 out · $0.002 est", "$0.002"]
 
 
 # --- the kept facts Lingxi Memory did not take ----------------------------------

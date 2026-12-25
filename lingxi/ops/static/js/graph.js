@@ -94,32 +94,429 @@ let GRAPH_LIVE = null;
 // workflow older than the one it just watched.
 let GRAPH_SHOWN = null;
 
+// --- TaskTop state for workflow runs --------------------------------------
+// GRAPH_TOP is the pure TaskTop state for the manual graph run; graph events
+// are reduced into it, laid out by taskTopLayout, and rendered through the
+// shared runGraphHtml / runTreeHtml renderers. graphRun below stays as the
+// compact summary record for graphRunPanel (same fields as before).
+let GRAPH_TOP = null;
+let graphViewMode = "graph";
+let graphFoldSettled = false;
+let graphElapsedTimer = null;
+
+let graphRun = {running: false, workflow: "", nodes: {}, order: [], waves: [], startedAt: 0, endedAt: 0,
+                digest: "", draft: "", error: "", totalMs: null, ticker: null,
+                legSeq: 0};
+
+function _gtHas(name){
+  return typeof globalThis !== "undefined" && typeof globalThis[name] === "function";
+}
+function _gtAvailable(){
+  return typeof taskTopReduce === "function" && typeof taskTopLayout === "function"
+    && typeof runGraphHtml === "function" && typeof taskTopInitial === "function";
+}
+function _gtZh(){ return typeof langZh === "function" && langZh(); }
+
+function _gtInitial(){
+  try {
+    if (typeof taskTopInitial === "function") return taskTopInitial();
+  } catch (e) { /* fall through */ }
+  return {schema: "lingxi.tasktop/1", workflows: {}, recentRuns: [], run: null, workflowRuns: [], lastEventAt: 0, eventSeq: 0};
+}
+
+function graphResetRun(workflow){
+  graphRun = {running: true, workflow: workflow || "", nodes: {}, order: [], waves: [], startedAt: Date.now(), endedAt: 0,
+              digest: "", draft: "", error: "", totalMs: null, ticker: null, legSeq: 0};
+  let st = _gtInitial();
+  try {
+    if (typeof taskTopFromDescribe === "function" && typeof D !== "undefined" && D && D.graph){
+      st = taskTopFromDescribe(D.graph);
+    }
+  } catch (e) { st = _gtInitial(); }
+  GRAPH_TOP = st;
+  if (workflow){ GRAPH_LIVE = workflow; GRAPH_SHOWN = workflow; }
+}
+
+function _graphLegacyApply(ev){
+  const R = graphRun;
+  const k = ev.kind || ev.type;
+  if (k === "graph_start"){
+    if (ev.workflow) R.workflow = ev.workflow;
+    R.order = ev.nodes || [];
+    R.order.forEach(n => { R.nodes[n] = {status: "waiting"}; });
+  } else if (k === "node_start"){
+    const open = R.waves[R.waves.length - 1];
+    if (open && !open.closed) open.nodes.push(ev.node);
+    else R.waves.push({nodes: [ev.node], closed: false});
+    const now = (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
+    R.nodes[ev.node] = {status: "running", startedAt: now};
+  } else if (k === "node_end"){
+    const w = R.waves[R.waves.length - 1];
+    if (w) w.closed = true;
+    R.nodes[ev.node] = {status: ev.error ? "error" : "done", ms: ev.ms,
+                        keys: ev.keys || [], error: ev.error || ""};
+  } else if (k === "route"){
+    R.route = {target: ev.target, reason: ev.reason};
+  } else if (k === "graph_end"){
+    R.running = false; R.totalMs = ev.ms;
+  } else if (k === "done"){
+    R.running = false;
+    R.digest = ev.digest || ""; R.draft = ev.draft_path || ""; R.error = ev.error || "";
+  }
+}
+
+// Reduce one stream event into both the legacy summary and the pure TaskTop
+// state. No DOM work and no whole-page render happens here.
+function graphApplyEvent(ev){
+  if (!ev || typeof ev !== "object") return null;
+  const k = ev.kind || ev.type || "";
+  if (!k) return null;
+  const norm = Object.assign({}, ev, {kind: k});
+  _graphLegacyApply(norm);
+  if (_gtAvailable() && (k === "graph_start" || k === "node_start" || k === "node_end" || k === "route" || k === "graph_end")){
+    try {
+      const base = GRAPH_TOP || _gtInitial();
+      const next = taskTopReduce(base, norm, "graph_stream");
+      if (next) GRAPH_TOP = next;
+    } catch (e) { /* keep the legacy summary alive if the reducer rejects an event */ }
+  }
+  return GRAPH_TOP;
+}
+
+// --- TaskTop-backed graph/tree card ----------------------------------------
+function _graphTopHasNodes(model){
+  if (!model) return false;
+  if (model.run && Array.isArray(model.run.nodes) && model.run.nodes.length) return true;
+  if (Array.isArray(model.workflowRuns)){
+    for (let i = 0; i < model.workflowRuns.length; i++){
+      const w = model.workflowRuns[i];
+      if (w && Array.isArray(w.nodes) && w.nodes.length) return true;
+    }
+  }
+  return false;
+}
+
+function _graphTopBaseModel(){
+  if (_graphTopHasNodes(GRAPH_TOP)) return GRAPH_TOP;
+  if (typeof taskTopFromRunFlow === "function" && typeof RUNFLOW !== "undefined" && RUNFLOW){
+    try {
+      const live = taskTopFromRunFlow(RUNFLOW);
+      if (_graphTopHasNodes(live)) return live;
+      return GRAPH_TOP || live;
+    } catch (e) { /* fall back to GRAPH_TOP */ }
+  }
+  return GRAPH_TOP || _gtInitial();
+}
+
+function _graphTopModel(){
+  const base = _graphTopBaseModel();
+  if (graphFoldSettled && typeof taskTopFoldSettled === "function" && _graphTopHasNodes(base)){
+    try { return taskTopFoldSettled(base); } catch (e) { return base; }
+  }
+  return base;
+}
+
+function _graphContainerWidth(){
+  try {
+    if (typeof document !== "undefined" && document && typeof document.getElementById === "function"){
+      const host = document.getElementById("lx-graph-top");
+      const w = host && (host.clientWidth || (host.getBoundingClientRect && host.getBoundingClientRect().width));
+      if (w && isFinite(w) && w > 0) return Math.max(300, Math.round(w));
+    }
+  } catch (e) { /* fall through to default */ }
+  return 640;
+}
+
+function _graphTopRender(model, view, width){
+  const v = view === "tree" ? "tree" : "graph";
+  const w = width || 640;
+  const zh = _gtZh();
+  try {
+    if (v === "tree" && typeof runTreeHtml === "function") return runTreeHtml(model, {width: w});
+    if (v === "graph" && typeof runGraphHtml === "function") return runGraphHtml(model, {width: w});
+  } catch (e) { /* fall through to empty */ }
+  return `<div class="lx-tg lx-tg-empty lx-tg-fallback" role="status">${zh ? "任务拓扑暂不可用" : "Task topology unavailable"}</div>`;
+}
+
+function _graphElapsedText(){
+  const start = graphRun.startedAt || 0;
+  const end = graphRun.endedAt || 0;
+  if (!start) return "";
+  const ms = Math.max(0, (end || Date.now()) - start);
+  return (ms / 1000).toFixed(1) + "s";
+}
+
+function _graphPatchElapsed(){
+  const text = _graphElapsedText();
+  try {
+    if (typeof document !== "undefined" && document && typeof document.querySelectorAll === "function"){
+      document.querySelectorAll(".lx-graph-elapsed, .lx-tt-elapsed").forEach(el => {
+        if (el && el.textContent !== text) el.textContent = text;
+      });
+    }
+  } catch (e) { /* text only */ }
+}
+
+function graphTickElapsed(){
+  graphElapsedTimer = null;
+  graphRun.ticker = null;
+  if (!graphRun.running || typeof document === "undefined" || !document || document.hidden){
+    return;
+  }
+  _graphPatchElapsed();
+  graphStartElapsed();
+}
+
+function graphStartElapsed(){
+  if (graphElapsedTimer != null) return;
+  if (typeof setTimeout !== "function") return;
+  if (!graphRun.running) return;
+  if (typeof document !== "undefined" && document && document.hidden) return;
+  graphElapsedTimer = setTimeout(graphTickElapsed, 1000);
+  graphRun.ticker = graphElapsedTimer;
+}
+
+function graphStopElapsed(){
+  if (graphElapsedTimer != null){
+    try { clearTimeout(graphElapsedTimer); } catch (e) { /* ignore */ }
+  }
+  graphElapsedTimer = null;
+  graphRun.ticker = null;
+}
+
+function graphTopCard(){
+  const zh = _gtZh();
+  const model = _graphTopModel();
+  const view = graphViewMode === "tree" ? "tree" : "graph";
+  const width = _graphContainerWidth();
+  const inner = _graphTopRender(model, view, width);
+  const onG = view === "graph", onT = view === "tree";
+  return `<section class="lx-graph-top" id="lx-graph-top" data-graph-view="${view}" aria-label="${zh ? "实时任务拓扑" : "Live task topology"}">
+    <div class="lx-gt-toolbar">
+      <div class="lx-tg-controls" role="group" aria-label="${zh ? "图与树切换" : "Graph and tree view"}">
+        <button type="button" class="lx-tg-viewbtn${onG ? " is-active" : ""}" data-lx-tg-view="graph" aria-pressed="${onG ? "true" : "false"}" onclick="graphSetView('graph')">${zh ? "图" : "Graph"}</button>
+        <button type="button" class="lx-tg-viewbtn${onT ? " is-active" : ""}" data-lx-tg-view="tree" aria-pressed="${onT ? "true" : "false"}" onclick="graphSetView('tree')">${zh ? "树" : "Tree"}</button>
+      </div>
+      <button type="button" class="lx-gt-foldbtn${graphFoldSettled ? " is-active" : ""}" data-graph-fold aria-pressed="${graphFoldSettled ? "true" : "false"}" onclick="graphToggleFold()">${zh ? "折叠已结算" : "Fold settled"}</button>
+      <span class="lx-graph-elapsed lx-tt-elapsed" data-graph-elapsed aria-live="off">${graphRun.running ? _graphElapsedText() : ""}</span>
+    </div>
+    <div class="lx-graph-top-body" id="lx-graph-top-body" data-lx-tg-view="${view}">${inner}</div>
+  </section>`;
+}
+
+// Patch the TaskTop card in place (keyed graph nodes are preserved by
+// taskTopPatch). Falls back to a string render when tasktop.js is absent.
+function graphRefreshTop(force){
+  if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return false;
+  const host = document.getElementById("lx-graph-top");
+  const body = document.getElementById("lx-graph-top-body");
+  if (!host || !body) return false;
+  const view = graphViewMode === "tree" ? "tree" : "graph";
+  host.setAttribute("data-graph-view", view);
+  if (typeof host.querySelectorAll === "function"){
+    host.querySelectorAll("[data-lx-tg-view]").forEach(btn => {
+      const on = btn.getAttribute("data-lx-tg-view") === view;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      if (btn.classList) btn.classList.toggle("is-active", on);
+    });
+    const foldBtn = host.querySelector("[data-graph-fold]");
+    if (foldBtn){
+      foldBtn.setAttribute("aria-pressed", graphFoldSettled ? "true" : "false");
+      if (foldBtn.classList) foldBtn.classList.toggle("is-active", graphFoldSettled);
+    }
+  }
+  const model = _graphTopModel();
+  const width = _graphContainerWidth();
+  let changed = false;
+  try {
+    if (typeof taskTopPatch === "function"){
+      changed = taskTopPatch(body, model, {view: view, width: width}) || false;
+      if (force && !changed){ body.innerHTML = _graphTopRender(model, view, width); changed = true; }
+    } else {
+      body.innerHTML = _graphTopRender(model, view, width);
+      changed = true;
+    }
+  } catch (e) {
+    try { body.innerHTML = _graphTopRender(model, view, width); changed = true; } catch (e2) { /* ignore */ }
+  }
+  _graphPatchElapsed();
+  return changed;
+}
+
+function graphSetView(view){
+  const next = view === "tree" ? "tree" : "graph";
+  if (graphViewMode === next) return graphViewMode;
+  graphViewMode = next;
+  graphRefreshTop(true);
+  return graphViewMode;
+}
+
+function graphToggleFold(){
+  graphFoldSettled = !graphFoldSettled;
+  graphRefreshTop(true);
+  return graphFoldSettled;
+}
+
+function graphFoldContent(force){
+  graphFoldSettled = force === undefined ? !graphFoldSettled : !!force;
+  graphRefreshTop(true);
+  return graphFoldSettled;
+}
+
+// --- manual run: /api/graph/stream, reduced event by event ----------------
+async function runGraph(workflow){
+  if (graphRun.running) return;
+  graphResetRun(workflow);
+  graphStartElapsed();
+  _graphPatchElapsed();
+  if (typeof render === "function") render();
+  graphRefreshTop(true);
+  try {
+    const res = await fetch("/api/graph/stream", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({workflow}),
+    });
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;){
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const parts = buf.split("\n\n");
+      buf = parts.pop();
+      for (const p of parts){
+        const line = p.trim();
+        if (!line.startsWith("data:")) continue;
+        try { graphApplyEvent(JSON.parse(line.slice(5))); } catch (e) { /* partial frame */ }
+        graphRefreshTop();
+        _graphPatchRunPanel();
+      }
+    }
+  } catch (e){
+    graphRun.error = String(e);
+  } finally {
+    graphRun.running = false;
+    graphRun.endedAt = graphRun.endedAt || Date.now();
+    graphStopElapsed();
+    graphRefreshTop();
+    _graphPatchRunPanel();
+  }
+}
+
+function graphLive(name){
+  if (GRAPH_LIVE === name) return;
+  if (name) GRAPH_SHOWN = name;
+  GRAPH_LIVE = name;
+  // Only patch the TaskTop card; never rebuild the whole page from a graph event.
+  graphRefreshTop();
+}
+
+// Old entry point kept for callers that still forward live graph events:
+// route them through the same pure reducer and patch the TaskTop card.
+const GRAPH_KINDS = new Set(["graph_start", "node_start", "node_end", "route", "graph_end"]);
+function animateGraphStage(ev){
+  if (!ev || typeof ev !== "object") return;
+  const kind = ev.kind || ev.type;
+  if (!GRAPH_KINDS.has(kind)) return;
+  graphApplyEvent(Object.assign({}, ev, {kind: kind}));
+  graphRefreshTop();
+}
+
+function graphCol(name){
+  const zh = typeof langZh === "function" && langZh();
+  const n = graphRun.nodes[name] || {status: "waiting"};
+  if (n.status === "waiting")
+    return `<div class="cmp-col" style="opacity:.5"><div class="cmp-h"><b>${esc(name)}</b></div>
+      <div class="meta">${zh ? "排队中" : "queued"}</div></div>`;
+  if (n.status === "running"){
+    const el = ((performance.now() - n.startedAt) / 1000).toFixed(1);
+    return `<div class="cmp-col"><div class="cmp-h"><b>${esc(name)}</b></div>
+      <div class="meta"><span class="live-dot"></span>${zh ? `${el} 秒` : `${el}s`}</div></div>`;
+  }
+  if (n.status === "error")
+    return `<div class="cmp-col err"><div class="cmp-h"><b>${esc(name)}</b></div>
+      <div class="meta">${esc(n.error)}</div></div>`;
+  const wave = graphRun.waves.find(w => w.nodes.includes(name));
+  const peers = (wave ? wave.nodes : [name]).map(x => (graphRun.nodes[x] || {}).ms || 0);
+  const slowest = Math.max(...peers, 1);
+  const pct = Math.round((n.ms || 0) / slowest * 100);
+  const waited = slowest - (n.ms || 0);
+  return `<div class="cmp-col"><div class="cmp-h"><b>${esc(name)}</b>
+      ${uiBadge(`${n.ms}ms`, "value")}</div>
+    <div class="wavebar"><i class="lx-wavefill" style="width:${pct}%"></i></div>
+    <div class="meta">${waited > 20 && peers.length > 1
+      ? (zh ? `在同步屏障等了 ${(waited/1000).toFixed(1)} 秒` : `waited ${(waited/1000).toFixed(1)}s at the barrier`)
+      : (peers.length > 1 ? (zh ? "决定了这一波的节奏" : "set the pace for this wave") : "")}</div>
+    <div class="meta">${(n.keys || []).map(k => uiBadge(esc(k), "value")).join(" ")}</div>
+  </div>`;
+}
+
+function _graphRunPanelInner(){
+  const zh = typeof langZh === "function" && langZh();
+  const R = graphRun;
+  const btn = uiButton(R.running ? (zh ? "运行中…" : "running…") : (zh ? "运行汇总" : "Run gather"),
+    {level: "primary", onclick: "runGraph('gather')", attrs: R.running ? "disabled" : ""});
+  const title = zh
+    ? `<h2>运行它 —— 看这一波并行 <span class="meta" style="font-weight:400">
+    上图展示的是形状；下面这些卡片展示它正在发生</span></h2>`
+    : `<h2>Run it — watch the wave <span class="meta" style="font-weight:400">
+    the chart shows the shape; these cards show it happening</span></h2>`;
+  let h = `${btn}
+    <span class="meta" style="margin-left:var(--space-2)">${zh
+      ? `同时抓取 GitHub、网页、你的日历和记忆。只提出建议：摘要会放进发件箱。`
+      : `fetches GitHub, the web, your calendar and your
+    memory — together. Proposes only: the digest lands in the outbox.`}</span>`;
+  if (R.error) h += `<div class="meta lx-graph-error" style="margin-top:var(--space-2)">${esc(R.error)}</div>`;
+  R.waves.forEach((w, i) => {
+    const done = w.nodes.filter(n => (R.nodes[n] || {}).ms != null);
+    const slowest = done.length ? Math.max(...done.map(n => R.nodes[n].ms)) : 0;
+    const sum = done.reduce((a, n) => a + R.nodes[n].ms, 0);
+    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 1.5)">${zh
+      ? `第 ${i + 1} 波 · ${w.nodes.length} 个节点${slowest ? ` · ${(slowest/1000).toFixed(1)} 秒`
+          + (w.nodes.length > 1 ? `（串行执行需要 ${(sum/1000).toFixed(1)} 秒）` : "") : ""}`
+      : `wave ${i + 1} · ${w.nodes.length}
+      node${w.nodes.length > 1 ? "s" : ""}${slowest ? ` · ${(slowest/1000).toFixed(1)}s`
+      + (w.nodes.length > 1 ? ` (in sequence it would be ${(sum/1000).toFixed(1)}s)` : "") : ""}`}</div>
+      <div class="cmp-grid">${w.nodes.map(graphCol).join("")}</div>`;
+  });
+  if (R.totalMs) h += zh
+    ? `<div class="meta" style="margin-top:var(--space-3)">耗时 ${(R.totalMs/1000).toFixed(1)} 秒${R.draft ? ` · 已保存到 <code>${esc(R.draft)}</code>` : ""}</div>`
+    : `<div class="meta" style="margin-top:var(--space-3)">finished in
+    ${(R.totalMs/1000).toFixed(1)}s${R.draft ? ` · saved to <code>${esc(R.draft)}</code>` : ""}</div>`;
+  if (R.digest) h += `<div style="margin-top:var(--space-2)">${uiCard(renderMarkdown(R.digest))}</div>`;
+  return title + uiCard(h);
+}
+
+function graphRunPanel(){
+  return `<section id="lx-graph-runpanel" class="lx-graph-runpanel">${_graphRunPanelInner()}</section>`;
+}
+
+function _graphPatchRunPanel(){
+  if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return false;
+  const el = document.getElementById("lx-graph-runpanel");
+  if (!el || typeof el.querySelector !== "function") return false;
+  const html = _graphRunPanelInner();
+  if (el._graphRunHtml === html) return false;
+  el.innerHTML = html;
+  el._graphRunHtml = html;
+  return true;
+}
+
 // --- the compact Overview panel: the harness auto-decides, this reflects it.
 function graphPanel(d){
   const zh = typeof langZh === "function" && langZh();
   const g = d.graph || {enabled: false, workflows: [], runs: [], stats: {quick: 0, full: 0}};
-  // Overview is a STATUS surface — "what just happened" — while the Graph tab
-  // is a reference one: "what shapes exist". So this shows the workflow that
-  // most recently RAN, from the trace. Pinning it to workflows[0] meant Overview
-  // showed triage forever, seconds after a gather, which is why the panel read
-  // as leftovers rather than as news.
-  // A run in flight wins over the last finished one — during a gather you want
-  // to watch the gather, not read about the triage that came before it.
   const showing = GRAPH_LIVE || GRAPH_SHOWN || ((g.runs || [])[0] || {}).workflow;
   const last = (g.runs || [])[0];
   const wf = (g.workflows || []).find(w => w && w.name === showing)
              || (g.workflows || [])[0];
   const tot = g.stats.quick + g.stats.full;
-  // The same figures-over-bar as the retrieval gate (render.js splitFigures).
   const split = splitFigures(zh ? "快速通道" : "Quick", g.stats.quick, zh ? "完整主循环" : "Full", g.stats.full,
       zh ? `共 ${tot} 个工作流轮次` : `of ${tot} graph turns`)
     + `<div class="meta" style="margin:calc(var(--spacing) * 1.5) 0 var(--space-2)">${!tot
       ? (zh ? "还没有工作流轮次 —— 接下来每条消息都会先经过这里" : "no graph turns yet — every message will route here once it's on")
       : (zh ? `${g.stats.quick} 次由小模型单独作答 —— 主循环根本没有启动` : `${g.stats.quick} answered by the small model alone — the loop never woke`)}</div>`;
-  // The flag gates TRIAGE — the per-message door — and nothing else. `lingxi
-  // gather` is a routine you start yourself and runs regardless, so the old
-  // copy ("off = every turn runs the classic loop") was quietly false the
-  // moment a second workflow existed.
   if (!g.enabled && !last)
     return uiCard(`<div class="meta">${zh
       ? `每条消息的工作流入口现在是 <b>关闭</b> —— 每一轮对话都走上面那个经典主循环。
@@ -140,216 +537,31 @@ function graphPanel(d){
         : `last run: <b>${esc(last.workflow || "")}</b>${last.ms ? ` · ${(last.ms/1000).toFixed(1)}s` : ""}${
             last.steps ? ` · ${last.steps} nodes` : ""}`)
     : (zh ? "实时 —— 有轮次流经时节点会亮起" : "live — nodes light up as a turn flows through");
-  // The whole card opens the Graph tab; uiCard takes no handler, so a wrapper carries it.
-  return `<div style="cursor:pointer" onclick="location.hash='graph'">${uiCard(`
-    ${g.enabled ? split : ""}${wf ? graphSVG(wf) : ""}
-    <div class="meta" style="margin-top:var(--space-2)">${when} · ${zh ? "点击查看完整过程" : "click for the full story"}</div>`)}</div>`;
+  const liveModel = _graphTopBaseModel();
+  const hasTop = _graphTopHasNodes(liveModel);
+  let body = g.enabled ? split : "";
+  body += (hasTop && (g.enabled || GRAPH_LIVE || graphRun.running))
+    ? graphTopCard()
+    : (wf ? graphSVG(wf) : "");
+  body += `<div class="meta" style="margin-top:var(--space-2)">${when} · ${uiLink(zh ? "查看完整过程" : "Open the full story", "#graph")}</div>`;
+  return uiCard(body);
 }
 
-// --- live animation: same machinery as the loop's STAGE map. hot() lights
-// every copy on the page, so the Overview panel and the Graph tab glow together.
-const GRAPH_KINDS = new Set(["graph_start", "node_start", "node_end", "route", "graph_end"]);
-function animateGraphStage(ev){
-  if (!document.querySelector(".graphchart")) return;
-  const zh = typeof langZh === "function" && langZh();
-  const status = t => document.querySelectorAll(".arch-status").forEach(
-    st => st.innerHTML = `<span class="live-dot"></span>${t}`);
-  // Every graph event carries `workflow`, so the ids can be scoped to the chart
-  // that is actually running instead of lighting every chart on the page.
-  const w = ev.workflow || "";
-  if (ev.type === "graph_start"){
-    // Swap the Overview chart to this workflow before anything runs, so the
-    // nodes about to light up are the ones on screen.
-    graphLive(w);
-    status(zh ? `${w} 开始运行` : `${w} starts`);
-    hot(`[data-node="g-${w}-START"]`, "hot", 1000);
-  }
-  else if (ev.type === "node_start"){
-    status(`${w} · ${ev.node}`);
-    // Held, not pulsed: a node is lit for as long as it is WORKING. Pulsing on
-    // node_end only ever showed you what had already finished, which is the
-    // opposite of watching it happen — and with four nodes in one wave it is
-    // the difference between seeing a fan-out and seeing four blinks.
-    document.querySelectorAll(`[data-node="g-${w}-${ev.node}"]`)
-      .forEach(el => el.classList.add("hot"));
-  }
-  else if (ev.type === "node_end"){
-    document.querySelectorAll(`[data-node="g-${w}-${ev.node}"]`)
-      .forEach(el => el.classList.remove("hot"));
-    hot(`[data-node="g-${w}-${ev.node}"]`, "done", 900);
-  }
-  else if (ev.type === "route"){
-    status(zh ? `路由 → ${ev.target}` : `route → ${ev.target}`);
-    hot(`[data-edge="g-${w}-${ev.router}-${ev.target}"]`, "live", 1400);
-    hot(`[data-node="g-${w}-${ev.target}"]`, "hot", 1400);
-  }
-  else if (ev.type === "graph_end"){
-    hot(`[data-node="g-${w}-END"]`, "hot", 1000);
-    graphLive(null);
-  }
-}
-
-// Setting the live workflow re-renders, so the panel swaps the moment a run
-// starts rather than at the next poll.
-function graphLive(name){
-  if (GRAPH_LIVE === name) return;
-  if (name) GRAPH_SHOWN = name;   // sticky: outlives the run, so no flick-back
-  GRAPH_LIVE = name;
-  if (typeof render === "function") render();
-}
-
-// ---------------------------------------------------------------------------
-// THE RUNNER — N nodes as a row of live cards.
-//
-// The topology chart above shows the SHAPE: "these four are independent". It
-// cannot show that they actually ran together, because a picture has no time
-// axis and a viewer cannot tell four boxes lit at once from four lit very fast
-// in sequence. So the cards carry the time: they start together, tick while
-// running, and finish out of order. Watching three settle while one spins is
-// the proof the chart can only promise.
-//
-// Same shape as the Arena, deliberately — arena.py tags every event with `spec`
-// and routes it to a card; the graph engine already tags every event with
-// `node`. Swap the key, reuse .cmp-grid/.cmp-col, and it reads as a sibling
-// because it is one.
-let graphRun = {running: false, workflow: "", nodes: {}, order: [], waves: [],
-                digest: "", draft: "", error: "", ticker: null};
-
-function graphResetRun(workflow){
-  graphRun = {running: true, workflow, nodes: {}, order: [], waves: [],
-              digest: "", draft: "", error: "", ticker: graphRun.ticker};
-}
-
-function graphApplyEvent(ev){
-  const R = graphRun;
-  const k = ev.kind;
-  if (k === "graph_start"){
-    R.order = ev.nodes || [];
-    R.order.forEach(n => R.nodes[n] = {status: "waiting"});
-  } else if (k === "node_start"){
-    // A wave is "the nodes that started before any of them finished". That is
-    // exactly what the engine means by a wave, and it is what the row groups by.
-    const open = R.waves[R.waves.length - 1];
-    if (open && !open.closed) open.nodes.push(ev.node);
-    else R.waves.push({nodes: [ev.node], closed: false});
-    R.nodes[ev.node] = {status: "running", startedAt: performance.now()};
-  } else if (k === "node_end"){
-    const w = R.waves[R.waves.length - 1];
-    if (w) w.closed = true;   // first finish closes the wave for new members
-    R.nodes[ev.node] = {status: ev.error ? "error" : "done", ms: ev.ms,
-                        keys: ev.keys || [], error: ev.error || ""};
-  } else if (k === "route"){
-    R.route = {target: ev.target, reason: ev.reason};
-  } else if (k === "graph_end"){
-    R.running = false; R.totalMs = ev.ms;
-  } else if (k === "done"){
-    R.running = false;
-    R.digest = ev.digest || ""; R.draft = ev.draft_path || ""; R.error = ev.error || "";
-  }
-}
-
-async function runGraph(workflow){
-  if (graphRun.running) return;
-  graphResetRun(workflow);
-  // Without a ticker the elapsed numbers freeze and the cards look identical to
-  // a sequential run — the one thing this view exists to disprove.
-  clearInterval(graphRun.ticker);
-  graphRun.ticker = setInterval(() => { if (graphRun.running) render(); }, 100);
-  render();
+// Visibility / motion hygiene: the elapsed text timer runs only while a graph
+// run is active and the tab is visible; hiding the tab stops it immediately.
+if (typeof document !== "undefined" && document && typeof document.addEventListener === "function"){
   try {
-    const res = await fetch("/api/graph/stream", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({workflow}),
+    document.addEventListener("visibilitychange", function(){
+      if (!graphRun.running){ graphStopElapsed(); return; }
+      if (document.hidden){ graphStopElapsed(); return; }
+      graphStartElapsed();
+      _graphPatchElapsed();
+      graphRefreshTop();
     });
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;){
-      const {value, done} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      const parts = buf.split("\n\n");
-      buf = parts.pop();
-      for (const p of parts){
-        const line = p.trim();
-        if (!line.startsWith("data:")) continue;
-        try { graphApplyEvent(JSON.parse(line.slice(5))); } catch (e) { /* partial frame */ }
-        render();
-      }
-    }
-  } catch (e){
-    graphRun.error = String(e);
-  } finally {
-    graphRun.running = false;
-    clearInterval(graphRun.ticker);
-    render();
-  }
+  } catch (e) { /* listener optional */ }
 }
-
-function graphCol(name){
-  const zh = typeof langZh === "function" && langZh();
-  const n = graphRun.nodes[name] || {status: "waiting"};
-  if (n.status === "waiting")
-    return `<div class="cmp-col" style="opacity:.5"><div class="cmp-h"><b>${esc(name)}</b></div>
-      <div class="meta">${zh ? "排队中" : "queued"}</div></div>`;
-  if (n.status === "running"){
-    const el = ((performance.now() - n.startedAt) / 1000).toFixed(1);
-    return `<div class="cmp-col"><div class="cmp-h"><b>${esc(name)}</b></div>
-      <div class="meta"><span class="live-dot"></span>${zh ? `${el} 秒` : `${el}s`}</div></div>`;
-  }
-  if (n.status === "error")
-    return `<div class="cmp-col err"><div class="cmp-h"><b>${esc(name)}</b></div>
-      <div class="meta" style="color:var(--bad)">${esc(n.error)}</div></div>`;
-  // The bar is scaled to the SLOWEST node in this node's wave, and every faster
-  // node prints what it spent waiting at the barrier. That number is the honest
-  // cost of wave execution — printing it teaches more than hiding it would.
-  const wave = graphRun.waves.find(w => w.nodes.includes(name));
-  const peers = (wave ? wave.nodes : [name]).map(x => (graphRun.nodes[x] || {}).ms || 0);
-  const slowest = Math.max(...peers, 1);
-  const pct = Math.round((n.ms || 0) / slowest * 100);
-  const waited = slowest - (n.ms || 0);
-  return `<div class="cmp-col"><div class="cmp-h"><b>${esc(name)}</b>
-      ${uiBadge(`${n.ms}ms`, "value")}</div>
-    <div class="wavebar"><i style="width:${pct}%"></i></div>
-    <div class="meta">${waited > 20 && peers.length > 1
-      ? (zh ? `在同步屏障等了 ${(waited/1000).toFixed(1)} 秒` : `waited ${(waited/1000).toFixed(1)}s at the barrier`)
-      : (peers.length > 1 ? (zh ? "决定了这一波的节奏" : "set the pace for this wave") : "")}</div>
-    <div class="meta">${(n.keys || []).map(k => uiBadge(esc(k), "value")).join(" ")}</div>
-  </div>`;
-}
-
-function graphRunPanel(){
-  const zh = typeof langZh === "function" && langZh();
-  const R = graphRun;
-  const btn = uiButton(R.running ? (zh ? "运行中…" : "running…") : (zh ? "运行汇总" : "Run gather"),
-    {level: "primary", onclick: "runGraph('gather')", attrs: R.running ? "disabled" : ""});
-  const title = zh
-    ? `<h2>运行它 —— 看这一波并行 <span class="meta" style="font-weight:400">
-    上图展示的是形状；下面这些卡片展示它正在发生</span></h2>`
-    : `<h2>Run it — watch the wave <span class="meta" style="font-weight:400">
-    the chart shows the shape; these cards show it happening</span></h2>`;
-  let h = `${btn}
-    <span class="meta" style="margin-left:var(--space-2)">${zh
-      ? `同时抓取 GitHub、网页、你的日历和记忆。只提出建议：摘要会放进发件箱。`
-      : `fetches GitHub, the web, your calendar and your
-    memory — together. Proposes only: the digest lands in the outbox.`}</span>`;
-  if (R.error) h += `<div class="meta" style="color:var(--bad);margin-top:var(--space-2)">${esc(R.error)}</div>`;
-  R.waves.forEach((w, i) => {
-    const done = w.nodes.filter(n => (R.nodes[n] || {}).ms != null);
-    const slowest = done.length ? Math.max(...done.map(n => R.nodes[n].ms)) : 0;
-    const sum = done.reduce((a, n) => a + R.nodes[n].ms, 0);
-    h += `<div class="meta" style="margin:var(--space-3) 0 calc(var(--spacing) * 1.5)">${zh
-      ? `第 ${i + 1} 波 · ${w.nodes.length} 个节点${slowest ? ` · ${(slowest/1000).toFixed(1)} 秒`
-          + (w.nodes.length > 1 ? `（串行执行需要 ${(sum/1000).toFixed(1)} 秒）` : "") : ""}`
-      : `wave ${i + 1} · ${w.nodes.length}
-      node${w.nodes.length > 1 ? "s" : ""}${slowest ? ` · ${(slowest/1000).toFixed(1)}s`
-      + (w.nodes.length > 1 ? ` (in sequence it would be ${(sum/1000).toFixed(1)}s)` : "") : ""}`}</div>
-      <div class="cmp-grid">${w.nodes.map(graphCol).join("")}</div>`;
-  });
-  if (R.totalMs) h += zh
-    ? `<div class="meta" style="margin-top:var(--space-3)">耗时 ${(R.totalMs/1000).toFixed(1)} 秒${R.draft ? ` · 已保存到 <code>${esc(R.draft)}</code>` : ""}</div>`
-    : `<div class="meta" style="margin-top:var(--space-3)">finished in
-    ${(R.totalMs/1000).toFixed(1)}s${R.draft ? ` · saved to <code>${esc(R.draft)}</code>` : ""}</div>`;
-  if (R.digest) h += `<div style="margin-top:var(--space-2)">${uiCard(renderMarkdown(R.digest))}</div>`;
-  return title + uiCard(h);
+if (typeof window !== "undefined" && window && typeof window.addEventListener === "function"){
+  try {
+    window.addEventListener("lx-tasktop-change", function(){ graphRefreshTop(); });
+  } catch (e) { /* listener optional */ }
 }

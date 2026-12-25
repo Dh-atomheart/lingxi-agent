@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from lingxi.config import Settings
+from lingxi.loop.usage import normalize_usage
 
 
 @dataclass(frozen=True)
@@ -593,12 +594,10 @@ class OpenAICompatClient:
                 extra=getattr(call, "extra_content", None),
             ))
         usage = getattr(response, "usage", None)
+        adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
             stop_reason="tool_use" if choice.tool_calls else "end_turn",
-            usage=SimpleNamespace(
-                input_tokens=getattr(usage, "prompt_tokens", 0),
-                output_tokens=getattr(usage, "completion_tokens", 0),
-            ),
+            usage=adapted_usage,
             content=blocks,
         )
 
@@ -661,10 +660,42 @@ class _OpenAIStream:
                 type="tool_use", id=slot["id"], name=slot["name"],
                 input=json.loads(slot["args"] or "{}")))
         usage = self._usage
+        adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
             stop_reason="tool_use" if self._tools else "end_turn",
-            usage=SimpleNamespace(
-                input_tokens=getattr(usage, "prompt_tokens", 0),
-                output_tokens=getattr(usage, "completion_tokens", 0)),
+            usage=adapted_usage,
             content=blocks,
         )
+
+
+def _adapted_usage(raw):
+    """OpenAI-style usage → the Anthropic-shaped object the loop reads.
+
+    Anthropic's ``input_tokens`` is the UNCACHED input; cache reads/writes are
+    separate fields. OpenAI's ``prompt_tokens`` already includes cached tokens,
+    so subtract the cached subsets here. ``_lingxi_usage`` keeps the full
+    canonical record (including provider-reported cost fields) and the loop's
+    ``normalize_usage`` returns it without summing anything twice.
+    """
+    if raw is None:
+        return SimpleNamespace(
+            input_tokens=0, output_tokens=0, cache_read_input_tokens=0,
+            cache_creation_input_tokens=0, _lingxi_usage={"in": 0, "out": 0})
+    canonical = normalize_usage(raw)
+    cache_read = canonical.get("cache_read")
+    cache_write = canonical.get("cache_write")
+    cached_total = (cache_read or 0) + (cache_write or 0)
+    uncached = max(canonical["in"] - cached_total, 0)
+    fields = {
+        "input_tokens": uncached,
+        "output_tokens": canonical["out"],
+        "cache_read_input_tokens": cache_read or 0,
+        "cache_creation_input_tokens": cache_write or 0,
+        "_lingxi_usage": canonical,
+    }
+    if canonical.get("cache_write_5m") is not None or canonical.get("cache_write_1h") is not None:
+        fields["cache_creation"] = SimpleNamespace(
+            ephemeral_5m_input_tokens=canonical.get("cache_write_5m") or 0,
+            ephemeral_1h_input_tokens=canonical.get("cache_write_1h") or 0,
+        )
+    return SimpleNamespace(**fields)
