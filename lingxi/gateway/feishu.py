@@ -13,7 +13,9 @@ Setup (飞书开放平台, 5-10 分钟):
   4. 事件订阅: 「使用长连接接收事件」打开，订阅 `im.message.receive_v1`
      —— 长连接是本地跑的助手唯一省事的方式: 不需要公网地址、不需要内网穿透。
      如果你的灵犀跑在服务器上，也可以用 webhook 模式: 填回调地址
-     https://your-host/feishu，再填 FEISHU_VERIFICATION_TOKEN。
+     https://your-host/feishu，填 FEISHU_VERIFICATION_TOKEN 与
+     FEISHU_ALLOWED_USER，并显式设置 LINGXI_FEISHU_HOST（默认只听 127.0.0.1）。
+     本仓库的 webhook 只接受未加密事件；配置了 FEISHU_ENCRYPT_KEY 时请用长连接。
   5. 发布版本（自建应用也要发一版），然后把机器人加进一个会话 / 群
   6. lingxi feishu
 
@@ -34,12 +36,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from lingxi.gateway.runner import GatewayAgentRunner, run_gateway_turn_sync
 
 API = "https://open.feishu.cn/open-apis"
 SEEN_TTL_SECONDS = 600
+WEBHOOK_MAX_BYTES = 1024 * 1024
 
 
 # ---- config ---------------------------------------------------------------
@@ -51,12 +54,13 @@ def app_secret() -> str:
     return os.getenv("FEISHU_APP_SECRET", "").strip()
 
 
-def allowed_ids() -> set[str]:
+def allowed_ids(env=None) -> set[str]:
     """`FEISHU_ALLOWED_USER`: open_id（ou_…）或 union_id，逗号分隔。
 
     留空 = 谁的机器人谁都能用 —— 它用的是你的记忆、你的工具、你的 Key。
     """
-    return {p.strip() for p in os.getenv("FEISHU_ALLOWED_USER", "").split(",") if p.strip()}
+    source = os.environ if env is None else env
+    return {p.strip() for p in source.get("FEISHU_ALLOWED_USER", "").split(",") if p.strip()}
 
 
 def posture() -> str:
@@ -283,28 +287,105 @@ def run_long_connection(runner: GatewayAgentRunner) -> None:
     client.start()          # blocks until interrupted
 
 
-def serve_webhook(runner: GatewayAgentRunner, host: str = "0.0.0.0",
-                  port: int | None = None) -> None:
-    """webhook 模式：给跑在服务器上的灵犀用，需要公网 HTTPS 地址。"""
+@dataclass(frozen=True)
+class WebhookConfig:
+    """The complete, validated webhook listener configuration."""
+
+    host: str
+    port: int
+    verification_token: str
+
+
+def webhook_config(env=None) -> WebhookConfig:
+    """Require every credential the webhook boundary depends on, or refuse.
+
+    The long-connection transport needs none of this and keeps working with
+    only app_id/app_secret. Encrypted-event mode is deliberately refused here:
+    accepting it without implementing Feishu's decryption/authentication rules
+    would make the gate a lie.
+    """
+    source = os.environ if env is None else env
+    token = str(source.get("FEISHU_VERIFICATION_TOKEN", "") or "").strip()
+    if not token:
+        raise ValueError("set FEISHU_VERIFICATION_TOKEN before starting the Feishu webhook")
+    if not allowed_ids(source):
+        raise ValueError("set FEISHU_ALLOWED_USER before starting the Feishu webhook")
+    if str(source.get("FEISHU_ENCRYPT_KEY", "") or "").strip():
+        raise ValueError(
+            "FEISHU_ENCRYPT_KEY is not supported by the webhook transport; "
+            "unset it or use long connection mode")
+    host = str(source.get("LINGXI_FEISHU_HOST", "") or "").strip() or "127.0.0.1"
+    if any(ch.isspace() or ord(ch) < 33 for ch in host):
+        raise ValueError("LINGXI_FEISHU_HOST must be one bind address")
+    raw_port = str(source.get("LINGXI_FEISHU_PORT", "") or "").strip() or "5002"
+    try:
+        port = int(raw_port)
+    except ValueError:
+        raise ValueError("LINGXI_FEISHU_PORT must be a number from 1 to 65535") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("LINGXI_FEISHU_PORT must be a number from 1 to 65535")
+    return WebhookConfig(host=host, port=port, verification_token=token)
+
+
+def webhook_token(payload: dict) -> str:
+    """The Verification Token Feishu places inside the event itself.
+
+    Event v2 carries it at header.token; the one-time URL verification
+    challenge carries it at top-level token. Headers named X-Lark-* are not
+    this value.
+    """
+    header = payload.get("header")
+    if isinstance(header, dict) and isinstance(header.get("token"), str):
+        return header["token"]
+    top = payload.get("token")
+    return top if isinstance(top, str) else ""
+
+
+def webhook_authentic(payload: dict, expected: str) -> bool:
+    """Fail closed unless the payload carries the configured token."""
+    if not isinstance(expected, str) or not expected:
+        return False
+    given = webhook_token(payload)
+    return bool(given) and _same(given, expected)
+
+
+def webhook_server(runner: GatewayAgentRunner,
+                   config: WebhookConfig | None = None):
+    """Build the bound HTTP server for tests and ``serve_webhook``."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    verify_token = os.getenv("FEISHU_VERIFICATION_TOKEN", "").strip()
+    config = config or webhook_config()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_POST(self):  # noqa: N802 — http.server's spelling
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except (TypeError, ValueError):
+                length = -1
+            if length < 0:
+                self.close_connection = True
+                self._send({"error": "bad content length"}, 400)
+                return
+            if length > WEBHOOK_MAX_BYTES:
+                self.close_connection = True
+                self._send({"error": "request body too large"}, 413)
+                return
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8") or "{}")
-            except ValueError:
+            except (UnicodeDecodeError, ValueError):
                 self._send({"error": "bad json"}, 400)
                 return
-            # 可选校验：填了 token 就核对 header 里那一个。
-            given = (self.headers.get("X-Lark-Signature") or "")
-            if verify_token and given and not _same(given, verify_token):
-                self._send({"error": "bad signature"}, 403)
+            if not isinstance(payload, dict):
+                self._send({"error": "bad json"}, 400)
+                return
+            # Authenticate from the value Feishu signs into the event body.
+            # No header, empty token, challenge or malformed body gets past
+            # this line to handle_payload(), runner or send_text().
+            if not webhook_authentic(payload, config.verification_token):
+                self._send({"error": "unauthorized"}, 403)
                 return
             self._send(handle_payload(payload, runner))
 
@@ -316,15 +397,26 @@ def serve_webhook(runner: GatewayAgentRunner, host: str = "0.0.0.0",
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
 
         def log_message(self, *args):
             pass
 
-    port = port or int(os.getenv("LINGXI_FEISHU_PORT", "5002"))
-    server = ThreadingHTTPServer((host, port), Handler)
-    print(f"Lingxi is listening for Feishu webhooks on http://{host}:{port}/ — "
+    return ThreadingHTTPServer((config.host, config.port), Handler)
+
+
+def serve_webhook(runner: GatewayAgentRunner, host: str | None = None,
+                  port: int | None = None) -> None:
+    """webhook 模式：默认只听本机；公网必须显式设 LINGXI_FEISHU_HOST。"""
+    config = webhook_config()
+    if host is not None or port is not None:
+        config = replace(config, **({"host": host} if host is not None else {}),
+                         **({"port": port} if port is not None else {}))
+    server = webhook_server(runner, config)
+    print(f"Lingxi is listening for Feishu webhooks on http://{config.host}:{config.port}/ — "
           "point the app's callback here (HTTPS via your tunnel).")
     print(posture())
     try:
@@ -364,7 +456,10 @@ def main() -> None:
     mode = os.getenv("LINGXI_FEISHU_MODE", "").strip().lower()
     try:
         if mode == "webhook":
-            serve_webhook(runner)
+            try:
+                serve_webhook(runner)
+            except ValueError as exc:
+                raise SystemExit(f"Feishu webhook was not started: {exc}") from None
         else:
             run_long_connection(runner)
     finally:

@@ -41,6 +41,7 @@ def test_the_warning_prints_once_however_many_ports_are_busy(monkeypatch, capsys
     that is the whole point of letting the dashboard leave loopback."""
     monkeypatch.setenv("LINGXI_DASHBOARD_HOST", "0.0.0.0")
     monkeypatch.setenv("LINGXI_DASHBOARD_PORT", "7777")
+    monkeypatch.setenv("LINGXI_DASHBOARD_ALLOWED_ORIGINS", "https://assistant.example.com")
 
     def every_port_busy(*args, **kwargs):
         raise OSError("address already in use")
@@ -57,3 +58,17 @@ def test_the_warning_prints_once_however_many_ports_are_busy(monkeypatch, capsys
     assert out.count("busy, trying") == 10, (
         "expected the walk itself to still report each busy port"
     )
+
+
+def test_main_refuses_off_loopback_without_explicit_origins(monkeypatch, capsys):
+    monkeypatch.setenv("LINGXI_DASHBOARD_HOST", "0.0.0.0")
+    monkeypatch.delenv("LINGXI_DASHBOARD_ALLOWED_ORIGINS", raising=False)
+
+    def must_not_bind(*args, **kwargs):
+        raise AssertionError("main bound a port before checking the origin policy")
+
+    monkeypatch.setattr(dash, "ThreadingHTTPServer", must_not_bind)
+    with pytest.raises(SystemExit, match="LINGXI_DASHBOARD_ALLOWED_ORIGINS"):
+        dash.main()
+    out = capsys.readouterr().out
+    assert "LINGXI_DASHBOARD_HOST=0.0.0.0" in out

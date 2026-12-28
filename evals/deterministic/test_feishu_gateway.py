@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
+from http.client import HTTPConnection
 from types import SimpleNamespace
 
 import pytest
@@ -65,10 +67,14 @@ def sent(monkeypatch):
 
 def event(text: str = "你好", *, chat: str = "oc_1", sender: str = "ou_1",
           sender_type: str = "user", message_type: str = "text",
-          content: str | None = None, event_id: str = "ev_1") -> dict:
+          content: str | None = None, event_id: str = "ev_1",
+          token: str | None = None) -> dict:
+    header = {"event_type": "im.message.receive_v1", "event_id": event_id}
+    if token is not None:
+        header["token"] = token
     return {
         "schema": "2.0",
-        "header": {"event_type": "im.message.receive_v1", "event_id": event_id},
+        "header": header,
         "event": {
             "sender": {"sender_type": sender_type, "sender_id": {"open_id": sender}},
             "message": {"chat_id": chat, "chat_type": "p2p", "message_id": "om_1",
@@ -263,3 +269,126 @@ def test_the_seen_cache_forgets_old_events():
     time.sleep(0.08)
     assert cache.first_time("a") is True
     assert threading.active_count() >= 1     # the lock is module state, not a thread
+
+
+# ---- webhook authentication ------------------------------------------------
+def _webhook_env(**overrides):
+    env = {
+        "FEISHU_VERIFICATION_TOKEN": "vt-secret",
+        "FEISHU_ALLOWED_USER": "ou_1",
+        "LINGXI_FEISHU_HOST": "127.0.0.1",
+        "LINGXI_FEISHU_PORT": "5002",
+    }
+    env.update(overrides)
+    return {key: value for key, value in env.items() if value is not None}
+
+
+def test_webhook_config_fails_closed_without_credentials_or_allowlist():
+    cfg = feishu.webhook_config(_webhook_env())
+    assert (cfg.host, cfg.port, cfg.verification_token) == ("127.0.0.1", 5002, "vt-secret")
+    assert feishu.webhook_config(_webhook_env(LINGXI_FEISHU_HOST=None)).host == "127.0.0.1"
+    assert feishu.webhook_config(_webhook_env(LINGXI_FEISHU_HOST="0.0.0.0")).host == "0.0.0.0"
+    for overrides, phrase in [
+        ({"FEISHU_VERIFICATION_TOKEN": ""}, "FEISHU_VERIFICATION_TOKEN"),
+        ({"FEISHU_ALLOWED_USER": " , "}, "FEISHU_ALLOWED_USER"),
+        ({"FEISHU_ENCRYPT_KEY": "enc"}, "FEISHU_ENCRYPT_KEY"),
+        ({"LINGXI_FEISHU_PORT": "not-a-port"}, "LINGXI_FEISHU_PORT"),
+        ({"LINGXI_FEISHU_PORT": "0"}, "LINGXI_FEISHU_PORT"),
+    ]:
+        with pytest.raises(ValueError, match=phrase):
+            feishu.webhook_config(_webhook_env(**overrides))
+
+
+def test_webhook_token_is_the_payload_value_not_a_made_up_header():
+    assert feishu.webhook_token(event(token="vt-secret")) == "vt-secret"
+    assert feishu.webhook_token({"type": "url_verification", "token": "vt-secret"}) == "vt-secret"
+    assert feishu.webhook_token({}) == ""
+    assert feishu.webhook_authentic(event(token="vt-secret"), "vt-secret") is True
+    assert feishu.webhook_authentic(event(), "vt-secret") is False
+    assert feishu.webhook_authentic(event(token=""), "vt-secret") is False
+    assert feishu.webhook_authentic(event(token="wrong"), "vt-secret") is False
+    assert feishu.webhook_authentic(event(token="vt-secret"), "") is False
+
+
+def _post_webhook(port, payload, *, headers=None, raw: bytes | None = None):
+    body = json.dumps(payload).encode("utf-8") if raw is None else raw
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.putrequest("POST", "/", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{port}")
+        conn.putheader("Content-Type", "application/json")
+        if raw is None:
+            conn.putheader("Content-Length", str(len(body)))
+        else:
+            for name, value in (headers or {}).items():
+                conn.putheader(name, value)
+        conn.endheaders(body)
+        response = conn.getresponse()
+        return response.status, json.loads(response.read().decode("utf-8"))
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def webhook(runner, monkeypatch):
+    monkeypatch.setenv("FEISHU_ALLOWED_USER", "ou_1")
+    httpd = feishu.webhook_server(runner, replace(feishu.webhook_config(_webhook_env()), port=0))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd.server_address[1]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def test_webhook_without_token_or_with_only_signature_header_never_runs(runner, sent,
+                                                                          webhook, monkeypatch):
+    calls = []
+    real = feishu.handle_payload
+
+    def counted(payload, runner_, **kwargs):
+        calls.append(payload)
+        return real(payload, runner_, **kwargs)
+
+    monkeypatch.setattr(feishu, "handle_payload", counted)
+    for payload in (event("你好"), event("你好", token=""), event("你好", token="wrong")):
+        status, answer = _post_webhook(
+            webhook, payload, headers={"X-Lark-Signature": "vt-secret"})
+        assert status == 403 and "unauthorized" in answer["error"]
+    time.sleep(0.15)
+    assert calls == [] and sent == []
+
+
+def test_webhook_authentic_challenge_and_event_need_both_token_and_allowlist(runner, sent, webhook):
+    challenge = {"type": "url_verification", "challenge": "abc123", "token": "vt-secret"}
+    status, answer = _post_webhook(webhook, challenge)
+    assert status == 200 and answer == {"challenge": "abc123"}
+    assert sent == []
+
+    status, answer = _post_webhook(webhook, event("你好", token="vt-secret"))
+    assert status == 200 and answer == {"code": 0}
+    assert wait_for(lambda: sent)
+    assert sent == [("oc_1", "echo: 你好")]
+
+    status, _ = _post_webhook(
+        webhook, event("危险", sender="ou_stranger", event_id="ev_outsider",
+                       token="vt-secret"))
+    assert status == 200
+    assert wait_for(lambda: len(sent) >= 2)
+    assert "serves someone else" in sent[1][1]
+    assert not any("echo: 危险" in text for _, text in sent)
+
+
+def test_webhook_rejects_bad_json_non_object_and_oversized_body(runner, webhook):
+    status, _ = _post_webhook(webhook, None, raw=b"{not json",
+                              headers={"Content-Length": "9"})
+    assert status == 400
+    status, _ = _post_webhook(webhook, None, raw=b"[]",
+                              headers={"Content-Length": "2"})
+    assert status == 400
+    too_big = str(feishu.WEBHOOK_MAX_BYTES + 1)
+    status, _ = _post_webhook(webhook, None, raw=b"",
+                              headers={"Content-Length": too_big})
+    assert status == 413

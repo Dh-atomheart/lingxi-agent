@@ -44,6 +44,7 @@ Setup (10-20 minutes, free tier available but painful):
      WHATSAPP_PHONE_NUMBER_ID=your_phone_number_id
      WHATSAPP_APP_SECRET=your_app_secret
      WHATSAPP_VERIFY_TOKEN=your_random_verify_string
+     WHATSAPP_ALLOWED_PHONE=15551234567   # required; only this sender is answered
 
   9. Run: make whatsapp
 
@@ -96,6 +97,7 @@ import hmac
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -120,12 +122,65 @@ def _send_message(token: str, phone_number_id: str, to: str, text: str) -> bool:
         return False
 
 
+def allowed_phones(raw: str | None = None) -> frozenset[str]:
+    """The senders this gateway answers; an empty set is never an allow-all."""
+    if raw is None:
+        raw = os.getenv("WHATSAPP_ALLOWED_PHONE", "")
+    return frozenset(
+        item.strip().lstrip("+")
+        for item in str(raw or "").split(",")
+        if item.strip().lstrip("+")
+    )
+
+
+def require_allowed_phones(raw: str | None = None) -> frozenset[str]:
+    phones = allowed_phones(raw)
+    if not phones:
+        raise ValueError(
+            "WHATSAPP_ALLOWED_PHONE must name at least one allowed sender "
+            "(digits without '+') before the WhatsApp webhook can start")
+    return phones
+
+
+class Seen:
+    """Bounded in-memory dedupe for Meta's message retries.
+
+    A retry usually lands within minutes; 24 hours also covers a laptop asleep
+    across a delivery window. This is deliberately not the durable inbox: a
+    process restart starts empty until the gateway lifecycle module adds one.
+    """
+
+    def __init__(self, ttl: float = 24 * 60 * 60, max_entries: int = 4096,
+                 clock=time.monotonic) -> None:
+        self._ttl = ttl
+        self._max = max_entries
+        self._clock = clock
+        self._at: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def first_time(self, key: str) -> bool:
+        if not isinstance(key, str) or not key:
+            return False
+        now = self._clock()
+        with self._lock:
+            stale = [name for name, at in self._at.items() if now - at > self._ttl]
+            for name in stale:
+                del self._at[name]
+            if key in self._at:
+                return False
+            while len(self._at) >= self._max:
+                self._at.pop(next(iter(self._at)))
+            self._at[key] = now
+            return True
+
+
 def _build_handler(
     token: str,
     phone_number_id: str,
     verify_token: str,
     app_secret: str,
     allowed: str,
+    responder=None,
 ):
     """Build the HTTP request handler with captured config. Shared by the
     standalone gateway and the background server the dashboard starts.
@@ -134,14 +189,21 @@ def _build_handler(
     ``check_same_thread=False`` and use a lock to serialise turns through
     the same Lingxi instance."""
 
-    from lingxi.config import load_settings
-    from lingxi.db import connect
+    allowed_set = require_allowed_phones(allowed)
+    if responder is None:
+        from lingxi.config import load_settings
+        from lingxi.db import connect
 
-    s = load_settings()
-    s.ensure_home()
-    lingxi = Lingxi(settings=s, conn=connect(s.home, check_same_thread=False))
-    lingxi.session.session_id = "whatsapp"
+        s = load_settings()
+        s.ensure_home()
+        lingxi = Lingxi(settings=s, conn=connect(s.home, check_same_thread=False))
+        lingxi.session.session_id = "whatsapp"
+
+        def responder(text: str):
+            return lingxi.respond(text, observer=_observer, source="whatsapp")
+
     lingxi_lock = threading.Lock()
+    seen = Seen()
 
     class Handler(BaseHTTPRequestHandler):
         def _set_json(self, code: int) -> None:
@@ -216,15 +278,19 @@ def _build_handler(
 
                         if not text or not sender:
                             continue
-                        if allowed and sender != allowed:
+                        if str(sender).strip().lstrip("+") not in allowed_set:
                             print(f"(whatsapp) rejected message from {sender} (not allowed)")
+                            continue
+                        message_id = msg.get("id")
+                        if not isinstance(message_id, str) or not message_id:
+                            print("(whatsapp) ignored message without an id")
+                            continue
+                        if not seen.first_time(message_id):
                             continue
 
                         print(f"you › [{sender}] {text}")
                         with lingxi_lock:
-                            result = lingxi.respond(
-                                text, observer=_observer, source="whatsapp"
-                            )
+                            result = responder(text)
                         print(f"lingxi › {result.reply}")
 
                         _send_message(
@@ -243,6 +309,11 @@ def main() -> None:
     if not channel_enabled("whatsapp"):
         print("(whatsapp) 已在连接页停用（LINGXI_DISABLED_CHANNELS）—— 不启动。")
         return
+    allowed = os.getenv("WHATSAPP_ALLOWED_PHONE", "")
+    try:
+        require_allowed_phones(allowed)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     try:
         import httpx  # noqa: F401
     except ImportError:
@@ -255,7 +326,6 @@ def main() -> None:
     phone_number_id = settings.whatsapp_phone_number_id
     verify_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     app_secret = os.getenv("WHATSAPP_APP_SECRET", "")
-    allowed = os.getenv("WHATSAPP_ALLOWED_PHONE", "")
 
     if not token:
         raise SystemExit(
@@ -335,6 +405,8 @@ def start_in_background() -> WhatsAppHandle | None:
 
     if not token or not phone_number_id or not verify_token or not app_secret:
         return None
+    allowed = os.getenv("WHATSAPP_ALLOWED_PHONE", "")
+    require_allowed_phones(allowed)
     try:
         import httpx  # noqa: F401
     except ImportError:
@@ -342,7 +414,6 @@ def start_in_background() -> WhatsAppHandle | None:
               "pip install 'lingxi-agent[whatsapp]'")
         return None
 
-    allowed = os.getenv("WHATSAPP_ALLOWED_PHONE", "")
     handler = _build_handler(token, phone_number_id, verify_token, app_secret, allowed)
     server = ThreadingHTTPServer(("0.0.0.0", 5000), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="whatsapp-webhook")

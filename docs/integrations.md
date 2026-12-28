@@ -7,6 +7,25 @@ may call. The four pillars work with none of this installed.
 Moved out of the README, which had grown to 569 lines for a project whose
 promise is that you can read it in an afternoon. Nothing was rewritten.
 
+## Dashboard network boundary
+
+`lingxi dashboard` and `make dashboard` listen on `127.0.0.1:7777`. Every GET
+and POST must carry an exact loopback `Host` for the listening port; a POST with
+one of the dashboard's own `Origin`s must also name that same host. This blocks
+DNS-rebinding and cross-site pages from reading files or reaching the Workbench.
+
+To bind the plain dashboard beyond loopback, set both its address and the exact
+public origin(s) that may reach it:
+
+```bash
+LINGXI_DASHBOARD_HOST=0.0.0.0
+LINGXI_DASHBOARD_ALLOWED_ORIGINS="https://assistant.example.com"
+```
+
+Without an allowed origin, a non-loopback bind refuses to start. The plain
+dashboard still has no user login and its SQL console runs arbitrary SQL: put
+it behind an authenticating TLS reverse proxy that preserves the `Host` header.
+
 ## Talk to it
 
 ```bash
@@ -196,7 +215,7 @@ pip install -e '.[feishu]'
 # open.feishu.cn/app → 创建企业自建应用 → 凭证与基础信息
 FEISHU_APP_ID=cli_xxx
 FEISHU_APP_SECRET=xxx
-FEISHU_ALLOWED_USER=ou_xxx        # 你的 open_id；留空 = 谁都能用
+FEISHU_ALLOWED_USER=ou_xxx        # 你的 open_id；webhook 模式必填
 make feishu
 ```
 
@@ -206,8 +225,20 @@ no port forward — the same advantage Telegram's long-polling has. Subscribe to
 `im.message.receive_v1` and grant `im:message` + `im:message:send_as_bot`.
 
 A server that already has a public address can run `LINGXI_FEISHU_MODE=webhook`
-instead (`LINGXI_FEISHU_PORT`, default 5002); the same handler serves both
-transports, so an allowlist or a parsing fix cannot apply to only one of them.
+instead. It listens only on `127.0.0.1` (port 5002) by default; a public
+callback must explicitly set `LINGXI_FEISHU_HOST`, a non-empty
+`FEISHU_ALLOWED_USER`, and `FEISHU_VERIFICATION_TOKEN`. The token is checked
+inside the event payload (or the verification challenge), fail-closed before
+the handler runs; an absent token is refused. Encrypted-event mode via
+`FEISHU_ENCRYPT_KEY` is not supported by this webhook; use long connection mode.
+
+## WhatsApp
+
+The WhatsApp webhook requires `WHATSAPP_ALLOWED_PHONE`; an empty allowlist
+refuses to start and never means "answer anyone". Incoming requests still
+require Meta's `X-Hub-Signature-256`; an allowed sender's `message.id` is
+de-duplicated for the lifetime of this process so Meta retries do not run a
+second turn. Durable de-duplication across restarts is not part of this step.
 
 ## 微信 (scan to pair, `lingxi wechat`)
 

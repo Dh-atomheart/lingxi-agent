@@ -241,15 +241,6 @@ def _counting(fetch, calls):
     return counted
 
 
-def test_a_post_from_another_site_is_refused():
-    from lingxi.ops.dashboard import same_origin
-
-    assert same_origin(None, "localhost:7777") and same_origin("http://localhost:7777", "localhost:7777")
-    assert not same_origin("https://evil.example", "localhost:7777")
-    assert not same_origin("http://localhost:8000", "localhost:7777")
-    assert not same_origin("null", "localhost:7777")
-
-
 def test_extract_writes_nothing_outside_its_folder_and_no_links(tmp_path):
     dest = tmp_path / "x" / "y"
     dest.mkdir(parents=True)

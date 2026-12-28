@@ -18,6 +18,7 @@ from __future__ import annotations
 import hmac
 import re
 import secrets
+from urllib.parse import urlsplit
 
 from lingxi.daemon.protocol import (
     AUTH_SCHEME,
@@ -116,19 +117,86 @@ def extract_token(headers: object) -> str | None:
     return token
 
 
-def allowed_hosts(port: int) -> frozenset[str]:
-    """The closed set of Host header values for a server on loopback ``port``."""
+def normalize_origin(value: object, *, allow_trailing_slash: bool = False) -> str | None:
+    """One canonical ``scheme://host[:port]`` origin, or None if malformed.
+
+    An Origin header never ends in ``/``; a configured origin may, so startup
+    parsing opts in to accepting one trailing slash. Default ports are dropped
+    and scheme/host are lowercased, the same shape a browser serializes.
+    """
+    if not isinstance(value, str) or not value or value != value.strip():
+        return None
+    if any(ord(ch) < 33 or ord(ch) == 127 for ch in value) or "\\" in value:
+        return None
+    if allow_trailing_slash and value.endswith("/"):
+        value = value[:-1]
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if (scheme not in ("http", "https") or not parsed.netloc or parsed.path
+            or parsed.query or parsed.fragment or parsed.username is not None
+            or parsed.password is not None):
+        return None
+    host = parsed.hostname
+    if not host or any(ch.isspace() or ch in "/\\@#%*" for ch in host):
+        return None
+    host_part = f"[{host}]" if ":" in host else host
+    default = 443 if scheme == "https" else 80
+    if port is not None and port != default:
+        host_part += f":{port}"
+    return f"{scheme}://{host_part}"
+
+
+def _clean_extra_origins(extra_origins: object) -> tuple[str, ...]:
+    """Only well-formed, already canonical extra origins ever widen the gate."""
+    if extra_origins is None or isinstance(extra_origins, (str, bytes)):
+        return ()
+    try:
+        values = tuple(extra_origins)
+    except TypeError:
+        return ()
+    cleaned = []
+    for value in values:
+        normalized = normalize_origin(value)
+        if normalized is not None:
+            cleaned.append(normalized)
+    return tuple(dict.fromkeys(cleaned))
+
+
+def allowed_hosts(port: int, extra_origins: object = ()) -> frozenset[str]:
+    """The closed set of Host header values for a server on ``port``.
+
+    Loopback forms are always present. Extra full origins are only for an
+    explicitly configured non-loopback dashboard behind its own auth proxy;
+    daemon callers pass none and keep the loopback-only set.
+    """
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         return frozenset()
     suffix = str(port)
-    return frozenset({
+    hosts = {
         f"127.0.0.1:{suffix}",
         f"localhost:{suffix}",
         f"[::1]:{suffix}",
-    })
+    }
+    for origin in _clean_extra_origins(extra_origins):
+        hosts.add(origin.split("://", 1)[1])
+    return frozenset(hosts)
 
 
-def host_allowed(headers: object, port: int) -> bool:
+def allowed_origins(port: int, extra_origins: object = ()) -> frozenset[str]:
+    """Loopback origins for ``port`` plus any explicitly configured origins."""
+    local_hosts = allowed_hosts(port)
+    if not local_hosts:
+        return frozenset()
+    origins = {f"http://{host}" for host in local_hosts}
+    origins.update(_clean_extra_origins(extra_origins))
+    return frozenset(origins)
+
+
+def host_allowed(headers: object, port: int, extra_origins: object = ()) -> bool:
     """True only for exactly one clean Host header in the loopback allowlist."""
     values = _header_values(headers, "Host")
     if values is None or len(values) != 1:
@@ -138,24 +206,38 @@ def host_allowed(headers: object, port: int) -> bool:
         return False
     if host != host.strip() or any(ch in host for ch in "\r\n\t /@\\"):
         return False
-    return host.lower() in allowed_hosts(port)
+    return host.lower() in allowed_hosts(port, extra_origins)
 
 
-def origin_allowed(origin: str | None, port: int) -> bool:
+def origin_allowed(origin: str | None, port: int, extra_origins: object = ()) -> bool:
     """No Origin (CLI) is fine; a present Origin must be this loopback origin."""
     if origin is None:
         return True
-    if not isinstance(origin, str) or not origin or origin != origin.strip():
-        return False
-    if any(ord(ch) < 33 or ord(ch) == 127 for ch in origin):
-        return False
-    expected = {
-        f"http://{host}" for host in allowed_hosts(port)
-    }
-    return origin.lower() in expected
+    normalized = normalize_origin(origin)
+    return normalized is not None and normalized in allowed_origins(port, extra_origins)
 
 
-def _origin_header_allowed(headers: object, port: int) -> bool:
+def origin_matches_host(origin: str | None, host: object, port: int,
+                        extra_origins: object = ()) -> bool:
+    """Require one allowed Origin to name the same host as the request Host.
+
+    Missing Origin is the CLI/script case. A present origin that is allowed for
+    another configured host is refused: these dashboard requests are not a
+    cross-origin API.
+    """
+    if not isinstance(host, str) or not host or host != host.strip():
+        return False
+    allowed = allowed_hosts(port, extra_origins)
+    if host.lower() not in allowed:
+        return False
+    if origin is None:
+        return True
+    normalized = normalize_origin(origin)
+    return (normalized is not None and normalized in allowed_origins(port, extra_origins)
+            and normalized.split("://", 1)[1] == host.lower())
+
+
+def _origin_header_allowed(headers: object, port: int, extra_origins: object = ()) -> bool:
     values = _header_values(headers, "Origin")
     if values is None:
         return False
@@ -163,7 +245,7 @@ def _origin_header_allowed(headers: object, port: int) -> bool:
         return True
     if len(values) != 1 or not isinstance(values[0], str):
         return False
-    return origin_allowed(values[0], port)
+    return origin_allowed(values[0], port, extra_origins)
 
 
 def _target_path(path: str) -> str | None:

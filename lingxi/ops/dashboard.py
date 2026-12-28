@@ -15,7 +15,10 @@ voice/telegram gateways drive light up in the browser as it runs.
 
 The frontend is plain static files (static/index.html + style.css + app.js)
 served as-is — no build step, no framework. This file is just the server + API.
-Bound to 127.0.0.1 unless LINGXI_DASHBOARD_HOST says otherwise, which warns.
+Bound to 127.0.0.1 unless LINGXI_DASHBOARD_HOST says otherwise. A non-loopback
+bind requires LINGXI_DASHBOARD_ALLOWED_ORIGINS and should sit behind an
+authenticating TLS reverse proxy; every request is checked against that closed
+Host/Origin set before a route reads or writes anything.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from pathlib import Path
 
 from lingxi import lang
 from lingxi.config import load_settings
+from lingxi.daemon import auth as request_auth
 from lingxi.db import connect
 from lingxi.integrations import (
     apply_channel_disabled,
@@ -1313,19 +1317,48 @@ EMBED_ORIGINS = tuple(
 EMBED_ORIGINS_HEADER = "X-Lingxi-Embed-Origins"
 
 
-def same_origin(origin: str | None, host: str | None) -> bool:
-    """Whether a POST may run: it carries no Origin, or its Origin's host and
-    port are the Host it was sent to (spec 021 review). A browser adds Origin
-    to every cross-site POST, so a web page can no longer post /plugin or
-    anything else to localhost:7777. The hosted gateway forwards no Origin
-    (hosted/gateway/forward.py REQUEST_HEADERS) and checks it itself, so a
-    container sees none, and a script with no browser sends none."""
-    if not origin:
-        return True
-    from urllib.parse import urlsplit
+DASHBOARD_ORIGINS_ENV = "LINGXI_DASHBOARD_ALLOWED_ORIGINS"
 
-    netloc = urlsplit(origin.strip()).netloc.lower()
-    return bool(netloc) and netloc == (host or "").strip().lower()
+
+def dashboard_allowed_origins(env=None) -> tuple[str, ...]:
+    """The explicit non-loopback origins this dashboard process may serve.
+
+    Read once at startup; values are full origins, separated by whitespace or
+    commas. Invalid entries fail the bind rather than silently widening or
+    weakening the gate. Loopback origins are always accepted and are not read
+    from this variable.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(DASHBOARD_ORIGINS_ENV, "")
+    origins: list[str] = []
+    for item in raw.replace(",", " ").split():
+        normalized = request_auth.normalize_origin(item, allow_trailing_slash=True)
+        if normalized is None:
+            raise ValueError(
+                f"{DASHBOARD_ORIGINS_ENV} contains an invalid origin: {item!r}. "
+                "Use full origins such as https://assistant.example.com")
+        origins.append(normalized)
+    return tuple(dict.fromkeys(origins))
+
+
+def _bind_is_loopback(host: str) -> bool:
+    value = (host or "").strip().lower().removeprefix("[").removesuffix("]")
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def dashboard_startup_origins(host: str, env=None) -> tuple[str, ...]:
+    """Allowed extra origins, refusing an unauthenticated off-loopback bind."""
+    origins = dashboard_allowed_origins(env)
+    if not _bind_is_loopback(host) and not origins:
+        raise ValueError(
+            f"LINGXI_DASHBOARD_HOST={host} is not loopback; set "
+            f"{DASHBOARD_ORIGINS_ENV} to the full origin(s) that will reach it")
+    return origins
 
 
 def _loopback_client(host: str) -> bool:
@@ -1375,6 +1408,43 @@ STATIC_TYPES = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _reject_request(self, message: str) -> None:
+        body = json.dumps({"error": message, "message": message}).encode("utf-8")
+        self.send_response(403)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _request_allowed(self, *, require_origin: bool) -> bool:
+        """Host/Origin gate for every plain-dashboard request.
+
+        The check runs before route dispatch, so a DNS-rebound page or another
+        site cannot even reach a GET reader. An absent Origin is the CLI/script
+        case; browsers add Origin to cross-site and same-origin POSTs.
+        """
+        address = getattr(self.server, "server_address", ("", 0))
+        try:
+            port = int(address[1])
+        except (IndexError, TypeError, ValueError):
+            port = 0
+        extra = getattr(self.server, "dashboard_allowed_origins", None)
+        if extra is None:
+            try:
+                extra = dashboard_allowed_origins()
+            except ValueError:
+                extra = ()
+        if not request_auth.host_allowed(self.headers, port, extra_origins=extra):
+            self._reject_request("This Host is not allowed for the Lingxi dashboard")
+            return False
+        if require_origin and not request_auth.origin_matches_host(
+                self.headers.get("Origin"), self.headers.get("Host"), port,
+                extra_origins=extra):
+            self._reject_request("This request came from another site")
+            return False
+        return True
+
     def _send(self, body: bytes, ctype: str, *, no_cache: bool = False) -> None:
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -1387,6 +1457,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._request_allowed(require_origin=False):
+            return
         if self.path == "/api/data":
             self._send(json.dumps(collect(), default=str).encode(), "application/json")
         elif self.path == "/api/session" or self.path.startswith("/api/session?"):
@@ -1544,13 +1616,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json_status(status, payload)
 
     def do_POST(self):
-        if not same_origin(self.headers.get("Origin"), self.headers.get("Host")):
-            body = json.dumps({"error": "this request came from another site"}).encode()
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        if not self._request_allowed(require_origin=True):
             return
         length = int(self.headers.get("Content-Length", 0))
         if self.path == "/api/workbench":
@@ -1778,14 +1844,16 @@ def bind_host() -> str:
 
     A container has to answer on its own address, so this is configurable —
     but the dashboard has no authentication and its SQL console runs
-    arbitrary SQL, so leaving loopback prints a warning to the terminal that
-    chose it.
+    arbitrary SQL. Leaving loopback therefore prints a warning, and startup
+    refuses unless LINGXI_DASHBOARD_ALLOWED_ORIGINS names the exact origins
+    that may reach it (normally an authenticating TLS reverse proxy).
     """
     host = os.getenv("LINGXI_DASHBOARD_HOST", "127.0.0.1").strip() or "127.0.0.1"
-    if host not in LOOPBACK:
+    if not _bind_is_loopback(host):
         print(f"warning: LINGXI_DASHBOARD_HOST={host} — the dashboard has no "
               f"authentication and its SQL console runs arbitrary SQL. "
-              f"Only do this behind something that authenticates.")
+              f"Set {DASHBOARD_ORIGINS_ENV} and only do this behind something "
+              f"that authenticates.")
     return host
 
 
@@ -1797,6 +1865,10 @@ def main() -> None:
     # iterations, and bind_host() prints the off-loopback security warning. Ten
     # busy ports used to print it ten times, which teaches people to skip it.
     host = bind_host()
+    try:
+        extra_origins = dashboard_startup_origins(host)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     from lingxi.config import home_notice
     if notice := home_notice():
         print(notice)
@@ -1806,6 +1878,7 @@ def main() -> None:
         except OSError:
             print(f"port {port} busy, trying {port + 1}…")
             continue
+        server.dashboard_allowed_origins = extra_origins
         # One owner for gateway lifecycle: configuration saves can now stop and
         # restart a bot in-process instead of requiring a dashboard restart.
         from lingxi.gateway.discord import start_in_background as start_discord
