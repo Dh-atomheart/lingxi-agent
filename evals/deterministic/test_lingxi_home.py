@@ -14,12 +14,22 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from lingxi import config
-from lingxi.config import COPY_COMMAND, describe_home, home_notice, resolve_home
+from lingxi.config import (
+    COPY_COMMAND,
+    COPY_COMMAND_WINDOWS,
+    copy_command,
+    describe_home,
+    home_notice,
+    resolve_home,
+)
 
 
 def _layout(tmp_path: Path, *, legacy_db: bool, global_dir: bool, global_db: bool):
@@ -55,8 +65,15 @@ def test_a_legacy_folder_keeps_answering_and_prints_the_copy_command(tmp_path):
     assert resolve_home(env={}, cwd=cwd, user_home=user_home) == config.HomeChoice(cwd / ".lingxi-agent", "legacy")
     notice = home_notice(env={}, cwd=cwd, user_home=user_home)
     assert "Lingxi is using ./.lingxi-agent" in notice
-    assert COPY_COMMAND in notice
+    assert copy_command() in notice
     assert COPY_COMMAND == "mkdir -p ~/.lingxi-agent && cp -R ./.lingxi-agent/. ~/.lingxi-agent/"
+
+
+def test_each_platform_gets_its_own_copy_command():
+    assert copy_command(windows=False) == COPY_COMMAND
+    assert copy_command(windows=True) == COPY_COMMAND_WINDOWS
+    assert "New-Item" in COPY_COMMAND_WINDOWS and "Copy-Item" in COPY_COMMAND_WINDOWS
+    assert ".lingxi-agent" in COPY_COMMAND_WINDOWS
 
 
 def test_a_home_folder_without_state_db_does_not_hide_legacy_memory(tmp_path):
@@ -67,11 +84,29 @@ def test_a_home_folder_without_state_db_does_not_hide_legacy_memory(tmp_path):
 
 def test_the_printed_command_copies_into_home_without_nesting(tmp_path):
     cwd, user_home = _layout(tmp_path, legacy_db=True, global_dir=True, global_db=False)
-    subprocess.run(["sh", "-c", COPY_COMMAND], cwd=cwd, check=True,
-                   env={**os.environ, "HOME": str(user_home)})
+    (cwd / ".lingxi-agent" / "memory").mkdir()
+    (cwd / ".lingxi-agent" / "memory" / "1.md").write_text("one", encoding="utf-8")
+    (user_home / ".lingxi-agent" / "memory").mkdir()
+    (user_home / ".lingxi-agent" / "memory" / "2.md").write_text("two", encoding="utf-8")
+    command = copy_command()
+    env = {**os.environ, "HOME": str(user_home), "USERPROFILE": str(user_home)}
+    if os.name == "nt":
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if shell is None:
+            pytest.skip("no PowerShell on PATH to execute the Windows copy hint")
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
+                       cwd=cwd, check=True, env=env, timeout=90)
+    else:
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("no POSIX sh on PATH to execute the POSIX copy hint")
+        subprocess.run([shell, "-c", command], cwd=cwd, check=True, env=env, timeout=60)
     assert (user_home / ".lingxi-agent" / "state.db").read_text(encoding="utf-8") == "legacy"
     assert (user_home / ".lingxi-agent" / "message.txt").exists()
+    assert (user_home / ".lingxi-agent" / "memory" / "1.md").read_text(encoding="utf-8") == "one"
+    assert (user_home / ".lingxi-agent" / "memory" / "2.md").read_text(encoding="utf-8") == "two"
     assert not (user_home / ".lingxi-agent" / ".lingxi-agent").exists()
+    assert not (user_home / ".lingxi-agent" / "memory" / "memory").exists()
     assert (cwd / ".lingxi-agent" / "state.db").exists(), "the copy must leave the original in place"
     assert resolve_home(env={}, cwd=cwd, user_home=user_home).rule == "global"
 

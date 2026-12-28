@@ -9,6 +9,10 @@ without it use the command the target runs — `python -m lingxi` for `make run`
 check lingxi evals scripts` for `make lint` — or install make with
 `winget install ezwinports.make`.
 
+The full local baseline (Ruff, skills, `.env.example`, Python deterministic
+evals and the desktop Node tests) is `python scripts/verify.py`; `make verify`
+is the same command.
+
 ## lingxi
 
 | Command | Does |
@@ -51,6 +55,7 @@ workflows.
 | `make telegram` · `make discord` · `make whatsapp` | the messaging gateways |
 | `make brief` · `make gather` | the morning briefing, as a loop or as a graph |
 | `make eval` | deterministic evals (0/1, no judge involved) |
+| `make verify` | full local baseline: lint, skills, `.env.example`, Python + desktop Node tests |
 | `make eval-judge` | LLM-as-judge evals (scored %, needs an API key) |
 | `make gate` | the release gate: deterministic must pass, judge must clear its threshold |
 | `make lint` | ruff over the code and the evals |

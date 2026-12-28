@@ -59,6 +59,18 @@ class HomeChoice(NamedTuple):
 # the folder: `cp -R ./.lingxi ~/.lingxi-agent` puts the copy at ~/.lingxi-agent/.lingxi whenever
 # ~/.lingxi-agent already exists. It copies, never moves (public hard rule 1).
 COPY_COMMAND = "mkdir -p ~/.lingxi-agent && cp -R ./.lingxi-agent/. ~/.lingxi-agent/"
+COPY_COMMAND_WINDOWS = (
+    'New-Item -ItemType Directory -Force "$HOME\\.lingxi-agent" | Out-Null; '
+    'Get-ChildItem -LiteralPath ".\\.lingxi-agent" -Force | '
+    'Copy-Item -Destination "$HOME\\.lingxi-agent" -Recurse -Force'
+)
+
+
+def copy_command(windows: bool | None = None) -> str:
+    """The copy-contents command for this platform, leaving the original intact."""
+    if windows is None:
+        windows = os.name == "nt"
+    return COPY_COMMAND_WINDOWS if windows else COPY_COMMAND
 
 
 def resolve_home(env: Mapping[str, str] | None = None, cwd: Path | None = None,
@@ -93,7 +105,7 @@ def home_notice(cwd: Path | None = None, user_home: Path | None = None,
     legacy = cwd / ".lingxi-agent"
     if choice.rule == "legacy":
         return ("Lingxi is using ./.lingxi-agent (your memory from before v0.2). To move it to "
-                f"~/.lingxi-agent, where Lingxi looks from any folder: {COPY_COMMAND}")
+                f"~/.lingxi-agent, where Lingxi looks from any folder: {copy_command()}")
     if (choice.rule == "global" and (legacy / "state.db").exists()
             and legacy.resolve() != choice.path.resolve()):
         return ("Lingxi is using ~/.lingxi-agent and ignoring ./.lingxi-agent in this folder, which holds "

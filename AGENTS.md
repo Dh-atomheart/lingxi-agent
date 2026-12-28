@@ -78,6 +78,8 @@ Everything else in the rulebook is checked in review. The judge evals in
 No `make` (Windows, mostly)? Each target is one command: `python -m pytest -q evals/deterministic`
 for `eval`, `python -m ruff check lingxi evals scripts` for `lint`, `python -m lingxi` for `run`.
 The Makefile uses `.venv/Scripts/python.exe` when it finds one.
+`python scripts/verify.py` runs the local baseline: Ruff, skills, `.env.example`,
+Python deterministic evals and the desktop Node tests.
 
 ## Maintainers
 

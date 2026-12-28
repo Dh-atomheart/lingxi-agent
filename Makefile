@@ -18,7 +18,7 @@ PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || \
 export LINGXI_HOME ?= $(CURDIR)/.lingxi
 
 .PHONY: run voice telegram discord wechat feishu whatsapp brief gather dashboard trace
-.PHONY: eval eval-judge gate shootout shootout-coding lint
+.PHONY: eval eval-judge gate shootout shootout-coding lint verify
 
 run:            ## chat with Lingxi in the terminal
 	$(PY) -m lingxi
@@ -72,3 +72,6 @@ shootout-coding: ## coding round via pi, scored by tests: make shootout-coding R
 
 lint:
 	$(PY) -m ruff check lingxi evals scripts
+
+verify:         ## full local baseline: lint, skills, env check, Python + desktop Node tests
+	$(PY) scripts/verify.py

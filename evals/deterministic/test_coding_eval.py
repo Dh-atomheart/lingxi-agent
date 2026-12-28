@@ -8,12 +8,9 @@ code, not pi's prose."""
 
 from __future__ import annotations
 
-import shutil
 import sys
 
 from lingxi.ops import coding_eval as ce
-
-_TRUE = shutil.which("true") or "/usr/bin/true"   # a real no-op binary, exits 0
 
 # The `verify` command runs in a shell, so it names an interpreter the way a
 # contributor would. `python3` is not one on Windows: there is no python3.exe,
@@ -24,7 +21,43 @@ PY = f'"{sys.executable}"'
 
 
 def _stub_pi(monkeypatch):
-    monkeypatch.setattr(ce.shutil, "which", lambda name: _TRUE)
+    """A no-op pi without relying on POSIX /bin/true existing on Windows.
+
+    Only the pi process is faked; the verify command still runs for real
+    through the saved subprocess functions, so the exit code remains the
+    verdict this test is about.
+    """
+    fake = "fake-pi"
+    real_run = ce.subprocess.run
+    real_popen = ce.subprocess.Popen
+    monkeypatch.setattr(ce.shutil, "which", lambda name: fake if name == "pi" else None)
+
+    def is_pi(command):
+        return isinstance(command, (list, tuple)) and bool(command) and command[0] == fake
+
+    class FakePopen:
+        def __init__(self):
+            self.stdout = iter(())
+            self.returncode = 0
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    def fake_run(command, *args, **kwargs):
+        if is_pi(command):
+            return ce.subprocess.CompletedProcess(command, 0, "", "")
+        return real_run(command, *args, **kwargs)
+
+    def fake_popen(command, *args, **kwargs):
+        if is_pi(command):
+            return FakePopen()
+        return real_popen(command, *args, **kwargs)
+
+    monkeypatch.setattr(ce.subprocess, "run", fake_run)
+    monkeypatch.setattr(ce.subprocess, "Popen", fake_popen)
 
 
 def test_verify_pass_is_the_verdict(tmp_path, monkeypatch):
