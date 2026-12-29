@@ -113,11 +113,14 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
     # this provider would actually use — not the leftover LINGXI_MODEL that
     # get_client would drop.
     model, small_model = models_for(name, s.model, s.small_model)
+    from lingxi.loop.prompt_cache import plan_for
+
     out = {
         "provider": name,
         "model": model,
         "small_model": small_model,
         "endpoint": base or name,
+        "prompt_cache": plan_for(name).as_dict(),
     }
     # Where can this provider's models be listed? An explicit catalog_url wins
     # (kimi chats on the anthropic wire but lists on its OpenAI-compatible API;

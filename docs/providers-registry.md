@@ -165,3 +165,11 @@ the picker can show that saved list with `from_saved` and its age; it is never
 treated as a fresh capability guarantee, and a listing for one endpoint is not
 reused for another. Live catalog prices are re-seeded only from that saved
 observation, not from the rough provider-level fallback.
+
+Provider rows may declare `prompt_cache = "implicit"` or `"explicit"` when the
+transport capability is verified. The policy helper (and `/api/models`
+metadata) reports none/implicit/explicit/unknown separately; explicit cache is
+only proposed when the provider's data policy permits cache storage. A stable
+session-scoped draft key is offered for a real conversation id, never a new
+random key per process. These are capability facts and plans, not a claim that
+every request carries cache markers yet.

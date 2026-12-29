@@ -111,6 +111,7 @@ class Provider:
     model_env: str = ""
     small_model_env: str = ""
     scoped_credentials: bool = False
+    prompt_cache: str = "unknown"
 
     def label_text(self, name: str) -> str:
         """What the UI calls this row."""
@@ -192,6 +193,7 @@ def _provider(row: dict) -> Provider:
         model_env=row.get("model_env", ""),
         small_model_env=row.get("small_model_env", ""),
         scoped_credentials=row.get("scoped_credentials", False),
+        prompt_cache=row.get("prompt_cache", "unknown"),
     )
 
 

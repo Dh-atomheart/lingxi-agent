@@ -51,6 +51,8 @@
 #                         unknown — never "safe". Unknown blocks automatic
 #                         fallback and explicit prompt caching, not a manually
 #                         chosen call.
+#   prompt_cache          optional transport capability: "implicit" or
+#                         "explicit". Absence is unknown, not "no cache".
 #
 # Model ids age. When one 404s, fix the row -- every past race and spend figure
 # is derived at read time, so a correction here fixes history too.
@@ -61,6 +63,7 @@ key_env = "ANTHROPIC_API_KEY"
 model = "claude-sonnet-5"
 small_model = "claude-haiku-4-5-20251001"
 catalog_url = "https://api.anthropic.com/v1/models"
+prompt_cache = "explicit"
 flagship = "claude-opus-4-8"
 fast = "claude-sonnet-5"
 key_url = "https://console.anthropic.com/settings/keys"
@@ -81,6 +84,7 @@ key_env = "OPENAI_API_KEY"
 model = "gpt-5.5"
 small_model = "gpt-4.1-mini"
 catalog_url = "https://api.openai.com/v1/models"
+prompt_cache = "implicit"
 key_url = "https://platform.openai.com/api-keys"
 price = [2.5, 15.0]
 
@@ -103,6 +107,7 @@ price = [1.0, 3.0]
 kind = "openai"
 key_env = "GEMINI_API_KEY"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+prompt_cache = "implicit"
 model = "gemini-3.5-flash"
 small_model = "gemini-3.1-flash-lite"
 flagship = "gemini-3.1-pro-preview"
@@ -114,6 +119,7 @@ price = [0.3, 2.5]
 kind = "openai"
 key_env = "DEEPSEEK_API_KEY"
 base_url = "https://api.deepseek.com"
+prompt_cache = "implicit"
 model = "deepseek-v4-pro"
 small_model = "deepseek-v4-pro"
 key_url = "https://platform.deepseek.com/api_keys"
