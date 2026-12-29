@@ -121,14 +121,14 @@ class Session:
         # save_note, so one turn does not save the same fact with both tools.
         self.remember_tool: str | None = None
 
-    def build_system(self, user_message: str, notify=None) -> str:
+    def build_system(self, user_message: str, notify=None, *, split_clock: bool = False):
         from datetime import datetime
 
         # The agent runs on your laptop, so it should know your laptop's clock.
         # Local time WITH the timezone name — enough to resolve "in 30 minutes".
         now = datetime.now().astimezone()
+        clock = f"Right now it is {now:%A, %Y-%m-%d %H:%M} ({now:%Z}, UTC{now:%z})."
         parts = [load_soul(self.settings),
-                 f"\nRight now it is {now:%A, %Y-%m-%d %H:%M} ({now:%Z}, UTC{now:%z}).",
                  # the agent should know its own brain — "what model are you?"
                  # is the first question every curious user asks
                  (f"Your model: you are running on '{self.settings.model}' via the "
@@ -159,7 +159,14 @@ class Session:
             if skills:
                 parts.append("\nRelevant skill instructions:\n" + skills)
 
-        return "\n".join(parts)
+        if split_clock:
+            # The clock changes by the minute.  Callers put it at the tail of
+            # the current user input so it cannot invalidate a stable system
+            # prefix (and any provider cache attached to it).
+            return "\n".join(parts), clock
+        # Keep the old assembled order for callers that still ask for one
+        # string (docs, direct Session users and older deterministic evals).
+        return "\n".join([parts[0], "\n" + clock, *parts[1:]])
 
     def add_exchange(self, user_message: str, reply: str, tool_calls: list | None = None,
                      source: str = "cli", meta: dict | None = None) -> int | None:

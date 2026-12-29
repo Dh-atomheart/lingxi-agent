@@ -41,3 +41,22 @@ def test_system_prompt_includes_own_model_identity():
     settings.provider, settings.model = "kimi", "kimi-k3"
     system = Session(settings, memory=None).build_system("what model are you?")
     assert "kimi-k3" in system and "'kimi' provider" in system
+
+
+def test_app_keeps_the_minute_clock_out_of_the_cacheable_system_prefix(tmp_path):
+    from evals.helpers import ScriptedClient, make_lingxi, response, text_block
+
+    seen = []
+
+    class Client(ScriptedClient):
+        def _create(self, **kwargs):
+            seen.append({**kwargs, "messages": list(kwargs.get("messages", []))})
+            return super()._create(**kwargs)
+
+    gate_skip = response([text_block('{"retrieve": false, "query": "", "reason": "t"}')])
+    app = make_lingxi(tmp_path / "home", client=Client([gate_skip, response([text_block("ok")])]))
+    app.respond("hello")
+    call = seen[-1]
+    assert "Right now it is" not in call["system"]
+    assert "Right now it is" in call["messages"][-1]["content"]
+    assert "<runtime_clock>" in call["messages"][-1]["content"]

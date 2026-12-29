@@ -178,3 +178,9 @@ data policy allows explicit caching, the runtime currently adds one ephemeral
 not mark the system prompt or message tail yet: today those contain a minute
 clock and per-turn memory, so a marker would pay for a cache write that cannot
 be reused. Stable context epochs remain follow-up work.
+
+The runtime clock is no longer inserted at the top of the system prompt. The
+application appends it as `<runtime_clock>` at the end of the current user
+input, so calls within a turn share a stable system prefix while the model
+still knows the local date, minute and timezone. Memory retrieval and the
+conversation window still need the epoch work described above.

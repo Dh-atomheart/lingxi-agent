@@ -405,14 +405,19 @@ class Lingxi:
         """The classic turn: assemble working memory, run THE loop. Extracted
         verbatim so the graph's full_agent node calls the SAME code as the
         flag-off default — loop-as-a-node can never drift from loop-as-default."""
-        system = self.session.build_system(user_message, notify=notify)
+        system, clock = self.session.build_system(user_message, notify=notify, split_clock=True)
         # Working memory is a bounded window: only the last N turns (2 rows
         # each) enter the prompt, so context/cost/latency stay flat no matter
         # how long the conversation runs. Older turns live in state.db and
         # come back via the retrieval gate + episodic memory when relevant.
         window = self.settings.history_turns * 2
+        user_content = with_context(user_message, self._turn_context)
+        if clock:
+            # Runtime facts are data at the tail, not the top of a cacheable
+            # system prefix.  The visible/history message stays unchanged.
+            user_content = f"<runtime_clock>{clock}</runtime_clock>\n\n{user_content}"
         messages = self.session.history[-window:] + [
-            {"role": "user", "content": with_context(user_message, self._turn_context)}]
+            {"role": "user", "content": user_content}]
 
         # Spec 009 A: research starts from what the company brain already
         # knows. The searches run here, before the model's first call, and

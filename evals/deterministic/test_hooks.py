@@ -230,7 +230,8 @@ def test_a_failing_hook_leaves_the_turn_as_it_would_have_been(tmp_path):
     result = lingxi.respond("can I ship today?", source="cli")
     _stopped(lingxi)
     assert result.reply == "You ship on Fridays."
-    assert client.loop_calls[0]["messages"][-1]["content"] == "can I ship today?"
+    sent = client.loop_calls[0]["messages"][-1]["content"]
+    assert sent.endswith("can I ship today?") and "<runtime_clock>" in sent
 
 
 def test_stop_does_not_hold_the_reply(tmp_path):
@@ -385,7 +386,8 @@ def test_a_failure_around_the_hooks_leaves_the_turn_running(tmp_path, monkeypatc
     result = lingxi.respond("can I ship today?", source="cli")
     _stopped(lingxi)
     assert result.reply == "You ship on Fridays." and bridge.calls == []
-    assert client.loop_calls[0]["messages"][-1]["content"] == "can I ship today?"
+    sent = client.loop_calls[0]["messages"][-1]["content"]
+    assert sent.endswith("can I ship today?") and "<runtime_clock>" in sent
 
 
 def test_a_plugins_line_for_the_person_is_kept_and_not_hidden_with_telemetry(tmp_path):
