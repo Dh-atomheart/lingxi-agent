@@ -81,9 +81,9 @@ in CI, so providers other than the one you actually tested stay unverified.
 
 OpenCode Go is the recommended OpenCode route; Zen's free models remain
 rate-limited. Failures are reported honestly without automatic model/provider
-switching. On 2026-12-29 a single manual probe of `opencode_go` /
-`deepseek-v4.1-flash` passed; Anthropic, OpenAI, DeepSeek and the other
-providers were verified only by offline tests here. Managed attempts keep missing usage and unknown prices distinct from zero.
+switching. On 2026-12-29 two manual probes of `opencode_go` /
+`deepseek-v4.1-flash` passed; the latest verified a tool call and one closed
+attempt. Anthropic, OpenAI, DeepSeek and others remain offline-only. Unknown usage and price stay unknown, not zero.
 
 ## What is deliberately not built
 
