@@ -121,7 +121,8 @@ class Session:
         # save_note, so one turn does not save the same fact with both tools.
         self.remember_tool: str | None = None
 
-    def build_system(self, user_message: str, notify=None, *, split_clock: bool = False):
+    def build_system(self, user_message: str, notify=None, *, split_clock: bool = False,
+                     split_runtime: bool = False):
         from datetime import datetime
 
         # The agent runs on your laptop, so it should know your laptop's clock.
@@ -147,6 +148,7 @@ class Session:
         if self.remember_tool:
             parts.append(one_tool_line(self.remember_tool))
 
+        volatile: list[str] = []
         if self.memory is not None:
             # Hero moment #1: a cheap judge decides IF we retrieve at all —
             # default-on retrieval is slow and biases answers (see
@@ -154,10 +156,19 @@ class Session:
             retrieved = self.memory.gated_retrieve(user_message, notify=notify)
             self.retrieved = retrieved
             if retrieved:
-                parts.append("\nRelevant memory:\n" + retrieved)
+                block = "\nRelevant memory:\n" + retrieved
+                (volatile if split_runtime else parts).append(block)
             skills = self.memory.matching_skills(user_message)
             if skills:
-                parts.append("\nRelevant skill instructions:\n" + skills)
+                block = "\nRelevant skill instructions:\n" + skills
+                (volatile if split_runtime else parts).append(block)
+
+        if split_runtime:
+            # Clock, retrieved memory and matching skill text are per-turn
+            # inputs.  They sit after the stable system prefix instead of
+            # rewriting it every call.
+            volatile.insert(0, f"<runtime_clock>{clock}</runtime_clock>")
+            return "\n".join(parts), "\n\n".join(volatile)
 
         if split_clock:
             # The clock changes by the minute.  Callers put it at the tail of

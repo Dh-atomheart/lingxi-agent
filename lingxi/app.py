@@ -405,19 +405,13 @@ class Lingxi:
         """The classic turn: assemble working memory, run THE loop. Extracted
         verbatim so the graph's full_agent node calls the SAME code as the
         flag-off default — loop-as-a-node can never drift from loop-as-default."""
-        system, clock = self.session.build_system(user_message, notify=notify, split_clock=True)
+        system, runtime_notes = self.session.build_system(
+            user_message, notify=notify, split_runtime=True)
         # Working memory is a bounded window: only the last N turns (2 rows
         # each) enter the prompt, so context/cost/latency stay flat no matter
         # how long the conversation runs. Older turns live in state.db and
         # come back via the retrieval gate + episodic memory when relevant.
         window = self.settings.history_turns * 2
-        user_content = with_context(user_message, self._turn_context)
-        if clock:
-            # Runtime facts are data at the tail, not the top of a cacheable
-            # system prefix.  The visible/history message stays unchanged.
-            user_content = f"<runtime_clock>{clock}</runtime_clock>\n\n{user_content}"
-        messages = self.session.history[-window:] + [
-            {"role": "user", "content": user_content}]
 
         # Spec 009 A: research starts from what the company brain already
         # knows. The searches run here, before the model's first call, and
@@ -428,11 +422,19 @@ class Lingxi:
             known = brain.read_first(user_message, self.brain_search, self.brain_get)
             for call in known.calls:
                 notify("tool", call)
-            system += known.context
+            runtime_notes = "\n\n".join(p for p in (runtime_notes, known.context) if p)
         # build_system appended the retrieval-gate result, and read_first (when
         # it ran) appended research memory. Name those characters separately so
         # the live context layers show memory as memory, not as system prompt.
-        memory_chars = len(self.session.retrieved) + len(known.context or "")
+        memory_chars = 0
+
+        user_content = with_context(user_message, self._turn_context)
+        if runtime_notes:
+            # Runtime facts are data at the tail, not the top of a cacheable
+            # system prefix.  The visible/history message stays unchanged.
+            user_content = f"{runtime_notes}\n\n{user_content}"
+        messages = self.session.history[-window:] + [
+            {"role": "user", "content": user_content}]
 
         result = run_loop(
             client=self.client,

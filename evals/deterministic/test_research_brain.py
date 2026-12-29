@@ -45,9 +45,12 @@ class RecordingClient(ScriptedClient):
     def __init__(self, script):
         super().__init__(script)
         self.systems: list[str] = []
+        self.prompts: list[str] = []
 
     def _create(self, **kwargs):
         self.systems.append(kwargs.get("system", ""))
+        messages = kwargs.get("messages") or []
+        self.prompts.append(str(messages[-1].get("content", "")) if messages else "")
         return super()._create(**kwargs)
 
 
@@ -126,12 +129,12 @@ def test_a_research_turn_searches_lingxi_memory_before_any_treg_call(tmp_path, m
          "limit": brain.REPORT_LIMIT}]
 
     # the loop's first call (after the retrieval gate's) carries what was found, with dates
-    system = client.systems[1]
-    assert brain.HEADING + BLOCK in system
-    assert 'Report "Mem0 competitors, 2026-09-15", saved 2026-09-15 (memory rep-0915' in system
-    assert "2026-09-20: Mem0 raised a $24M Series A in 2025-10. (memory fact-0920)" in system
-    assert "older than 30 days" in system
-    assert system.index("rep-0915") < system.index("fact-0920"), "the report comes first"
+    prompt_tail = client.prompts[1]
+    assert brain.HEADING + BLOCK in prompt_tail
+    assert 'Report "Mem0 competitors, 2026-09-15", saved 2026-09-15 (memory rep-0915' in prompt_tail
+    assert "2026-09-20: Mem0 raised a $24M Series A in 2025-10. (memory fact-0920)" in prompt_tail
+    assert "older than 30 days" in prompt_tail
+    assert prompt_tail.index("rep-0915") < prompt_tail.index("fact-0920"), "the report comes first"
 
     assert [u["id"] for u in result.used] == ["fact-0920", "rep-0915"]
     assert result.used[1]["report"] and result.used[1]["created_at"] == "2026-09-15"

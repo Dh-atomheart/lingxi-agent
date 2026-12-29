@@ -182,5 +182,8 @@ be reused. Stable context epochs remain follow-up work.
 The runtime clock is no longer inserted at the top of the system prompt. The
 application appends it as `<runtime_clock>` at the end of the current user
 input, so calls within a turn share a stable system prefix while the model
-still knows the local date, minute and timezone. Memory retrieval and the
-conversation window still need the epoch work described above.
+still knows the local date, minute and timezone. Retrieved memory and matching
+skill instructions now travel in the same per-turn tail, not in system;
+research context joins them. This keeps per-query retrieval from rewriting
+the system prefix. The conversation window and in-turn trimming still need
+the epoch work described above.

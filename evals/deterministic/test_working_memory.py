@@ -60,3 +60,22 @@ def test_app_keeps_the_minute_clock_out_of_the_cacheable_system_prefix(tmp_path)
     assert "Right now it is" not in call["system"]
     assert "Right now it is" in call["messages"][-1]["content"]
     assert "<runtime_clock>" in call["messages"][-1]["content"]
+
+
+def test_retrieved_memory_is_volatile_tail_context_not_system_prefix(tmp_path):
+    from lingxi.config import Settings
+    from lingxi.runtime.session import Session
+
+    class Memory:
+        def gated_retrieve(self, message, notify=None):
+            return "alice likes tea"
+
+        def matching_skills(self, message):
+            return "meeting-prep instructions"
+
+    session = Session(Settings(home=tmp_path), memory=Memory())
+    stable, runtime = session.build_system("what does alice like?", split_runtime=True)
+    assert "alice likes tea" not in stable
+    assert "meeting-prep instructions" not in stable
+    assert "Relevant memory" in runtime and "alice likes tea" in runtime
+    assert "Relevant skill instructions" in runtime

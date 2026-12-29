@@ -191,9 +191,12 @@ class SystemClient(ScriptedClient):
     def __init__(self, script):
         super().__init__(script)
         self.systems: list[str] = []
+        self.prompts: list[str] = []
 
     def _create(self, **kwargs):
         self.systems.append(str(kwargs.get("system", "")))
+        messages = kwargs.get("messages") or []
+        self.prompts.append(str(messages[-1].get("content", "")) if messages else "")
         return super()._create(**kwargs)
 
 
@@ -237,7 +240,7 @@ def test_an_audience_brief_turn_saves_one_report(tmp_path, monkeypatch):
     events = []
     result = app.respond(REHEARSAL, observer=lambda kind, ev: events.append((kind, ev)))
 
-    assert any("lingxi-report v1" in s for s in client.systems), "the skill reached the prompt"
+    assert any("lingxi-report v1" in s for s in client.prompts), "the skill reached the prompt tail"
     saved = [args for tool, args in bridge.calls if tool == "memory.remember"]
     assert len(saved) == 1 and saved[0]["body"].startswith(reports.MARKER)
     assert saved[0]["kind"] == "semantic" and saved[0]["scope"] == "project:Company brain"
