@@ -72,3 +72,30 @@ def test_without_a_budget_no_cost_behaviour_is_added(tmp_path):
     _client(tmp_path, inner, provider="newco", model="new-model").messages.create(
         model="new-model", messages=[], max_tokens=2)
     assert called == [1]
+
+
+def test_known_context_window_is_enforced_before_dispatch(tmp_path, monkeypatch):
+    from lingxi.loop.model_budget import ContextWindowExceeded
+    from lingxi.ops import pricing
+
+    monkeypatch.setattr(pricing, "_rate_cache", {})
+    pricing.remember_context_window("tiny-model", 100, provider="p")
+    calls = []
+    inner = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: calls.append(kw)))
+    with pytest.raises(ContextWindowExceeded):
+        _client(tmp_path, inner, provider="p", model="tiny-model").messages.create(
+            model="tiny-model", messages=[{"role": "user", "content": "x" * 700}],
+            max_tokens=20)
+    assert calls == []
+
+
+def test_unknown_context_window_is_not_guessed(tmp_path):
+    called = []
+    inner = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: (
+        called.append(1) or SimpleNamespace(content=[], stop_reason="end_turn",
+                                            usage=SimpleNamespace(input_tokens=1,
+                                                                  output_tokens=1)))))
+    _client(tmp_path, inner, provider="p", model="unknown-window").messages.create(
+        model="unknown-window", messages=[{"role": "user", "content": "x" * 10_000}],
+        max_tokens=2)
+    assert called == [1]

@@ -23,6 +23,10 @@ class BudgetExceeded(RuntimeError):
         self.user_message = message
 
 
+class ContextWindowExceeded(BudgetExceeded):
+    """Estimated prompt + reserved output cannot fit the model's known window."""
+
+
 def limit_usd() -> float | None:
     raw = os.getenv("LINGXI_TURN_BUDGET_USD", "").strip()
     if not raw:
@@ -108,3 +112,27 @@ def check_before_request(home, *, provider: str, model: str, request: dict[str, 
         raise BudgetExceeded(
             f"This call could raise the turn to ${spent + quote['amount']:.6f}, "
             f"above the ${limit:.4f} turn budget. Lower max_tokens or raise the budget.")
+
+
+def check_context_window(*, provider: str, model: str, request: dict[str, Any]) -> None:
+    """Refuse a known-too-large request using the same conservative estimate.
+
+    This only fires when the model catalog declares a positive window.  An
+    unknown window is not guessed, and actual provider-reported usage remains
+    the billing source.  Local estimate is intentionally pessimistic so a
+    false refusal is possible only near the boundary, not a false allowance.
+    """
+    from lingxi.ops import pricing
+
+    window = pricing.context_window_for(model, provider)
+    if not isinstance(window, int) or window <= 0:
+        return
+    max_tokens = request.get("max_tokens")
+    harmless_output = (max_tokens if isinstance(max_tokens, int)
+                       and not isinstance(max_tokens, bool) and max_tokens > 0 else 0)
+    estimated = estimate_prompt_tokens(request) + harmless_output
+    if estimated > window:
+        raise ContextWindowExceeded(
+            f"Estimated prompt plus reserved output is {estimated} tokens, "
+            f"above the known {window}-token window for {provider}:{model}. "
+            "Shorten the context or lower max_tokens.")

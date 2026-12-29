@@ -159,6 +159,12 @@ or a maximum that could cross the ceiling refuses before dispatch. Actual
 provider usage remains the billing fact; the local estimate only decides
 whether trying is allowed.
 
+When the model catalog declares a positive context window, the same
+conservative local estimator plus the requested `max_tokens` is checked
+against it before dispatch. A known-too-large request is refused without
+calling the provider; an unknown window remains unknown and is not guessed.
+This is a guard, not a tokenizer or a billing fact.
+
 Successful model listings are saved to `<home>/model-catalog.json` with the
 provider, endpoint and observation time. If the provider is unreachable later,
 the picker can show that saved list with `from_saved` and its age; it is never
