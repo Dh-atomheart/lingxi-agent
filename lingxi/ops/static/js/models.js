@@ -44,7 +44,8 @@ function modelBlockedText(m){
   return "";
 }
 function modelHasPassedProbe(m){
-  return !!(m && m.probe && m.probe.ok === true);
+  return !!(m && m.probe && m.probe.ok === true
+    && m.probe.tools_verified === true && m.probe.valid !== false);
 }
 function modelAckKey(provider, model){
   return "lingxi-unverified-ack:" + provider + ":" + model;
@@ -97,9 +98,15 @@ function confirmMainModelSelection(provider, model){
 }
 function modelHealthBadge(m){
   const zh = typeof langZh === "function" && langZh();
-  if (m && m.probe && m.probe.ok === true)
-    return uiBadge(esc(zh ? "上次测试通过" : "last test passed"), "ok",
+  if (m && m.probe && m.probe.valid === false)
+    return uiBadge(esc(zh ? "测试已过期" : "test expired"), "neutral",
+      (zh ? "需要重新测试：" : "Test again: ") + (m.probe.checked_at || ""));
+  if (m && m.probe && m.probe.ok === true && m.probe.tools_verified === true)
+    return uiBadge(esc(zh ? "主循环测试通过" : "loop test passed"), "ok",
       (zh ? "最近一次真实调用的时间：" : "Last live check: ") + (m.probe.checked_at || ""));
+  if (m && m.probe && m.probe.ok === true)
+    return uiBadge(esc(zh ? "仅连通，工具未验证" : "connected; tools untested"), "neutral",
+      (zh ? "该历史记录只证明有内容返回。" : "This history proves content returned, not a tool call."));
   if (m && m.probe && m.probe.ok === false)
     return uiBadge(esc(zh ? "测试失败" : "test failed"), "bad", m.probe.error || (m.probe.checked_at || ""));
   if (modelBlockedForGate(m))

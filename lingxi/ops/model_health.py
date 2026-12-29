@@ -14,13 +14,14 @@ import os
 import tempfile
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 30.0
 PROBE_MAX_TOKENS = 512  # reasoning models may think before their tiny tool call
+PROBE_VALID_DAYS = 7
 MAX_ERROR_CHARS = 400
 _store_lock = threading.RLock()
 _probe_lock = threading.Lock()
@@ -60,13 +61,35 @@ def _valid_record(value) -> bool:
 
 
 def _clean_record(raw: dict) -> dict:
-    return {
+    out = {
         "ok": bool(raw.get("ok")),
         "checked_at": str(raw.get("checked_at") or ""),
         "duration_ms": raw.get("duration_ms") if isinstance(raw.get("duration_ms"), int) else None,
         "error": str(raw.get("error") or "")[:MAX_ERROR_CHARS],
         "http_status": raw.get("http_status") if isinstance(raw.get("http_status"), int) else None,
     }
+    for key in ("tools_verified", "stream_verified"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+    for key in ("endpoint", "response_model", "expires_at"):
+        if isinstance(raw.get(key), str) and raw[key]:
+            out[key] = raw[key][:300]
+    return out
+
+
+def _fresh(record: dict) -> dict:
+    """A timestamp is evidence with an age; never present it as a guarantee."""
+    out = dict(record)
+    expires = out.get("expires_at")
+    if isinstance(expires, str) and expires:
+        try:
+            at = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=UTC)
+            out["valid"] = at > datetime.now(UTC)
+        except ValueError:
+            out["valid"] = False
+    return out
 
 
 def load_health() -> dict:
@@ -95,12 +118,12 @@ def load_health() -> dict:
 def get_record(provider: str, model: str) -> dict | None:
     with _store_lock:
         record = load_health()["models"].get(provider, {}).get(model)
-        return dict(record) if record is not None else None
+        return _fresh(record) if record is not None else None
 
 
 def provider_records(provider: str) -> dict[str, dict]:
     with _store_lock:
-        return {model: dict(record)
+        return {model: _fresh(record)
                 for model, record in load_health()["models"].get(provider, {}).items()}
 
 
@@ -131,7 +154,7 @@ def record_probe(provider: str, model: str, record: dict) -> dict:
         store = load_health()
         store["models"].setdefault(provider, {})[model] = entry
         _write_atomic(health_path(), store)
-    return dict(entry)
+    return _fresh(entry)
 
 
 def _redact(text: str) -> str:
@@ -165,6 +188,9 @@ def probe_model(provider: str, model: str) -> dict:
         _in_flight.add(key)
     started = time.perf_counter()
     ok, error, http_status = False, "", None
+    tools_verified = False
+    endpoint = ""
+    response_model = ""
     try:
         try:
             current = load_settings()
@@ -179,14 +205,22 @@ def probe_model(provider: str, model: str) -> dict:
             with usage_ledger.model_call("probe"):
                 response = client.messages.create(
                     model=model,
-                    system="You are a connectivity probe. Reply with OK.",
-                    messages=[{"role": "user", "content": "Reply with OK."}],
+                    system=("You are a model compatibility probe. Call the "
+                            "lingxi_probe tool with {\"ok\": true}; do not answer in prose."),
+                    messages=[{"role": "user",
+                               "content": "Call lingxi_probe with {\"ok\": true}."}],
                     tools=[PROBE_TOOL],
                     max_tokens=PROBE_MAX_TOKENS,
                 )
             if not getattr(response, "content", None):
                 raise RuntimeError("the model returned no content blocks")
+            blocks = getattr(response, "content", []) or []
+            tools_verified = any(
+                (b.get("type") if isinstance(b, dict) else getattr(b, "type", "")) == "tool_use"
+                for b in blocks)
             ok = True
+            endpoint = getattr(client, "_lingxi_endpoint", "") or ""
+            response_model = str(getattr(response, "model", "") or "")[:200]
         except (Exception, SystemExit) as exc:
             error = _error_summary(exc)
             http_status = _status_of(exc)
@@ -196,6 +230,12 @@ def probe_model(provider: str, model: str) -> dict:
             "duration_ms": max(0, int((time.perf_counter() - started) * 1000)),
             "error": error,
             "http_status": http_status,
+            "tools_verified": tools_verified,
+            "stream_verified": False,
+            "endpoint": endpoint,
+            "response_model": response_model,
+            "expires_at": (datetime.now(UTC) + timedelta(days=PROBE_VALID_DAYS)).isoformat(
+                timespec="seconds").replace("+00:00", "Z"),
         }
         try:
             return record_probe(provider, model, record)

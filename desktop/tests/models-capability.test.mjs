@@ -63,7 +63,8 @@ const toolsFalse = { id: "chat-only", chat: null, tools: false, blocked_for_main
                      blocked_reason: "Catalog says no tools", probe: null };
 const responsesOnly = { id: "gpt-5.6-sol", chat: true, tools: null, blocked_for_main: true,
                          blocked_reason: "Requires OpenAI Responses API", probe: null };
-const passed = { ...unknown, probe: { ok: true, checked_at: "2026-12-29T00:00:00Z", error: "" } };
+const passed = { ...unknown, probe: { ok: true, tools_verified: true,
+  checked_at: "2026-12-29T00:00:00Z", error: "" } };
 const failed = { ...unknown, probe: { ok: false, checked_at: "2026-12-29T00:00:00Z",
                                        error: "rate limited" } };
 
@@ -80,8 +81,13 @@ test("known-incompatible models are display-only; unknown models warn and still 
   assert.match(h.__m.modelBlockedText(responsesOnly), /Responses/);
   assert.equal(h.__m.modelBlockedForMain(unknown), false);
   assert.match(h.__m.modelHealthBadge(unknown), /untested/);
-  assert.match(h.__m.modelHealthBadge(passed), /last test passed/);
+  assert.match(h.__m.modelHealthBadge(passed), /loop test passed/);
   assert.match(h.__m.modelHealthBadge(failed), /test failed/);
+  assert.match(h.__m.modelHealthBadge({ ...unknown, probe: {
+    ok: true, checked_at: "2026-12-29T00:00:00Z", error: "" } }), /tools untested/);
+  assert.match(h.__m.modelHealthBadge({ ...unknown, probe: {
+    ok: true, tools_verified: true, checked_at: "2026-12-29T00:00:00Z",
+    valid: false, error: "" } }), /expired/);
 
   const blockedHtml = h.__m.modelRow(toolsFalse, st);
   assert.match(blockedHtml, /view only/);

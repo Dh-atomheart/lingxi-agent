@@ -89,9 +89,14 @@ table order.
 The Models page's **Test** button posts to `/api/models/test` and makes one
 minimal non-streaming call with a tool declaration. It never runs on page load
 or save. The result lands in `<home>/model-health.json` as a timestamped
-history (ok, checked_at, duration_ms, error, http_status) with no prompts,
-replies, headers or keys. It is evidence of that one check, not a guarantee;
-users with no live key can still see "unverified" accurately.
+history with no prompts, replies, headers or keys. `ok` means content came
+back; the new `tools_verified` flag is true only when that response contained
+a call to `lingxi_probe`. A connectivity-only result is labelled
+"connected; tools untested" and does not satisfy the main-loop confirmation.
+Results expire after seven days; old records without expiry or a tool check
+stay visible but do not count as a loop pass. It is evidence of that one
+check, not a guarantee; users with no live key can still see "unverified"
+accurately.
 
 ## Why TOML rather than a Python package
 

@@ -59,13 +59,16 @@ def test_probe_success_uses_provider_client_and_records_fact(home, monkeypatch):
                 @staticmethod
                 def create(**kwargs):
                     calls.append(kwargs)
-                    return SimpleNamespace(content=[SimpleNamespace(type="text", text="OK")])
+                    return SimpleNamespace(content=[
+                        SimpleNamespace(type="tool_use", id="p1", name="lingxi_probe",
+                                        input={"ok": True})])
 
         return Client()
 
     monkeypatch.setattr("lingxi.loop.models.get_client", fake_client)
     result = model_health.probe_model("opencode_go", "deepseek-v4.1-flash")
     assert result["ok"] is True and result["error"] == ""
+    assert result["tools_verified"] is True and result["valid"] is not False
     assert captured["provider"] == "opencode_go"
     assert captured["model"] == "deepseek-v4.1-flash"
     assert captured["timeout"] == model_health.PROBE_TIMEOUT == 30.0
@@ -112,6 +115,15 @@ def test_same_probe_in_flight_is_refused(home, monkeypatch):
     finally:
         with model_health._probe_lock:
             model_health._in_flight.discard(key)
+
+
+def test_an_expired_probe_is_not_presented_as_current(home):
+    model_health.record_probe("opencode_go", "deepseek-v4.1-flash", {
+        "ok": True, "tools_verified": True, "expires_at": "2020-01-01T00:00:00Z",
+        "checked_at": "2020-01-01T00:00:00Z", "duration_ms": 1,
+        "error": "", "http_status": None})
+    got = model_health.get_record("opencode_go", "deepseek-v4.1-flash")
+    assert got["ok"] is True and got["valid"] is False
 
 
 def test_handle_probe_validates_and_blocks_known_bad_without_a_call(home, monkeypatch):
