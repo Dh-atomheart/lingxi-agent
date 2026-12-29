@@ -29,7 +29,7 @@ from pathlib import Path
 
 from lingxi.config import load_settings
 from lingxi.loop.model_capabilities import ModelCapability, classify_model
-from lingxi.ops import model_health
+from lingxi.ops import model_catalog_store, model_health
 from lingxi.ops.pricing import remember_context_window, remember_price
 
 _models_cache: dict[str, tuple[float, list]] = {}
@@ -193,6 +193,18 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         # cache the failure (defaults + reason) for ~1 minute so an unreachable
         # catalog doesn't stall every 5-second dashboard poll for 10s — and so a
         # cache hit still shows the defaults and the reason, not a blank list.
+        saved = model_catalog_store.load_listing(s.home, name, base)
+        if saved is not None:
+            saved_models = saved["models"]
+            _restore_saved_rates(name, saved_models)
+            _models_cache[url] = (time.time() - 240, saved_models, msg)
+            return {
+                **out, "listed": True, "models": model_health.attach_probes(name, saved_models),
+                "error": msg,
+                "from_saved": True,
+                "observed_at": saved.get("observed_at") or "",
+                "stale": model_catalog_store.is_old(saved.get("observed_at")),
+            }
         _models_cache[url] = (time.time() - 240, known, msg)
         return {**out, "listed": False,
                 "models": model_health.attach_probes(name, known), "error": msg}
@@ -272,7 +284,22 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         models.append(entry)
     models.sort(key=lambda x: (not x["free"], x["blocked_for_main"], x["id"]))
     _models_cache[url] = (time.time(), models, None)   # None error = a real listing
+    model_catalog_store.save_listing(s.home, name, base, models)
     return {**out, "listed": True, "models": model_health.attach_probes(name, models)}
+
+
+def _restore_saved_rates(provider: str, models: list[dict]) -> None:
+    """Re-seed process price quotes from an observed listing, never baseline facts."""
+    for entry in models:
+        try:
+            pin, pout = entry.get("price_in"), entry.get("price_out")
+            if isinstance(pin, int | float) and isinstance(pout, int | float):
+                remember_price(
+                    str(entry["id"]), float(pin), float(pout), provider=provider,
+                    cache_read=entry.get("price_cache_read"),
+                    context_window=entry.get("context"))
+        except (KeyError, TypeError, ValueError):
+            continue
 
 
 def _micro(value):

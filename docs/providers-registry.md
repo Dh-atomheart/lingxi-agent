@@ -158,3 +158,10 @@ requested output. An unknown price, an earlier attempt without settled usage,
 or a maximum that could cross the ceiling refuses before dispatch. Actual
 provider usage remains the billing fact; the local estimate only decides
 whether trying is allowed.
+
+Successful model listings are saved to `<home>/model-catalog.json` with the
+provider, endpoint and observation time. If the provider is unreachable later,
+the picker can show that saved list with `from_saved` and its age; it is never
+treated as a fresh capability guarantee, and a listing for one endpoint is not
+reused for another. Live catalog prices are re-seeded only from that saved
+observation, not from the rough provider-level fallback.
