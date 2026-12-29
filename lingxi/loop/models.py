@@ -27,7 +27,43 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from lingxi.config import Settings
+from lingxi.loop.model_capabilities import blocking_reason
 from lingxi.loop.usage import normalize_usage
+
+
+class ModelProtocolError(RuntimeError):
+    """The provider returned a response shape Lingxi cannot use safely."""
+
+
+_FINISH_REASONS = {
+    "length": "max_tokens",
+    "content_filter": "refusal",
+    "tool_calls": "tool_use",
+    "function_call": "tool_use",
+    "stop": "end_turn",
+}
+
+
+def _stop_reason(finish_reason, has_tools: bool) -> str:
+    if isinstance(finish_reason, str):
+        mapped = _FINISH_REASONS.get(finish_reason.lower())
+        if mapped:
+            return mapped
+    return "tool_use" if has_tools else "end_turn"
+
+
+def _tool_arguments(raw, model: str, tool_name: str) -> dict:
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError) as exc:
+        raise ModelProtocolError(
+            f"{model}: tool '{tool_name}' returned invalid or truncated JSON arguments; "
+            "the tool was not executed.") from exc
+    if not isinstance(value, dict):
+        raise ModelProtocolError(
+            f"{model}: tool '{tool_name}' arguments must be a JSON object; "
+            "the tool was not executed.")
+    return value
 
 
 @dataclass(frozen=True)
@@ -63,11 +99,12 @@ class Provider:
     # override for backwards compatibility, but must not leak across providers.
     base_url_env: str = ""
     endpoints: tuple[ProviderEndpoint, ...] = ()
-    # Seven opt-in fields, used only by the hosted free-tier row. Each
+    # Opt-in fields; most are used by the hosted free-tier row only. Each
     # defaults to the behaviour every other row already has.
     label: str = ""
     hidden_unless_env: bool = False
     claims_families: bool = True
+    serves_other_families: bool = False
     catalog_from_base_url: bool = False
     model_env: str = ""
     small_model_env: str = ""
@@ -148,6 +185,7 @@ def _provider(row: dict) -> Provider:
         label=row.get("label", ""),
         hidden_unless_env=row.get("hidden_unless_env", False),
         claims_families=row.get("claims_families", True),
+        serves_other_families=row.get("serves_other_families", False),
         catalog_from_base_url=row.get("catalog_from_base_url", False),
         model_env=row.get("model_env", ""),
         small_model_env=row.get("small_model_env", ""),
@@ -251,13 +289,22 @@ def _belongs_elsewhere(model: str, provider_name: str) -> bool:
     claude-* LINGXI_MODEL under the hosted row is replaced by the row's own
     model rather than reaching the proxy, where it would meet the allowlist.
     """
+    provider = PROVIDERS.get(provider_name)
+    if provider is not None and provider.serves_other_families:
+        return False
     family = model.split("-")[0].lower()
     if "/" in model or not family:
         return False
-    owner = {f: name for name, p in PROVIDERS.items()
-             if p.claims_families and "/" not in (p.model or "x")
-             for f in _families(p)}.get(family)
-    return bool(owner) and owner != provider_name
+    owners: dict[str, set[str]] = {}
+    for name, p in PROVIDERS.items():
+        if not p.claims_families or "/" in (p.model or "x"):
+            continue
+        for owned_family in _families(p):
+            owners.setdefault(owned_family, set()).add(name)
+    names = owners.get(family, set())
+    if len(names) != 1:
+        return False
+    return next(iter(names)) != provider_name
 
 
 def models_for(provider_name: str, model: str = "", small_model: str = "") -> tuple[str, str]:
@@ -296,7 +343,7 @@ def models_for(provider_name: str, model: str = "", small_model: str = "") -> tu
     return resolved[0] or default_model, resolved[1] or default_small_model
 
 
-def get_client(settings: Settings):
+def get_client(settings: Settings, *, timeout: float | None = None):
     """Build the client for settings.provider and fill in default model ids.
     Returns anything with .messages.create(...) in the Anthropic shape."""
     provider = PROVIDERS.get(settings.provider)
@@ -335,13 +382,24 @@ def get_client(settings: Settings):
     # name different models.
     settings.model, settings.small_model = models_for(
         settings.provider, settings.model, settings.small_model)
+    main_block = blocking_reason(settings.provider, settings.model, "main")
+    if main_block:
+        raise SystemExit(
+            f"The main model '{settings.model}' cannot be used with provider "
+            f"'{settings.provider}': {main_block} Pick another model in Models.")
+    gate_block = blocking_reason(settings.provider, settings.small_model, "gate")
+    if gate_block:
+        raise SystemExit(
+            f"The gate/summary model '{settings.small_model}' cannot be used with "
+            f"provider '{settings.provider}': {gate_block} Pick another model in Models.")
     # Same scoping as the key above: LINGXI_BASE_URL is a global BYOK override
     # and must not leak into a scoped_credentials row's own endpoint.
     base_url = (provider.configured_base_url() if provider.scoped_credentials
                else settings.base_url or provider.configured_base_url())
 
     # a hung network call must never freeze a turn silently
-    timeout = float(os.getenv("LINGXI_LLM_TIMEOUT", "120"))
+    if timeout is None:
+        timeout = float(os.getenv("LINGXI_LLM_TIMEOUT", "120"))
 
     if provider.kind == "anthropic":
         import anthropic
@@ -510,11 +568,12 @@ class OpenAICompatClient:
                 oai_messages.append(entry)
             else:
                 # anthropic tool_result blocks → one 'tool' message each
+                tool_messages = []
+                images: list[dict] = []
                 for block in content:
                     if not (isinstance(block, dict) and block.get("type") == "tool_result"):
                         continue
                     body = block["content"]
-                    images: list[dict] = []
                     if isinstance(body, list):
                         # Anthropic lets a tool_result carry image blocks (a
                         # screenshot). OpenAI's `tool` role takes a string
@@ -523,19 +582,22 @@ class OpenAICompatClient:
                         # only shape an OpenAI-compatible endpoint will accept.
                         texts = [b.get("text", "") for b in body
                                  if isinstance(b, dict) and b.get("type") == "text"]
-                        images = _openai_images(body)
+                        images.extend(_openai_images(body))
                         body = chr(10).join(t for t in texts if t) or "(the tool returned an image)"
-                    oai_messages.append({
+                    tool_messages.append({
                         "role": "tool",
                         "tool_call_id": block["tool_use_id"],
                         "content": body,
                     })
-                    if images:
-                        oai_messages.append({
-                            "role": "user",
-                            "content": [{"type": "text",
-                                         "text": "These images are the tool's output:"}, *images],
-                        })
+                # All tool messages must immediately follow the assistant's
+                # tool_calls. Pictures ride in user messages after the tools.
+                oai_messages.extend(tool_messages)
+                if images:
+                    oai_messages.append({
+                        "role": "user",
+                        "content": [{"type": "text",
+                                     "text": "These images are the tool's output:"}, *images],
+                    })
 
         kwargs: dict = {"model": model, "messages": oai_messages,
                         "max_completion_tokens": max_tokens}
@@ -586,7 +648,7 @@ class OpenAICompatClient:
         for call in choice.tool_calls or []:
             blocks.append(SimpleNamespace(
                 type="tool_use", id=call.id, name=call.function.name,
-                input=json.loads(call.function.arguments or "{}"),
+                input=_tool_arguments(call.function.arguments, model, call.function.name),
                 # Gemini's thinking models attach a thought_signature here and
                 # REQUIRE it echoed back with the tool call next turn, else the
                 # follow-up 400s ("missing a thought_signature"). Carry it so
@@ -596,7 +658,8 @@ class OpenAICompatClient:
         usage = getattr(response, "usage", None)
         adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
-            stop_reason="tool_use" if choice.tool_calls else "end_turn",
+            stop_reason=_stop_reason(getattr(response.choices[0], "finish_reason", None),
+                                     bool(choice.tool_calls)),
             usage=adapted_usage,
             content=blocks,
         )
@@ -619,8 +682,9 @@ class _OpenAIStream:
         self._client = client
         self._kwargs = kwargs
         self._text: list[str] = []
-        self._tools: dict[int, dict] = {}   # index → {id, name, args}
+        self._tools: dict[int, dict] = {}   # index → {id, name, args, extra}
         self._usage = None
+        self._finish_reason = None
 
     def __enter__(self):
         return self
@@ -637,18 +701,24 @@ class _OpenAIStream:
                 self._usage = chunk.usage
             if not chunk.choices:
                 continue
-            delta = chunk.choices[0].delta
+            choice = chunk.choices[0]
+            if getattr(choice, "finish_reason", None):
+                self._finish_reason = choice.finish_reason
+            delta = choice.delta
             if getattr(delta, "content", None):
                 self._text.append(delta.content)
                 yield delta.content
             for tc in (getattr(delta, "tool_calls", None) or []):
-                slot = self._tools.setdefault(tc.index, {"id": None, "name": "", "args": ""})
+                slot = self._tools.setdefault(
+                    tc.index, {"id": None, "name": "", "args": "", "extra": None})
                 if tc.id:
                     slot["id"] = tc.id
                 if tc.function and tc.function.name:
                     slot["name"] = tc.function.name
                 if tc.function and tc.function.arguments:
                     slot["args"] += tc.function.arguments
+                if getattr(tc, "extra_content", None):
+                    slot["extra"] = tc.extra_content
 
     def get_final_message(self):
         blocks = []
@@ -658,11 +728,12 @@ class _OpenAIStream:
         for slot in self._tools.values():
             blocks.append(SimpleNamespace(
                 type="tool_use", id=slot["id"], name=slot["name"],
-                input=json.loads(slot["args"] or "{}")))
+                input=_tool_arguments(slot["args"], self._kwargs.get("model", ""), slot["name"]),
+                extra=slot.get("extra")))
         usage = self._usage
         adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
-            stop_reason="tool_use" if self._tools else "end_turn",
+            stop_reason=_stop_reason(self._finish_reason, bool(self._tools)),
             usage=adapted_usage,
             content=blocks,
         )

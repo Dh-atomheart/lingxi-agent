@@ -28,6 +28,8 @@ from typing import Any
 
 import anthropic
 
+from lingxi import lang
+from lingxi.loop.models import ModelProtocolError
 from lingxi.loop.usage import normalize_usage
 from lingxi.tools.registry import Attachment, ToolOutput, ToolRegistry
 
@@ -54,6 +56,20 @@ LIMIT_REPLY = "(I hit my iteration limit before finishing — try breaking the r
 LEAK_MARKER = "DSML"
 
 LEAK_NOTE = "（这一步没做完：本轮步数已用完，上面是停下来的位置。把任务拆小一点，或者让我继续，我就接着做。）"
+TRUNCATED_NOTE_EN = "The model reached its output limit; this reply may be incomplete."
+TRUNCATED_NOTE_ZH = "回答达到模型输出上限，内容可能不完整。"
+
+
+class ModelOutputTruncated(RuntimeError):
+    """A model stopped at max_tokens before it could finish what it requested."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.user_message = message
+
+
+def _truncated_note() -> str:
+    return TRUNCATED_NOTE_ZH if lang.resolve_lang() == "zh" else TRUNCATED_NOTE_EN
 
 
 def cut_leaked_call(text: str) -> tuple[str, bool]:
@@ -80,9 +96,31 @@ def error_text(exc: BaseException) -> str:
     entry in a run's `errors` map — and two copies of this would drift the
     way the dashboard's two chat implementations once did.
     """
+    user_message = getattr(exc, "user_message", "")
+    if user_message:
+        return str(user_message)
     message = getattr(exc, "message", "")
-    if message and getattr(exc, "status_code", 0):
-        return str(message)
+    status = getattr(exc, "status_code", 0) or 0
+    if message and status:
+        text = str(message)
+        if status == 404 and "choose another" not in text.lower():
+            text += " Model not found; choose another model."
+        if status == 429:
+            retry_after = ""
+            response = getattr(exc, "response", None)
+            headers = getattr(response, "headers", None)
+            try:
+                raw = headers.get("retry-after") if headers is not None else None
+            except Exception:
+                raw = None
+            if raw:
+                retry_after = str(raw).strip()[:40]
+            if "retry-after" not in text.lower() and "switch models" not in text.lower():
+                suffix = (f" Rate limited; Retry-After: {retry_after}. Retry later or switch models."
+                          if retry_after else
+                          " Rate limited; retry later or switch models.")
+                text += suffix
+        return text
     return f"{type(exc).__name__}: {exc}"
 
 
@@ -359,7 +397,9 @@ def run_loop(
                 # looked at the request and refused it. Retrying without
                 # streaming asks the same question and gets the same answer,
                 # which doubles what a metered tenant spends on being told no.
-                if 400 <= getattr(exc, "status_code", 0) < 500:
+                # A malformed response is also definite: retrying it would pay
+                # for the same unusable tool arguments a second time.
+                if isinstance(exc, ModelProtocolError) or 400 <= getattr(exc, "status_code", 0) < 500:
                     raise
                 response = None  # any other streaming hiccup → fall back to one call
         if response is None:
@@ -382,11 +422,18 @@ def run_loop(
         messages.append({"role": "assistant", "content": response.content})
 
         tool_uses = [b for b in response.content if b.type == "tool_use"]
+        truncated = getattr(response, "stop_reason", None) == "max_tokens"
+        if truncated and tool_uses:
+            raise ModelOutputTruncated(
+                "The model reached its output limit while preparing a tool call; "
+                "no tool was run. Raise the output token budget or split the task.")
 
         # ---- guardrail 1: no tool calls → the model is talking to the human
         if not tool_uses:
             result.reply = "".join(b.text for b in response.content if b.type == "text")
             result.reply, leaked = cut_leaked_call(result.reply)
+            if truncated and result.reply.strip():
+                result.reply += chr(10) * 2 + _truncated_note()
             if leaked:
                 result.reply += chr(10) * 2 + LEAK_NOTE
                 result.limit_reached = True
@@ -469,6 +516,8 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     if text:
         messages.append({"role": "assistant", "content": text})
     answer, leaked = cut_leaked_call("".join(b.text for b in text))
+    if getattr(response, "stop_reason", None) == "max_tokens" and answer.strip():
+        answer += chr(10) * 2 + _truncated_note()
     if leaked:
         # This is the path that produced a chat message full of angle brackets:
         # the step limit was reached mid-task, so the model wrote the call it

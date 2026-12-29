@@ -106,6 +106,70 @@ def test_a_status_code_without_a_message_keeps_todays_text():
     assert error_text(NoMessage()) == "NoMessage: upstream said no"
 
 
+def test_429_adds_retry_after_and_switch_models_hint():
+    from types import SimpleNamespace
+
+    from lingxi.loop.agent import error_text
+
+    exc = Refused(429, "Rate limit exceeded")
+    exc.response = SimpleNamespace(headers={"retry-after": "12"})
+    text = error_text(exc)
+    assert "Rate limit exceeded" in text and "Retry-After: 12" in text
+    assert "switch models" in text
+
+    plain = error_text(Refused(429, "Too many requests"))
+    assert "retry later or switch models" in plain
+
+
+def test_404_says_the_model_was_not_found_and_to_choose_another():
+    from lingxi.loop.agent import error_text
+
+    text = error_text(Refused(404, "The model `not-real` does not exist"))
+    assert "not-real" in text and "choose another model" in text
+
+
+def test_cli_prints_a_model_error_and_keeps_the_conversation_alive(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from lingxi.gateway import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LINGXI_HOME", str(tmp_path))
+    monkeypatch.setattr("lingxi.memory_choice.maybe_ask", lambda settings: None)
+
+    class FakeConsole:
+        def __init__(self):
+            self.inputs = iter(["hello", "/quit"])
+            self.out = []
+
+        def input(self, prompt=""):
+            return next(self.inputs)
+
+        def print(self, *args, **kwargs):
+            self.out.append(" ".join(str(a) for a in args))
+
+    class FakeLingxi:
+        def __init__(self):
+            self.settings = SimpleNamespace(home=tmp_path, model="m")
+            self.session = SimpleNamespace(session_id="")
+
+        def respond(self, *args, **kwargs):
+            raise Refused(429, "Rate limit exceeded")
+
+        def close(self):
+            pass
+
+    console = FakeConsole()
+    monkeypatch.setattr(cli, "console", console)
+    monkeypatch.setattr(cli, "Lingxi", FakeLingxi)
+
+    cli.main()
+
+    said = "\n".join(console.out)
+    assert "Rate limit exceeded" in said and "switch models" in said
+    assert "ValueError" not in said and "bye" in said
+
+
 def test_a_refused_call_inside_a_graph_node_reads_as_the_message():
     """Acceptance 3's other half. A node error is recorded, never raised, so
     this string IS what the Graph card shows whoever ran the workflow."""

@@ -292,3 +292,52 @@ def test_an_unfamiliar_model_name_is_left_alone(monkeypatch):
     get_client(settings)
 
     assert settings.small_model == "moonshot-v1-8k", "a deliberate choice was overridden"
+
+
+def test_deepseek_own_env_overrides_survive_the_reseller_family_map(monkeypatch):
+    """opencode_go used to claim the deepseek family by being later in TOML.
+
+    The real DeepSeek provider then looked like a foreign provider to itself,
+    and get_client silently replaced both explicit env model choices.
+    """
+    from lingxi.config import Settings
+    from lingxi.loop.models import _belongs_elsewhere, get_client
+
+    monkeypatch.setenv("LINGXI_PROVIDER", "deepseek")
+    monkeypatch.setenv("LINGXI_MODEL", "deepseek-reasoner")
+    monkeypatch.setenv("LINGXI_SMALL_MODEL", "deepseek-chat")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    assert _belongs_elsewhere("deepseek-reasoner", "deepseek") is False
+
+    settings = Settings(provider="deepseek")
+    get_client(settings)
+
+    assert (settings.model, settings.small_model) == ("deepseek-reasoner", "deepseek-chat")
+
+
+def test_opencode_reseller_keeps_its_own_deepseek_ids(monkeypatch):
+    from lingxi.config import Settings
+    from lingxi.loop.models import _belongs_elsewhere, get_client
+
+    monkeypatch.setenv("LINGXI_PROVIDER", "opencode_go")
+    monkeypatch.setenv("LINGXI_MODEL", "deepseek-v4-pro")
+    monkeypatch.setenv("LINGXI_SMALL_MODEL", "deepseek-v4.1-flash")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "test-key")
+    assert _belongs_elsewhere("deepseek-v4.1-flash", "opencode_go") is False
+
+    settings = Settings(provider="opencode_go")
+    get_client(settings)
+
+    assert (settings.model, settings.small_model) == ("deepseek-v4-pro", "deepseek-v4.1-flash")
+
+
+def test_family_ownership_is_independent_of_provider_table_order(monkeypatch):
+    from lingxi.loop import models
+
+    original = models.PROVIDERS
+    # A copy where the reseller comes first used to flip who owned "deepseek".
+    reordered = {"opencode_go": original["opencode_go"],
+                 **{name: row for name, row in original.items() if name != "opencode_go"}}
+    monkeypatch.setattr(models, "PROVIDERS", reordered)
+    assert models._belongs_elsewhere("deepseek-reasoner", "deepseek") is False
+    assert models._belongs_elsewhere("deepseek-reasoner", "opencode_go") is False

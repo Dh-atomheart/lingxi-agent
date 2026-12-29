@@ -28,12 +28,31 @@ import os
 from pathlib import Path
 
 from lingxi.config import load_settings
+from lingxi.loop.model_capabilities import ModelCapability, classify_model
+from lingxi.ops import model_health
 from lingxi.ops.pricing import remember_context_window, remember_price
 
 _models_cache: dict[str, tuple[float, list]] = {}
+# Capability metadata learned from a live catalog this process already read.
+# Capability checks during save must never start a network request by themselves.
+_known_capabilities: dict[tuple[str, str], dict] = {}
 
 
-def _known_default_ids(prov, out: dict, is_active: bool) -> list[dict]:
+def _capability_fields(provider: str, model: str, *, tools: bool | None = None,
+                       reasoning: bool | None = None) -> dict:
+    capability = classify_model(provider, model, tools=tools, reasoning=reasoning)
+    blocked = capability.block_reason("main")
+    return {
+        "chat": capability.chat,
+        "tools": capability.tools,
+        "reasoning": capability.reasoning,
+        "blocked_for_main": bool(blocked),
+        "blocked_reason": blocked,
+        "capability_source": capability.source,
+    }
+
+
+def _known_default_ids(provider_name: str, prov, out: dict, is_active: bool) -> list[dict]:
     """Best-effort model list when the live catalog is unreachable: the provider's
     flagship + fast + loop/gate defaults — so the showcase model (e.g. opus-4.8)
     is offered too, not just the two loop defaults — plus the active model when
@@ -48,7 +67,10 @@ def _known_default_ids(prov, out: dict, is_active: bool) -> list[dict]:
     ids = list(prov.default_pair()) if prov else []
     if is_active:
         ids = [out.get("model"), out.get("small_model"), *ids]
-    return [{"id": m} for m in dict.fromkeys(m for m in ids if m)]
+    return [
+        {"id": m, **_capability_fields(provider_name, m)}
+        for m in dict.fromkeys(m for m in ids if m)
+    ]
 
 
 def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
@@ -107,12 +129,14 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         # No catalog endpoint: fall back to the provider's own known defaults
         # (flagship + fast + loop/gate), not just the active model.
         return {**out, "listed": False,
-                "models": _known_default_ids(prov, out, name == s.provider)}
+                "models": model_health.attach_probes(
+                    name, _known_default_ids(name, prov, out, name == s.provider))}
 
     cached = _models_cache.get(url) if use_cache else None
     if cached and time.time() - cached[0] < 300:
         _ts, cmodels, cerr = cached          # cerr None on a real listing
-        r = {**out, "listed": cerr is None, "models": cmodels}
+        r = {**out, "listed": cerr is None,
+             "models": model_health.attach_probes(name, cmodels)}
         if cerr:
             r["error"] = cerr
         return r
@@ -131,7 +155,9 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         msg = (f"{prov.key_env} contains a non-ASCII character — re-paste the key "
                f"(no spaces, line breaks, or arrows).")
         return {**out, "listed": False,
-                "models": _known_default_ids(prov, out, name == s.provider), "error": msg}
+                "models": model_health.attach_probes(
+                    name, _known_default_ids(name, prov, out, name == s.provider)),
+                "error": msg}
     # send both auth styles — Bearer for OpenAI-compatible catalogs, x-api-key +
     # version for Anthropic's; each server reads the header it knows.
     # Set a browser-like User-Agent: some OpenAI-compatible proxies (e.g.
@@ -153,12 +179,13 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         except Exception:
             pass
         # still offer the provider's known defaults so the picker isn't empty
-        known = _known_default_ids(prov, out, name == s.provider)
+        known = _known_default_ids(name, prov, out, name == s.provider)
         # cache the failure (defaults + reason) for ~1 minute so an unreachable
         # catalog doesn't stall every 5-second dashboard poll for 10s — and so a
         # cache hit still shows the defaults and the reason, not a blank list.
         _models_cache[url] = (time.time() - 240, known, msg)
-        return {**out, "listed": False, "models": known, "error": msg}
+        return {**out, "listed": False,
+                "models": model_health.attach_probes(name, known), "error": msg}
     models = []
     for m in data.get("data", []):
         mid = m.get("id", "")
@@ -187,16 +214,16 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         text_cost = ((m.get("cost") or {}).get("text") or {}) if isinstance(m.get("cost"), dict) else {}
         oc_in = text_cost.get("input") if isinstance(text_cost, dict) else None
         oc_out = text_cost.get("output") if isinstance(text_cost, dict) else None
+        capability_fields = _capability_fields(
+            name, mid, tools=tool_flag, reasoning=reasoning_flag)
+        _known_capabilities[(name, mid)] = capability_fields
         entry = {
             "id": mid,
             "free": (mid.endswith(":free") or pricing.get("prompt") == "0"
                      or (isinstance(oc_in, dict) and oc_in.get("price") == 0)),
-            # None means the endpoint doesn't say
-            "tools": tool_flag,
-            # reasoning models spend tokens thinking out loud, which breaks the
-            # gate's tiny budget: the UI steers them away from the gate slot
-            "reasoning": reasoning_flag,
             "context": context if isinstance(context, int) and context > 0 else None,
+            **capability_fields,
+            "probe": None,
         }
         learned = False
         try:
@@ -233,9 +260,9 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         if not learned and entry["context"]:
             remember_context_window(mid, entry["context"], provider=name)
         models.append(entry)
-    models.sort(key=lambda x: (not x["free"], x["tools"] is False, x["id"]))
+    models.sort(key=lambda x: (not x["free"], x["blocked_for_main"], x["id"]))
     _models_cache[url] = (time.time(), models, None)   # None error = a real listing
-    return {**out, "listed": True, "models": models}
+    return {**out, "listed": True, "models": model_health.attach_probes(name, models)}
 
 
 def _micro(value):
@@ -308,8 +335,33 @@ def default_model_for(provider: str) -> str:
     for spec in pinned_specs():
         p, _, m = spec.partition(":")
         if p == provider and m:
+            if classify_model(provider, m).block_reason("main"):
+                continue
             return m
     return ""
+
+
+def capability_for(provider: str, model: str, *, use_cache: bool = True,
+                   fetch: bool = True) -> ModelCapability:
+    """The best available capability answer for one provider/model pair.
+
+    A catalog entry's explicit metadata wins over static rules. If the live
+    catalog is unavailable or the id is manual, the pure classifier still
+    blocks what is statically known (embedding/audio ids, gpt-5.6 on Chat).
+    Unknown always remains unknown.
+    """
+    if not fetch:
+        fields = _known_capabilities.get((provider, model))
+        return classify_model(provider, model,
+                              tools=fields.get("tools") if fields else None,
+                              reasoning=fields.get("reasoning") if fields else None)
+    listing = list_models(provider, use_cache=use_cache)
+    for entry in listing.get("models", []):
+        if entry.get("id") != model:
+            continue
+        return classify_model(
+            provider, model, tools=entry.get("tools"), reasoning=entry.get("reasoning"))
+    return classify_model(provider, model)
 
 
 def save_pinned(specs: list[str]) -> None:

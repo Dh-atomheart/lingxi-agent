@@ -15,6 +15,7 @@ from rich.text import Text
 
 from lingxi import lang
 from lingxi.app import Lingxi
+from lingxi.loop.agent import error_text
 
 console = Console()
 
@@ -101,7 +102,11 @@ def main() -> None:
                 )
             )
             continue
-        result = lingxi.respond(user_message, observer=_observer, source="cli")
+        try:
+            result = lingxi.respond(user_message, observer=_observer, source="cli")
+        except Exception as exc:  # surface a model refusal without ending the chat
+            console.print(Text(error_text(exc), style="red"))
+            continue
         console.print(f"[bold green]lingxi ›[/bold green] {result.reply}\n")
     lingxi.close()   # spec 021: lets the last turn's Stop hook finish
     console.print("[dim]再见 —— 你的记忆留在 state.db 里[/dim]" if zh

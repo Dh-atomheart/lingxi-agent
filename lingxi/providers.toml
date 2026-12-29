@@ -29,13 +29,16 @@
 #                UI; a live catalog overrides it per model where one exists.
 #   endpoints    official regional alternatives, offered in the Models dialog.
 #
-# Seven more fields exist, all opt-in and used only by the hosted free-tier row
-# below -- setting none of them is what every other row already does:
+# Additional opt-in fields exist; setting none of them is what an ordinary row
+# already does (most are only used by the hosted free-tier row below):
 #   label                 what the UI calls the row, instead of its table name
 #   hidden_unless_env     invisible everywhere (pages, lists, error messages,
 #                         .env.example) until base_url_env is set
 #   claims_families       false stops the row's placeholder model claiming its
 #                         family (e.g. "claude") away from the real owner
+#   serves_other_families true for a reseller/aggregator: its ids may legally
+#                         belong to another vendor's family (e.g. OpenCode
+#                         serving deepseek-*), so inherited env ids are kept
 #   catalog_from_base_url list models from {base_url}/v1/models even on the
 #                         anthropic wire
 #   model_env             env var that overrides `model` at call time
@@ -198,28 +201,33 @@ catalog_url = "https://api.x.ai/v1/models"
 key_url = "https://console.x.ai"
 price = [3.0, 15.0]
 
-# OpenCode -- an OpenAI-compatible platform with two endpoints sharing one
-# platform key. zen serves free models; go serves the standard ones.
-
-[opencode_zen]
-kind = "openai"
-key_env = "OPENCODE_ZEN_API_KEY"
-base_url = "https://opencode.ai/zen/v1"
-model = "deepseek-v4-flash-free"
-small_model = "deepseek-v4-flash-free"
-key_url = "https://opencode.ai/zen"
-price = [0.435, 0.87]
-
+# OpenCode -- an OpenAI-compatible reseller with two endpoints. Go is the
+# recommended main route; Zen's free models are a rate-limited fallback.
+# Both resell other vendors' families, so neither owns a family and an env id
+# configured for either must not be mistaken for another provider's leftover.
 [opencode_go]
 kind = "openai"
 key_env = "OPENCODE_GO_API_KEY"
 base_url = "https://opencode.ai/zen/go/v1"
+claims_families = false
+serves_other_families = true
 # The ids Go actually serves (GET /zen/go/v1/models, 2026-11-17): there is no
 # plain "deepseek-v4-flash" — the cheap one is v4.1 — and a wrong id is a 400
 # that reads like an auth problem. Keep these two in Go's list; its page names
 # them "DeepSeek V4.1 Flash" and "DeepSeek V4 Pro".
 model = "deepseek-v4.1-flash"
 small_model = "deepseek-v4.1-flash"
+key_url = "https://opencode.ai/zen"
+price = [0.435, 0.87]
+
+[opencode_zen]
+kind = "openai"
+key_env = "OPENCODE_ZEN_API_KEY"
+base_url = "https://opencode.ai/zen/v1"
+claims_families = false
+serves_other_families = true
+model = "deepseek-v4-flash-free"
+small_model = "deepseek-v4-flash-free"
 key_url = "https://opencode.ai/zen"
 price = [0.435, 0.87]
 

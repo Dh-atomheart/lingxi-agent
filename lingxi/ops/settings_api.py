@@ -13,7 +13,7 @@ import shutil
 
 from lingxi.config import load_settings
 from lingxi.loop.models import PROVIDERS, models_for
-from lingxi.ops import catalog
+from lingxi.ops import catalog, model_health
 
 
 def pin_action(payload: dict) -> dict:
@@ -47,7 +47,15 @@ def settings_info() -> dict:
     for spec in catalog.pinned_specs():
         p, _, m = spec.partition(":")
         if m:
-            pinned.append({"provider": p, "model": m, "default": p not in seen})
+            cap = catalog.capability_for(p, m, fetch=False)
+            blocked = cap.block_reason("main")
+            pinned.append({
+                "provider": p, "model": m, "default": p not in seen,
+                "chat": cap.chat, "tools": cap.tools, "reasoning": cap.reasoning,
+                "blocked_for_main": bool(blocked), "blocked_reason": blocked,
+                "capability_source": cap.source,
+                "probe": model_health.get_record(p, m),
+            })
             seen.add(p)
     # Group by provider for display (so all of one lab's models sit together,
     # e.g. a late-added claude-fable-5 joins the other anthropic rows). A STABLE

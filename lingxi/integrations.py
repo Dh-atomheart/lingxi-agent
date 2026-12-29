@@ -1021,6 +1021,23 @@ def apply_provider(provider: str, *, key: str | None = None, model: str | None =
         name: value for name, value in updates.items()
         if (os.environ.get(name) or "") != value
     }
+    # Known-incompatible models never reach the loop, whatever the force flag
+    # says: force skips a key probe, not a capability fact. Unknown capabilities
+    # stay selectable (with the UI's unverified warning) and are not a refusal.
+    effective_main = model if model is not None else (
+        updates.get("LINGXI_MODEL", "") if switching else "")
+    if effective_main:
+        why = catalog.capability_for(
+            provider, effective_main, fetch=False).block_reason("main")
+        if why:
+            return ApplyResult(
+                False, error=f"Model '{effective_main}' cannot be used for the main loop: {why}")
+    if small_model:
+        why = catalog.capability_for(
+            provider, small_model, fetch=False).block_reason("gate")
+        if why:
+            return ApplyResult(
+                False, error=f"Model '{small_model}' cannot be used for the gate: {why}")
     path = _env_path()
     contents = path.read_text(encoding="utf-8") if path.exists() else None
     before = {name: os.environ.get(name) for name in changed_updates}
