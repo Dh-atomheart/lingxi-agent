@@ -94,3 +94,36 @@ def test_blocking_usage_without_money_stays_visible_as_unpriced(tmp_path, monkey
     assert summary["calls"] == 1 and summary["unpriced_calls"] == 1
     assert summary["priced_calls"] == 0 and summary["total_cost"] == 0
     assert summary["total_in"] == 100 and summary["total_out"] == 10
+
+
+def test_persisted_tool_status_uses_explicit_outcome_not_body_words(tmp_path):
+    import json
+
+    from evals.helpers import ScriptedClient, make_lingxi, response, text_block, tool_block
+    from lingxi.tools.registry import Tool
+
+    class Client(ScriptedClient):
+        pass
+
+    gate = response([text_block('{"retrieve": false, "query": "", "reason": "file work"}')])
+    step = response([tool_block("inspect_report", {}, "call1")], "tool_use")
+    done = response([text_block("Checked.")])
+    app = make_lingxi(tmp_path / "home", client=Client([gate, step, done]))
+    app.tools.register(Tool(
+        name="inspect_report", description="read a file",
+        input_schema={"type": "object", "properties": {}},
+        fn=lambda **_: "File: notes.md\nfailed jobs were discussed in the report."))
+    app.respond("Inspect notes.md read-only.")
+    row = app.conn.execute(
+        "SELECT meta FROM chat_log WHERE role='assistant' ORDER BY id DESC LIMIT 1").fetchone()
+    meta = json.loads(row["meta"])
+    assert meta["tools"] == [{"tool": "inspect_report", "status": "ok"}]
+
+
+def test_dashboard_done_payload_trusts_explicit_tool_verdict():
+    from lingxi.ops.dashboard import _tool_status
+
+    assert _tool_status("File: report.md\nfailed builds happened elsewhere", True) == "ok"
+    assert _tool_status("File: report.md\nerror occurred elsewhere", True) == "ok"
+    assert _tool_status("File: report.md", False) == "error"
+    assert _tool_status("Error: legacy output") == "error"

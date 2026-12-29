@@ -179,7 +179,8 @@ def chat_stream(message: str, emit, session_id: str | None = None) -> None:
         # Spec 009 A: the Lingxi Memory searches run before a research turn come
         # first, as the cards they were while the turn streamed.
         "tools": [{"tool": c["tool"], "args": c["args"], "output": c["output"],
-                   "status": "denied" if c.get("denied") else _tool_status(c["output"]),
+                   "status": ("denied" if c.get("denied")
+                              else _tool_status(c["output"], c.get("ok"))),
                    "summary": (c["output"] or "").split(". ")[0][:120],
                    **({"read_first": True} if c.get("read_first") else {})}
                   for c in [*getattr(result, "read_first", []), *result.tool_calls]],
@@ -329,9 +330,15 @@ def _parse_ts(ts: str):
         return None
 
 
-def _tool_status(output: str) -> str:
-    """Classify a tool result for the UI: ok / warn / error — from the output
-    string alone (tools already report honestly, so trust their words)."""
+def _tool_status(output: str, ok: bool | None = None) -> str:
+    """Classify a tool result for the UI.
+
+    New loop/trace events carry an explicit verdict; a document that merely
+    contains words like "failed" is not itself a failed tool.  Old events
+    without a verdict keep the text heuristic.
+    """
+    if isinstance(ok, bool):
+        return "ok" if ok else "error"
     low = (output or "").lower()
     if "failed" in low or "timed out" in low or low.startswith("error"):
         return "error"
@@ -531,7 +538,7 @@ def collect() -> dict:
         tout = sum(c.get("usage", {}).get("out", 0) for c in t["llm_calls"])
         t["cost"] = tin / 1e6 * price_in + tout / 1e6 * price_out
         for x in t["tools"]:
-            x["status"] = _tool_status(x.get("output", ""))
+            x["status"] = _tool_status(x.get("output", ""), x.get("ok"))
             x["summary"] = (x.get("output", "") or "").split(". ")[0][:120]
 
     latencies = sorted(t["latency_ms"] for t in turns if t["latency_ms"] is not None)

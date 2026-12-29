@@ -16,7 +16,7 @@ from lingxi.loop import prompt_cache, trim
 from lingxi.loop.agent import LoopResult, Observer, run_loop
 from lingxi.loop.models import get_client
 from lingxi.memory import brain, reports
-from lingxi.ops import pricing
+from lingxi.ops import observability, pricing
 from lingxi.ops import receipt as receipts
 from lingxi.ops.tracing import Tracer, compose, metered
 from lingxi.plugins import store as plugin_store
@@ -221,10 +221,14 @@ class Lingxi:
 
             quick = captured.get("graph_route", {}).get("target") == "quick_reply"
 
-            def _status(out: str) -> str:
-                low = (out or "").lower()
-                return "error" if ("failed" in low or "timed out" in low
-                                   or low.startswith("error")) else "ok"
+            def _status(call: dict) -> str:
+                if call.get("denied") is True:
+                    return "denied"
+                if isinstance(call.get("ok"), bool):
+                    return "ok" if call["ok"] else "error"
+                # Historical/fake tool events from before explicit verdicts.
+                ok, _ = observability.outcome(call.get("output") or "")
+                return "ok" if ok else "error"
             meta = {
                 "gate": captured.get("gate"),
                 "graph": ({"workflow": "triage",
@@ -236,7 +240,7 @@ class Lingxi:
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
                 # a call a plugin's PreToolUse hook refused never ran (spec 021)
                 "tools": [{"tool": c["tool"],
-                           "status": "denied" if c.get("denied") else _status(c["output"])}
+                           "status": _status(c)}
                           for c in result.read_first + result.tool_calls],
                 # Spec 009 A: what the brain already knew, read before the turn
                 "used": result.used,

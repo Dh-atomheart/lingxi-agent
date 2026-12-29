@@ -124,7 +124,10 @@ returns a local message explaining that the output budget was consumed by
 internal reasoning and records `LoopResult.truncated`. It does not silently
 retry a larger output budget. A live tool event also carries the same explicit
 `ok`/`status` verdict as its trace, so the browser does not infer failure from
-display text.
+display text. The persisted chat-log metadata uses the same explicit verdict;
+words like "failed" inside a successfully read document no longer mark that
+tool call as failed. The streaming `done` payload and trace readers use that
+verdict too; the old text heuristic remains only for events without one.
 
 ## Tracing is always on
 
