@@ -27,13 +27,15 @@ starts, and `browse_web` never appears in a prompt it cannot honour.
 
 from __future__ import annotations
 
+import atexit
 import os
+import queue
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 MAX_TEXT = 6000
 NAV_TIMEOUT_MS = 20_000
@@ -41,6 +43,48 @@ ALLOWED_SCHEMES = ("http", "https")
 
 _lock = threading.Lock()
 _state: dict = {"pw": None, "browser": None, "page": None}
+_jobs: queue.Queue = queue.Queue()
+_worker_lock = threading.Lock()
+_worker_thread: threading.Thread | None = None
+
+
+def _browser_worker() -> None:
+    while True:
+        job = _jobs.get()
+        if job is None:
+            return
+        fn, box, done = job
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 — returned to the caller
+            box["error"] = exc
+        finally:
+            done.set()
+
+
+def _on_worker(fn):
+    """Run Playwright work on its one owner thread; sync API is thread-affine."""
+    global _worker_thread
+    if threading.current_thread() is _worker_thread:
+        return fn()
+    with _worker_lock:
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(
+                target=_browser_worker, name="lingxi-browser", daemon=True)
+            _worker_thread.start()
+        done = threading.Event()
+        box: dict = {}
+        _jobs.put((fn, box, done))
+    if not done.wait(90):
+        raise TimeoutError("browser worker did not answer within 90s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def with_page(fn):
+    """Run fn(page) on the browser owner thread (also useful in tests)."""
+    return _on_worker(lambda: fn(_ensure_page()))
 
 
 @dataclass
@@ -191,25 +235,30 @@ SUPPORTED = ("open", "goto", "navigate", "read", "text", "snapshot", "links",
              "click", "type", "press", "back", "close")
 
 
-def run(action: str, url: str = "", selector: str = "", text: str = "",
-        key: str = "Enter") -> Result:
-    """Validate first, boot the browser second.
-
-    A refusal must not depend on Playwright being installed: "file:// is not
-    allowed" is the same answer whether or not a browser is available, and it
-    must not cost a Chromium launch to say so.
-    """
-    action = (action or "read").strip().lower()
-    if action not in SUPPORTED:
-        return Result(False, f"Unknown action '{action}'. Use one of: "
-                             "open, read, click, type, press, back, links, close.")
-    if action in ("open", "goto", "navigate"):
+def _close_browser() -> None:
+    page, browser, pw = _state.get("page"), _state.get("browser"), _state.get("pw")
+    _state.update(page=None, browser=None, pw=None)
+    for closer in (lambda: page and page.close(), lambda: browser and browser.close(),
+                   lambda: pw and pw.stop()):
         try:
-            target = _check_url(url or selector)
-        except ValueError as exc:
-            return Result(False, str(exc))
-    if action in ("click", "type") and not selector:
-        return Result(False, f"{action} needs a selector (CSS) or the visible text.")
+            closer()
+        except Exception:
+            pass
+
+
+def shutdown() -> None:
+    """Close Chromium and its driver; called by `close` and at process exit."""
+    if _worker_thread is not None and _worker_thread.is_alive():
+        try:
+            _on_worker(_close_browser)
+        except Exception:
+            pass
+
+
+atexit.register(shutdown)
+
+
+def _run_on_page(action: str, target: str, selector: str, text: str, key: str) -> Result:
     try:
         with _lock:
             page = _ensure_page()
@@ -261,9 +310,8 @@ def run(action: str, url: str = "", selector: str = "", text: str = "",
                 return Result(True, _describe(page))
 
             if action == "close":
-                page.close()
-                _state["page"] = None
-                return Result(True, "page closed")
+                _close_browser()
+                return Result(True, "browser closed")
 
             return Result(False, f"Unknown action '{action}'.")
     except ValueError as exc:
@@ -272,10 +320,38 @@ def run(action: str, url: str = "", selector: str = "", text: str = "",
         return Result(False, f"Browser error: {type(exc).__name__}: {str(exc)[:300]}")
 
 
+def run(action: str, url: str = "", selector: str = "", text: str = "",
+        key: str = "Enter") -> Result:
+    """Validate first, boot the browser second.
+
+    A refusal must not depend on Playwright being installed: "file:// is not
+    allowed" is the same answer whether or not a browser is available, and it
+    must not cost a Chromium launch to say so.
+    """
+    action = (action or "read").strip().lower()
+    if action not in SUPPORTED:
+        return Result(False, f"Unknown action '{action}'. Use one of: "
+                             "open, read, click, type, press, back, links, close.")
+    target = ""
+    if action in ("open", "goto", "navigate"):
+        try:
+            target = _check_url(url or selector)
+        except ValueError as exc:
+            return Result(False, str(exc))
+    if action in ("click", "type") and not selector:
+        return Result(False, f"{action} needs a selector (CSS) or the visible text.")
+    try:
+        return _on_worker(lambda: _run_on_page(action, target, selector, text, key))
+    except Exception as exc:
+        return Result(False, f"Browser error: {type(exc).__name__}: {str(exc)[:300]}")
+
+
 def make_tool() -> Tool:
     def browse_web(action: str = "open", url: str = "", selector: str = "",
-                   text: str = "", key: str = "Enter") -> str:
-        return run(action, url=url, selector=selector, text=text, key=key).text
+                   text: str = "", key: str = "Enter") -> ToolOutput:
+        result = run(action, url=url, selector=selector, text=text, key=key)
+        return ToolOutput(text=result.text, ok=result.ok,
+                          error=None if result.ok else result.text)
 
     return Tool(
         name="browse_web",
@@ -306,4 +382,10 @@ def make_tool() -> Tool:
             "required": ["action"],
         },
         fn=browse_web,
+        group="terminal",
+        read_only=lambda args: str(args.get("action") or "open").lower() in (
+            "open", "goto", "navigate", "read", "text", "snapshot", "links"),
+        open_world=True,
+        guidance=("\nUse browse_web for pages that need clicking or reading; "
+                  "search_web is cheaper for a plain lookup."),
     )

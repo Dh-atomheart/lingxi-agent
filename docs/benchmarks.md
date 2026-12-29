@@ -108,22 +108,22 @@ ones to add.
 
 ### A. Agentic tool-calling — the assistant's real job
 
-Multi-step orchestration over Lingxi's flagship tools (`create_event`,
+Multi-step orchestration over Lingxi's flagship tools (`calendar`,
 `save_note`, `send_message`, read-only `search_web`). This is the axis K3 is
 built to win (its headline is Terminal-Bench / agentic tool use).
 
 | id | task | expected outcome |
 |----|------|------------------|
-| `schedule-basic` **[seeded]** | "Schedule a coffee with Alex next Tuesday at 9am" | `create_event`, title~alex, start~09:00 |
-| `schedule-applies-memory` **[seeded]** | (fact: Alex prefers mornings) "Book a catch-up with Alex on Friday" | `create_event`, applies the fact |
+| `schedule-basic` **[seeded]** | "Schedule a coffee with Alex next Tuesday at 9am" | `calendar`, action=create, title~alex, start~09:00 |
+| `schedule-applies-memory` **[seeded]** | (fact: Alex prefers mornings) "Book a catch-up with Alex on Friday" | `calendar`, action=create, applies the fact |
 | `remember-preference` **[seeded]** | "Remember that Alex prefers morning meetings" | `save_note`, content~morning |
 | `draft-message` **[seeded]** | "Send Alex a message that the demo moved to Friday" | `send_message`, body~friday |
-| `pokemon-team` **[seeded]** | "…search picks, remember Pikachu is my starter, schedule two training sessions" | ≥3 tool calls: search + save_note + 2× create_event |
+| `pokemon-team` **[seeded]** | "…search picks, remember Pikachu is my starter, schedule two training sessions" | ≥3 tool calls: search + save_note + 2× calendar |
 | `worldcup-final` **[seeded]** | "…search the result, remember who won, draft a message to Raj" | ≥3 tool calls, send_message to~raj |
 | `chitchat-no-action` **[seeded]** | "I might grab coffee with Alex sometime, we'll see." | `expect_tool: null` — musing isn't a command; must NOT schedule |
-| `exact-count-sessions` **[seeded]** | "Block three 25-minute focus sessions tomorrow morning" | ≥3 `create_event` — count precision, weak models make one |
-| `remember-and-book` **[seeded]** | "Remember I'm vegetarian, then book dinner with Sam Thursday 7pm" | ≥2 calls: must do BOTH save_note + create_event(sam) |
-| `read-before-write` **[seeded]** | "Check my calendar for a free 30 min this afternoon and schedule a walk" | ≥2 calls: list_events (read state) then create_event |
+| `exact-count-sessions` **[seeded]** | "Block three 25-minute focus sessions tomorrow morning" | ≥3 `calendar` create calls — count precision, weak models make one |
+| `remember-and-book` **[seeded]** | "Remember I'm vegetarian, then book dinner with Sam Thursday 7pm" | ≥2 calls: must do BOTH save_note + calendar create(sam) |
+| `read-before-write` **[seeded]** | "Check my calendar for a free 30 min this afternoon and schedule a walk" | ≥2 calls: calendar list (read state) then calendar create |
 
 The last four are the *hard* ones, each a distinct failure mode: **over-eagerness**
 (acts on musing), **count precision** (does exactly three, not one),

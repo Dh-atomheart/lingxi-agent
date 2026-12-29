@@ -9,49 +9,19 @@ recorded as such and is never silently opened again here.
 
 from __future__ import annotations
 
-import os
-import random
 import time
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from typing import Any
 
 from lingxi.loop.model_budget import check_before_request, check_context_window
 from lingxi.loop.model_contracts import classify_error, response_identity
+from lingxi.loop.model_retry import (
+    max_attempts,
+    retries_owned_by_caller,
+    retry_delay,
+)
 from lingxi.loop.prompt_cache import apply_request_hints
 from lingxi.loop.usage import normalize_usage
 from lingxi.ops import usage_ledger
-
-MAX_RETRY_WAIT = 60.0
-
-
-def _retry_after(exc: BaseException) -> float | None:
-    """The server's requested delay in seconds, if it supplied one."""
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("retry-after") or headers.get("Retry-After")
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    try:
-        return max(0.0, float(text))
-    except ValueError:
-        try:
-            at = parsedate_to_datetime(text)
-            if at.tzinfo is None:
-                at = at.replace(tzinfo=UTC)
-            return max(0.0, (at - datetime.now(UTC)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return None
-
-
-def _max_attempts() -> int:
-    try:
-        return max(1, int(os.getenv("LINGXI_LLM_MAX_ATTEMPTS", "2")))
-    except ValueError:
-        return 2
 
 
 class ManagedResponse:
@@ -130,12 +100,17 @@ class _ManagedMessages:
 
     def create(self, **kwargs):
         owner = self._owner
-        attempts = _max_attempts()
+        # The loop owns a shared budget across streaming, fallback and a
+        # context rewrite.  Entering that scope prevents a second nested
+        # retry from multiplying attempts.  Direct small callers keep this
+        # wrapper's finite retry.
+        attempts = 1 if retries_owned_by_caller() else max_attempts()
         with usage_ledger.model_call("model") as call:
             while True:
                 request = apply_request_hints(kwargs, owner._lingxi_provider)
                 check_context_window(provider=owner._lingxi_provider,
-                                     model=owner._lingxi_model, request=request)
+                                     model=owner._lingxi_model, request=request,
+                                     home=owner._lingxi_home)
                 check_before_request(owner._lingxi_home, provider=owner._lingxi_provider,
                                      model=owner._lingxi_model, request=request)
                 started, began = owner._begin(False)
@@ -147,13 +122,10 @@ class _ManagedMessages:
                                   http_status=info.status)
                     if not info.retryable or call.attempts >= attempts:
                         raise
-                    wait = _retry_after(exc)
-                    if wait is None:
-                        wait = min(MAX_RETRY_WAIT, 0.5 * (2 ** max(0, call.attempts - 1)))
-                        wait *= random.uniform(0.8, 1.0)
-                    if wait > MAX_RETRY_WAIT:
+                    decision = retry_delay(exc, call.attempts)
+                    if decision.wait is None:
                         raise
-                    time.sleep(wait)
+                    time.sleep(decision.wait)
                     continue
                 response_id, response_model = response_identity(response)
                 owner._finish(
@@ -194,7 +166,8 @@ class _ManagedStream:
         try:
             self._request = apply_request_hints(self._kwargs, owner._lingxi_provider)
             check_context_window(provider=owner._lingxi_provider,
-                                 model=owner._lingxi_model, request=self._request)
+                                 model=owner._lingxi_model, request=self._request,
+                                 home=owner._lingxi_home)
             check_before_request(owner._lingxi_home, provider=owner._lingxi_provider,
                                  model=owner._lingxi_model, request=self._request)
             self._started, self._began = owner._begin(True)

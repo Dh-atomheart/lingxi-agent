@@ -128,7 +128,36 @@ display text. The persisted chat-log metadata uses the same explicit verdict;
 words like "failed" inside a successfully read document no longer mark that
 tool call as failed. The streaming `done` payload and trace readers use that
 verdict too; the turn receipt also uses it for the status shown in the
-expanded cost card. The old text heuristic remains only for events without one.
+expanded cost card. Tools supply that verdict themselves: `ToolOutput` has
+`ok`, `error`, structured `error_code`, `retryable`/`outcome_unknown` and
+UI-only `details`. The registry validates arguments before a handler can have
+side effects, runs semantic validation and the plugin gate, marks unknown
+tools/malformed arguments/exceptions as failures, and returns a paired
+`tool_result` for errors, denial and cancellation alike. Adapters pass through
+what they already know (shell exit codes, browser/GitHub refusals, MCP
+`isError`, delegate/auto-run failures). The loop sends `is_error` in the
+model's `tool_result` too and error results are text-only. The old text
+heuristic remains only for legacy string-returning tools and old events.
+Tool output has a shared 12,000-character model budget: larger text is saved
+under the agent home and the model gets a preview, size and path. Old image
+result blocks are trimmed like text results on later iterations. A rule that
+could not be enforced in a schema is validated in the handler and returns
+`invalid_arguments` instead of a Python TypeError.
+
+The loop fits a projection of the full turn record to a declared window.
+Whole old turns go first, then old image blocks and results the model has
+already read, then old current-turn exchanges. Only when those are exhausted
+is the newest unread result shortened or its image omitted; the note says
+which happened. Images reserve estimated tokens instead of being charged for
+their base64 length, and a request keeps at most the newest three. The full
+record is never deleted or rewritten by this projection. A provider context
+rejection still leads to at most two strictly smaller rebuilds. A rate limit,
+5xx, stream-to-non-stream fallback and one of those rebuilds share the same
+three-dispatch default. A stream that already showed text is never replayed,
+quota is not retried, and a server-requested wait beyond 30 seconds fails
+with an explanation rather than a hidden shorter wait. The regression cases
+use fake clients and an injected clock, so the complete budget and recovery
+matrix needs no network or API key.
 
 ## Tracing is always on
 

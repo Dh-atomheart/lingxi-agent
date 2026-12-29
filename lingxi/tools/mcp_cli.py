@@ -51,12 +51,16 @@ def _identity(auth_file: Path) -> str:
         # Same treatment as the storage layer gives it: a file that will not
         # parse costs a sign-in, not an explanation.
         return "unreadable — will sign in again"
+    tokens = stored.get("tokens") if isinstance(stored, dict) else None
+    token = tokens.get("access_token") if isinstance(tokens, dict) else None
+    if not isinstance(token, str):
+        return "unreadable — will sign in again"
 
-    claims = _claims(stored.get("tokens", {}).get("access_token", ""))
+    claims = _claims(token)
     who = claims.get("email") or claims.get("sub") or "unknown account"
 
     exp = claims.get("exp")
-    if not exp:
+    if not isinstance(exp, int | float) or isinstance(exp, bool):
         return who
     left = datetime.fromtimestamp(exp, UTC) - datetime.now(UTC)
     if left.total_seconds() <= 0:

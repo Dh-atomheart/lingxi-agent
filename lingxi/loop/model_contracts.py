@@ -60,7 +60,8 @@ def classify_error(exc: BaseException) -> ErrorInfo:
         return ErrorInfo("rate_limit", True, status)
     if status in (400, 422):
         if any(mark in low for mark in
-               ("context length", "context_length", "maximum context", "too many tokens")):
+               ("context length", "context_length", "maximum context", "too many tokens",
+                "context window", "prompt is too long", "input is too long")):
             return ErrorInfo("context_length", False, status)
         return ErrorInfo("invalid_request", False, status)
     if status is not None and 500 <= status:

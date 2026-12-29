@@ -182,7 +182,8 @@ function modelRow(m, st){
   const blockedWhy = modelBlockedText(m);
   const price = m.free ? (zh ? "免费" : "free")
     : (m.price_out != null ? `$${m.price_in}/$${m.price_out}${zh ? " 每百万 token" : " per M"}` : "");
-  const tags = [price, m.context ? Math.round(m.context/1000) + (zh ? "k 上下文" : "k ctx") : ""]
+  const tags = [price, m.context ? Math.round(m.context/1000) + (zh ? "k 上下文" : "k ctx") : "",
+                m.supports_images ? "vision" : ""]
                .filter(Boolean).join(" · ");
   return `<div class="tool" style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:calc(var(--spacing) * 1.5) var(--space-2)">
     <a class="pinstar ${isPinned?"on":""}" title="${isPinned
@@ -424,7 +425,7 @@ async function testModel(provider, model){
   _modelTestsInFlight.add(key);
   let result;
   try {
-    result = await postJSON("/api/models/test", {provider, model});
+    result = await postJSON("/api/models/test", {provider, model, check_images: true});
     if (result && result.probe){
       applyModelProbe(provider, model, result.probe);
       if (typeof toastMsg === "function")

@@ -890,7 +890,7 @@ def tools_info() -> dict:
         # Display-only: same tools minus MCP (building the real registry would
         # start MCP servers, which we don't want on a 5-second poll).
         from lingxi.memory import Memory
-        from lingxi.tools import calendar, memory_admin, messages, notes, schedule, search
+        from lingxi.tools import builtin_tools
 
         conn = connect(settings.home)
         try:
@@ -906,48 +906,15 @@ def tools_info() -> dict:
             # the dashboard down — drop the memory-admin tools from the
             # display-only catalog instead.
             mem = None
-        tools = [calendar.make_tool(
-                     conn,
-                     settings.home,
-                     apple_calendar=settings.apple_calendar,
-                     google_calendar=settings.google_calendar,
-                     google_calendar_id=settings.google_calendar_id,
-                 ),
-                 calendar.make_list_tool(conn),
-                 notes.make_tool(conn), messages.make_tool(settings.home),
-                 search.make_tool(),
-                 schedule.make_tool(conn, settings.home),
-                 memory_admin.make_update_soul_tool(settings)]
-        if mem is not None:
-            tools += [memory_admin.make_manage_memory_tool(mem),
-                      memory_admin.make_create_skill_tool(settings, mem)]
-        if settings.apple_tools:
-            from lingxi.tools import apple
-
-            tools += apple.make_tools()
-        if settings.experimental:
-            # Mirror build_registry: without this the catalog LIES after you
-            # flip the experimental toggle — delegate_task is missing until the
-            # first chat turn builds the real agent, so it looks like the
-            # switch did nothing.
-            from lingxi.tools import experimental as experimental_tools
-
-            tools += experimental_tools.make_tools(settings)
-        # Same rule for the two tools that were "coming soon" and are now real:
-        # an opt-in tool that is on must appear here, or this page keeps saying
-        # the agent cannot run a command after it aced one.
-        if getattr(settings, "shell_tool", False):
-            from lingxi.tools import shell_tool
-
-            tools.append(shell_tool.make_tool(settings.home))
-        if getattr(settings, "browser_tool", False):
-            from lingxi.tools import browser_tool
-
-            if browser_tool.available():
-                tools.append(browser_tool.make_tool())
+        # Display-only: same built-in factory list as build_registry, without
+        # starting MCP subprocesses.
+        tools = builtin_tools(conn, settings, mem)
     for t in tools:
+        group = getattr(t, "group", "") or _tool_source(t.name, mcp["servers"])
+        if str(group).startswith("mcp:"):
+            group = "mcp"
         catalog.append({"name": t.name, "description": t.description,
-                        "source": _tool_source(t.name, mcp["servers"])})
+                        "source": group})
     catalog.sort(key=lambda c: (c["source"], c["name"]))
     # The two opt-in tools exist either way; saying so — "off, here is the
     # switch" — is what stops the page from reading as "not implemented".
@@ -958,6 +925,7 @@ def tools_info() -> dict:
         "shell": bool(getattr(settings, "shell_tool", False)),
         "browser": bool(getattr(settings, "browser_tool", False)),
         "browser_installed": browser_tools.available(),
+        "authoring": bool(getattr(settings, "authoring_tools", False)),
     }
     presets_view = [
         {"key": p.key, "title": p.title, "what": p.what, "needs": p.needs,
@@ -966,6 +934,7 @@ def tools_info() -> dict:
         for p in presets.PRESETS
     ]
     return {"catalog": catalog, "mcp": mcp, "apple_on": settings.apple_tools,
+            "authoring_on": bool(getattr(settings, "authoring_tools", False)),
             "switches": switches,
             "presets": presets_view,
             "planned": PLANNED}   # whiteboard boxes not wired in yet (coming soon)
@@ -1797,6 +1766,49 @@ class Handler(BaseHTTPRequestHandler):
                 return
             status, out = model_health.handle_probe(payload)
             self._send_json_status(status, out)
+            return
+        if self.path == "/api/models/capability":
+            from lingxi.ops import catalog
+
+            try:
+                payload = json.loads(self.rfile.read(length) or "{}")
+            except (UnicodeDecodeError, ValueError):
+                self._send_json_status(400, {"ok": False, "error": "bad_request",
+                                             "message": "Expected a JSON object body"})
+                return
+            provider = payload.get("provider")
+            model = payload.get("model")
+            if not isinstance(provider, str) or not isinstance(model, str) or not model:
+                self._send_json_status(400, {"ok": False, "error": "bad_request",
+                                             "message": "provider and model are required"})
+                return
+            try:
+                home = load_settings().home
+                if payload.get("clear"):
+                    catalog.clear_override(home, provider, model)
+                else:
+                    catalog.save_override(home, provider, model,
+                                          payload.get("fields") if isinstance(payload.get("fields"), dict)
+                                          else payload)
+                profile = catalog.profile_for(provider, model, home=home)
+            except (ValueError, OSError) as exc:
+                self._send_json_status(400, {"ok": False, "error": "bad_request",
+                                             "message": str(exc)})
+                return
+            self._send(json.dumps({
+                "ok": True,
+                "profile": {
+                    "provider": provider, "model": model,
+                    "context_window": profile.context_window,
+                    "max_output_tokens": profile.max_output_tokens,
+                    "input_modalities": list(profile.input_modalities),
+                    "input_media_types": list(profile.input_media_types),
+                    "supports_images": profile.supports_images,
+                    "tools": profile.tools, "reasoning": profile.reasoning,
+                    "sources": profile.field_sources,
+                    "observed_at": profile.observed_at,
+                },
+            }).encode(), "application/json")
             return
         routes = {"/api/chat": None, "/api/memory": memory_action, "/api/settings": apply_settings,
                   "/api/query": run_query, "/api/session": session_action, "/api/pin": pin_action,

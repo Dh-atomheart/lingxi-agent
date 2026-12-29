@@ -45,7 +45,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 MAX_OUTPUT = 8000
 DEFAULT_TIMEOUT = 20
@@ -158,14 +158,24 @@ def _escape_reason(command: str) -> str | None:
     exits that actually appear in practice. It is a policy — the tool
     description says so, and the docker backend is the only real wall.
     """
-    for segment in re.split(r"&&|\|\||;", command):
+    # Split every compound-command separator, including single &, pipes and
+    # newlines. A check that only knows "&&" misses `cd .. & ...`.
+    for segment in re.split(r"&&|\|\||[&|\n\r]", command):
         low = segment.strip().strip(chr(34)).strip(chr(39)).strip().lower()
-        if not (low == "cd" or low.startswith(("cd ", "cd/"))):
+        matched = re.match(r"^(cd|pushd|chdir)(.*)$", low)
+        if not matched:
             continue
-        target = low[2:].strip().strip(chr(34)).strip(chr(39))
+        rest = matched.group(2)
+        if rest and rest[0] not in " \t/\\." + chr(34) + chr(39):
+            continue  # `cdrom`, not cd with an argument
+        target = rest.strip().strip(chr(34)).strip(chr(39))
+        segments = [part for part in re.split(r"[\\/]+", target) if part]
         escapes = (
-            target.startswith(("..", "/", chr(92), chr(37)))
+            not target
+            or target in ("-", "..")
+            or target.startswith(("~", "/", chr(92), chr(37), "$", "`"))
             or (len(target) > 1 and target[0].isalpha() and target[1] == ":")
+            or ".." in segments
         )
         if escapes:
             return ("Refused: this command would leave the sandbox with cd. The sandbox "
@@ -277,10 +287,14 @@ def run(home: Path, command: str, timeout_s: int = DEFAULT_TIMEOUT,
 
 def make_tool(home: Path) -> Tool:
     def run_command(command: str, timeout_s: int = DEFAULT_TIMEOUT,
-                    cwd: str = "", allow_network: bool = False) -> str:
+                    cwd: str = "", allow_network: bool = False) -> ToolOutput:
         result = run(home, command, timeout_s=timeout_s, cwd=cwd or None,
                      allow_network=allow_network)
-        return result.text
+        # `Result.ok` already knows whether the command ran (exit 0) or failed
+        # (non-zero exit, refusal, timeout). Keep that verdict instead of
+        # making the loop infer success from the first line of output.
+        return ToolOutput(text=result.text, ok=result.ok,
+                          error=None if result.ok else result.text)
 
     return Tool(
         name="run_command",
@@ -315,4 +329,9 @@ def make_tool(home: Path) -> Tool:
             "required": ["command"],
         },
         fn=run_command,
+        group="terminal",
+        destructive=True,
+        open_world=True,
+        guidance=("\nUse run_command only for commands inside the sandbox; it is a "
+                  "policy-bounded local process, not a kernel sandbox."),
     )

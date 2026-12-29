@@ -21,7 +21,7 @@ import re
 import urllib.parse
 import urllib.request
 
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 
@@ -59,26 +59,29 @@ def _duckduckgo(query: str, max_results: int) -> list[tuple[str, str, str]]:
 
 
 def make_tool() -> Tool:
-    def search_web(query: str, max_results: int = 5) -> str:
+    def search_web(query: str, max_results: int = 5) -> str | ToolOutput:
         key = os.getenv("TAVILY_API_KEY") or os.getenv("LINGXI_SEARCH_API_KEY")
         try:
             results = _tavily(query, key, max_results) if key else _duckduckgo(query, max_results)
         except Exception as exc:
             results = None if key else []  # DDG blocked → fall through to the hint below
             if key:
-                return f"Web search failed ({exc}). Answer from what you know, or ask the user."
+                text = f"Web search failed ({exc}). Answer from what you know, or ask the user."
+                return ToolOutput(text=text, ok=False, error=text)
         if not results:
             if not key:
-                return ("No results — DuckDuckGo's free endpoint often blocks automated "
+                text = ("No results — DuckDuckGo's free endpoint often blocks automated "
                         "requests. For reliable search set a free TAVILY_API_KEY in .env "
                         "(https://tavily.com); see .env.example. Meanwhile, tell the user "
                         "you couldn't search and ask them to add the key.")
+                return ToolOutput(text=text, ok=False,
+                                  error="DuckDuckGo returned no usable results")
             return "No results found. Try a more specific query."
         engine = "Tavily" if key else "DuckDuckGo"
         lines = [f"Web results for '{query}' (via {engine}):"]
         for i, (title, snippet, link) in enumerate(results, 1):
             lines.append(f"{i}. {title}\n   {snippet}\n   {link}")
-        return "\n".join(lines)
+        return ToolOutput(text="\n".join(lines), ok=True)
 
     return Tool(
         name="search_web",
@@ -96,4 +99,9 @@ def make_tool() -> Tool:
             "required": ["query"],
         },
         fn=search_web,
+        group="web",
+        read_only=True,
+        open_world=True,
+        concurrency_safe=True,
+        guidance="\nUse search_web for current facts; cite the returned links when answering.",
     )

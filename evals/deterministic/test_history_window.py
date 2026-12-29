@@ -46,3 +46,39 @@ def test_default_window_is_generous_but_finite(tmp_path, monkeypatch):
     monkeypatch.delenv("LINGXI_HISTORY_TURNS", raising=False)
     app = make_lingxi(tmp_path / "home", client=ScriptedClient([]))
     assert app.settings.history_turns == 12
+
+
+def test_a_known_window_selects_history_by_budget_not_by_turn_count(tmp_path, monkeypatch):
+    from lingxi.loop.model_capabilities import classify_model
+    from lingxi.loop.model_plan import make_model_plan
+
+    monkeypatch.setenv("LINGXI_HISTORY_TURNS", "2")
+    sent = []
+
+    class Recorder(ScriptedClient):
+        def _create(self, **kwargs):
+            sent.append(list(kwargs.get("messages", [])))
+            return self._script.pop(0)
+
+    script = []
+    for _ in range(4):
+        script += [_gate_skip(), response([text_block("ok")])]
+    app = make_lingxi(tmp_path / "home", client=Recorder(script))
+    cap = classify_model("test", "model", context_window=200_000,
+                         max_output_tokens=4000, tools=True,
+                         input_modalities=("text",))
+    monkeypatch.setattr(
+        "lingxi.loop.model_plan.resolve_model_plan",
+        lambda provider, model, settings, home=None: make_model_plan(
+            cap, settings, provider=provider, model=model))
+    for index in range(4):
+        app.respond(f"message number {index}")
+
+    blob = " ".join(str(m.get("content", "")) for m in sent[-1])
+    assert "message number 0" in blob
+    assert "message number 3" in blob
+
+    old_session = app.session.session_id
+    app.session.start_new("fresh-session")
+    app.session.switch(old_session)
+    assert len(app.session.history) == 8, "reopening keeps the candidates for the token window"

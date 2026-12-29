@@ -135,10 +135,17 @@ not stored as zero. A stream that already showed text is recorded with
 legacy `usage.jsonl` remains readable; existing rows are not migrated or
 deleted.
 
-SDK retries are disabled. The managed create path has a bounded retry policy
-(two total attempts by default, `LINGXI_LLM_MAX_ATTEMPTS`) that honours
-`Retry-After` and only retries typed transient failures. Every retry has its
-own attempt row.
+SDK retries are disabled. A loop decision has three total dispatches by
+default (`LINGXI_LLM_MAX_ATTEMPTS`): its first stream, retries, a non-stream
+fallback and a rebuild after a context rejection all share that budget. A
+429 rate limit, 408, 5xx and temporary transport failure can be retried
+before output; a `Retry-After` seconds/date value is the wait schedule, and
+the local backoff without it is exponential with jitter and capped at 30
+seconds. A server delay above that cap stops without sleeping. Quota, auth,
+invalid-request, protocol and unknown failures are not retried. A stream
+that showed text is never replayed. One-shot calls outside the loop keep the
+managed client's own finite retry. Every retry has its own attempt row; the
+loop also records the retry decision in its trace.
 
 An endpoint is part of the credential boundary. URLs must be HTTPS, or HTTP
 only on loopback; userinfo and credential-bearing query parameters are
@@ -159,11 +166,16 @@ or a maximum that could cross the ceiling refuses before dispatch. Actual
 provider usage remains the billing fact; the local estimate only decides
 whether trying is allowed.
 
-When the model catalog declares a positive context window, the same
-conservative local estimator plus the requested `max_tokens` is checked
-against it before dispatch. A known-too-large request is refused without
-calling the provider; an unknown window remains unknown and is not guessed.
-This is a guard, not a tokenizer or a billing fact.
+When the model catalog declares a positive context window, the runtime checks
+the same local estimate as the loop plus the requested `max_tokens` before
+dispatch. Text is charged conservatively; each image reserves 4,096 estimated
+tokens rather than its base64 length. A known-too-large request is fitted by
+the loop first. If fixed content alone is too large it is refused before
+dispatch. An unknown window is not guessed: the first explicit provider
+context rejection starts a reactive rebuild at 75 percent of that prompt's
+estimate, with at most two rebuilds and a strict decrease each time. The
+estimate is a guard, not a tokenizer or billing fact; provider-reported usage
+remains authoritative.
 
 Successful model listings are saved to `<home>/model-catalog.json` with the
 provider, endpoint and observation time. If the provider is unreachable later,
@@ -197,18 +209,39 @@ metadata, not verified guarantees: the capability cache and `capability_for`
 preserve the same values, the context-window preflight guard consumes the
 window, and missing values are never filled from a sibling model.
 
+Runtime adaptation goes one step further through `lingxi/loop/model_plan.py`:
+each turn resolves a `ModelProfile` (with per-field sources: override, probe,
+live/saved catalog, static rule, or unknown) and turns it into a `ModelPlan`.
+For a known window the active history is then selected by the token estimate,
+not by the plan's turn count; that count is the fallback for an unknown
+window. The plan also scales the per-tool-result output budget and trim
+thresholds, clamps `max_tokens` to the
+declared output limit and window reserve, and decides image policy from
+`input_modalities` (providers mixing `image` and MIME strings such as
+OpenCode Go's `modalities.input` are normalised). Text-only models receive a
+text placeholder instead of image blocks; unknown modality metadata is marked
+unverified and keeps the old optimistic image behaviour. Before dispatch the
+loop removes or shortens whole history turns, already-read results, old
+images and then unread results as needed, without editing the complete
+caller record; only fixed content that cannot fit is refused. Per-model
+overrides live in `model-capabilities.json` and
+are editable through `/api/models/capability`; the explicit **Test** button
+can additionally verify vision input. `scripts/accept_model_capabilities.py
+--live` runs the real provider acceptance (catalog, vision, text-only
+degradation, >128k context and tool call) in an isolated home.
+
 The runtime clock is no longer inserted at the top of the system prompt. The
 application appends it as `<runtime_clock>` at the end of the current user
 input, so calls within a turn share a stable system prefix while the model
 still knows the local date, minute and timezone. Retrieved memory and matching
 skill instructions now travel in the same per-turn tail, not in system;
 research context joins them. This keeps per-query retrieval from rewriting
-the system prefix. The conversation window and in-turn trimming still need
-the epoch work described above.
+the system prefix.
 
 Each managed call records a `cache_epoch`. A turn starts at epoch 1; when the
-existing in-loop trimmer actually cuts an old message, the next call opens a
-new epoch. Attempts and `llm_start`/`llm` events carry that number, so a
-cache hit across a trim is not mistaken for reuse of the same prefix. Marking
-epochs is diagnostic: it does not stop the trimmer from rewriting old
-messages yet.
+model projection actually changes, the next attempt opens a new epoch.
+Transport retries of the same projection keep it. Attempts and
+`llm_start`/`llm` events carry that number, so a cache hit across a changed
+prompt is not mistaken for reuse of the same prefix. The loop projects from
+the untouched conversation each time; its old character trimmers only see
+that projection.

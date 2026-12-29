@@ -152,8 +152,11 @@ def list_google_events(home: Path, start: str = "", end: str = "", limit: int = 
     # Google wants RFC3339 with an offset; local midnight to local midnight+1d
     # so "today" means the user's today, not UTC's.
     tz = _dt.datetime.now().astimezone().tzinfo
-    lo = _dt.datetime.fromisoformat(s).replace(tzinfo=tz)
-    hi = _dt.datetime.fromisoformat(e).replace(tzinfo=tz) + _dt.timedelta(days=1)
+    try:
+        lo = _dt.datetime.fromisoformat(s).replace(tzinfo=tz)
+        hi = _dt.datetime.fromisoformat(e).replace(tzinfo=tz) + _dt.timedelta(days=1)
+    except ValueError as exc:
+        return f"Google Calendar unavailable (invalid date: {exc})"
 
     try:
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)

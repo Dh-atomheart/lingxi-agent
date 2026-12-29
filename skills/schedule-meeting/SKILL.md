@@ -11,7 +11,7 @@ description: Schedule, book or set up a meeting, call, coffee, lunch, dinner, ev
 2. Check memory context for the attendee's preferences (e.g. "prefers morning
    meetings") and apply them — mention it when you do ("since Alex prefers
    mornings, I booked 9am").
-3. Call `create_event` with a short, specific title: "Coffee with Alex", not
+3. Call `calendar` with `action="create"`, a short, specific title: "Coffee with Alex", not
    "Meeting".
 4. If the user mentioned an agenda or context, put it in `notes`.
 5. After creating, confirm in one sentence: what, when, with whom.

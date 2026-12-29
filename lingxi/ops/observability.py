@@ -226,15 +226,53 @@ def outcome(output) -> tuple[bool, str | None]:
     that quotes the word "failed" in an article still worked."""
     text = output if isinstance(output, str) else ""
     low = text.strip().lower()
+    data = _json(text)
+    if data is not None:
+        status = data.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
+            detail = data.get("error") or data.get("message") or f"status {status}"
+            return False, _trim(redact(str(detail)), ERROR_CHARS)
+        if data.get("error"):
+            return False, _trim(redact(str(data["error"])), ERROR_CHARS)
+        if isinstance(status, str) and status.strip().lower() in ("error", "failed"):
+            return False, _trim(redact(text.strip()), ERROR_CHARS)
+        # A successful JSON answer's prose (a summary, a search result) is
+        # data, not a status line: never scan it for "failed".
+        return True, None
     head = low.split("\n", 1)[0][:200]
     if "failed" in head or "timed out" in head or low.startswith("error"):
         return False, _trim(redact(text.strip()), ERROR_CHARS)
-    data = _json(text)
-    status = data.get("status") if data else None
-    if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
-        detail = data.get("error") or data.get("message") or f"status {status}"
-        return False, _trim(redact(str(detail)), ERROR_CHARS)
     return True, None
+
+
+def error_summary(error) -> str:
+    """A redacted, one-line-ish failure detail, safe for a trace and the UI."""
+    text = str(error).strip() if error is not None else ""
+    return _trim(redact(text), ERROR_CHARS)
+
+
+def verdict(output, ok: bool | None = None,
+            error: str | None = None) -> tuple[bool, str | None]:
+    """Resolve what a tool call's outcome was.
+
+    An explicit boolean from the tool wins. Only when the tool did not say
+    (`ok is None`) does the legacy text heuristic in `outcome` run. A failed
+    explicit verdict always gets a detail: the tool's own `error`, else a
+    failure the text heuristic recognises, else the output itself, else a
+    plain "tool failed" — never a success-looking empty error."""
+    if not isinstance(ok, bool):
+        return outcome(output)
+    if ok:
+        return True, None
+    detail = error_summary(error) if error else ""
+    if not detail:
+        inferred_ok, inferred = outcome(output)
+        if not inferred_ok and inferred:
+            detail = inferred
+    if not detail:
+        detail = (error_summary(output) if isinstance(output, str) and output.strip()
+                  else "tool failed")
+    return False, detail
 
 
 def _memory_fields(args, output) -> dict:
@@ -288,6 +326,17 @@ def describe(event: dict, servers: tuple[str, ...] | list[str] = ()) -> dict:
                 "results", "memory_ids", "retrieval_trace_id", "duration_ms", "turn_id"):
         if key in event and event[key] is not None and event.get("v") == SCHEMA:
             out[key] = event[key]
+    # A v2 line's own verdict is authoritative. In particular, a successful
+    # result whose body happens to start with "Error" must not keep the
+    # heuristic's old `error` beside the explicit `ok: true`.
+    if event.get("v") == SCHEMA and isinstance(event.get("ok"), bool):
+        out["ok"] = event["ok"]
+        if event["ok"]:
+            out.pop("error", None)
+        else:
+            out["error"] = error_summary(
+                event.get("error") or out.get("error")
+                or (output if isinstance(output, str) and output.strip() else "tool failed"))
     return out
 
 
@@ -300,15 +349,16 @@ def trace_record(event: dict, *, turn_id: str, servers: tuple[str, ...] = ()) ->
         record["turn_id"] = turn_id
     record["args"] = trace_args(event.get("args"))
     record.update(describe(event, servers))
-    # Callers that executed the tool know its explicit verdict.  Trust that
+    # Callers that executed the tool know its explicit verdict. Trust that
     # over re-reading the first line of output; in particular a denied call's
-    # explanation does not start with "Error".
-    if isinstance(event.get("ok"), bool):
-        record["ok"] = event["ok"]
-        if event.get("error"):
-            record["error"] = event["error"]
-        else:
-            record.pop("error", None)
+    # explanation does not start with "Error". Keep only the redacted, trimmed
+    # detail in the trace, never an unbounded exception message.
+    record["ok"], failure = verdict(
+        event.get("output"), event.get("ok"), event.get("error"))
+    if failure:
+        record["error"] = failure
+    else:
+        record.pop("error", None)
     record["gen_ai.operation.name"] = OPERATION[record["span"]]
     record["gen_ai.tool.type"] = tool_type(record["source"])
     if isinstance(event.get("call_id"), str) and event["call_id"]:

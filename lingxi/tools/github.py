@@ -32,7 +32,7 @@ import json
 import re
 import subprocess
 
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 _TIMEOUT = 20
 # A PR diff is unbounded — lingxi-agent has had 400-line ones and the wider world
@@ -158,28 +158,35 @@ def list_issues(repo: str = "", limit: int = 10) -> tuple[bool, list[dict] | str
     return _rows("issue list", repo, limit)
 
 
-def gh_read(command: str, number: int = 0, repo: str = "", limit: int = 10) -> str:
-    """The single entry point the model reaches. Always returns text."""
+def gh_read_result(command: str, number: int = 0, repo: str = "",
+                   limit: int = 10) -> tuple[bool, str]:
+    """The model's read entry point with its explicit verdict: (ok, text)."""
     if command in _IS_LIST:
         ok, res = _rows(command, repo, limit)
-        return _format(res) if ok else str(res)  # type: ignore[arg-type]
+        return ok, (_format(res) if ok else str(res))  # type: ignore[arg-type]
     ok, argv = _argv(command, number, repo, limit)
     if not ok:
-        return str(argv)
+        return False, str(argv)
     ok, out = _run(argv)  # type: ignore[arg-type]
     if not ok:
-        return out
+        return False, out
     if len(out) > _MAX_CHARS:
-        return out[:_MAX_CHARS] + (
+        return True, out[:_MAX_CHARS] + (
             f"\n\n… truncated at {_MAX_CHARS} chars. Run `gh {command} {number}` "
             "in a terminal to read the rest."
         )
-    return out
+    return True, out
+
+
+def gh_read(command: str, number: int = 0, repo: str = "", limit: int = 10) -> str:
+    """The single text entry point. Always returns text."""
+    return gh_read_result(command, number, repo, limit)[1]
 
 
 def make_tool(default_repo: str = "") -> Tool:
-    def run(command: str, number: int = 0, repo: str = "", limit: int = 10) -> str:
-        return gh_read(command, number, repo or default_repo, limit)
+    def run(command: str, number: int = 0, repo: str = "", limit: int = 10) -> ToolOutput:
+        ok, text = gh_read_result(command, number, repo or default_repo, limit)
+        return ToolOutput(text=text, ok=ok, error=None if ok else text)
 
     return Tool(
         name="github_read",
@@ -200,4 +207,8 @@ def make_tool(default_repo: str = "") -> Tool:
             "required": ["command"],
         },
         fn=run,
+        group="other",
+        read_only=True,
+        open_world=True,
+        guidance="\nUse github_read for read-only pull request and issue lookups.",
     )

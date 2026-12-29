@@ -45,7 +45,9 @@ def test_the_cwd_argument_cannot_escape(home):
 
 
 def test_cd_out_of_the_box_is_refused():
-    for command in ("cd ..", "cd .. && dir", "cd /", "cd C:\\Windows", "cd %USERPROFILE%"):
+    for command in ("cd ..", "cd .. && dir", "cd /", "cd C:\\Windows", "cd %USERPROFILE%",
+                    "cd sub/../..", "cd sub\\..\\..", "cd..", "pushd ..",
+                    "echo hi & cd ..", "cd sub\ncd ..", "cd $HOME"):
         assert shell_tool._escape_reason(command) is not None, command
 
 
@@ -113,6 +115,21 @@ def test_reading_a_fresh_page_reports_blank_instead_of_crashing():
     result = browser_tool.run("read")
     assert result.ok is True
     assert "about:blank" in result.text or "no text" in result.text.lower()
+
+
+def test_browser_session_survives_sequential_calls_from_different_threads():
+    import threading
+
+    if not browser_tool.available():
+        pytest.skip("playwright not installed")
+    results = []
+    for _ in range(2):
+        thread = threading.Thread(target=lambda: results.append(browser_tool.run("read")))
+        thread.start()
+        thread.join(30)
+    assert len(results) == 2 and all(r.ok for r in results)
+    assert browser_tool.run("close").ok is True
+    assert browser_tool.run("read").ok is True
 
 
 def test_the_tool_is_only_offered_when_playwright_is_installed(monkeypatch):
@@ -402,10 +419,14 @@ def test_clicking_prefers_a_link_over_the_same_words_in_a_paragraph():
     """
     if not browser_tool.available():
         pytest.skip("playwright not installed")
-    page = browser_tool._ensure_page()
-    page.set_content(
-        "<body><p>我说过：<strong>记忆</strong>很重要</p>"
-        "<nav><a href='#memory'>记忆</a></nav></body>")
-    locator = browser_tool._target(page, "记忆")
-    assert locator.evaluate("el => el.tagName.toLowerCase()") == "a"
-    assert locator.get_attribute("href") == "#memory"
+    def probe():
+        page = browser_tool._ensure_page()
+        page.set_content(
+            "<body><p>我说过：<strong>记忆</strong>很重要</p>"
+            "<nav><a href='#memory'>记忆</a></nav></body>")
+        locator = browser_tool._target(page, "记忆")
+        return (locator.evaluate("el => el.tagName.toLowerCase()"),
+                locator.get_attribute("href"))
+
+    tag, href = browser_tool.with_page(lambda _page: probe())
+    assert tag == "a" and href == "#memory"

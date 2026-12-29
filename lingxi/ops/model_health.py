@@ -8,12 +8,15 @@ not a promise that the model will keep working.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
+import struct
 import tempfile
 import threading
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -45,7 +48,9 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def health_path() -> Path:
+def health_path(home: Path | None = None) -> Path:
+    if home is not None:
+        return home / "model-health.json"
     from lingxi.config import load_settings
 
     return load_settings().home / "model-health.json"
@@ -68,10 +73,10 @@ def _clean_record(raw: dict) -> dict:
         "error": str(raw.get("error") or "")[:MAX_ERROR_CHARS],
         "http_status": raw.get("http_status") if isinstance(raw.get("http_status"), int) else None,
     }
-    for key in ("tools_verified", "stream_verified"):
+    for key in ("tools_verified", "stream_verified", "vision_verified"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
-    for key in ("endpoint", "response_model", "expires_at"):
+    for key in ("endpoint", "response_model", "expires_at", "vision_error"):
         if isinstance(raw.get(key), str) and raw[key]:
             out[key] = raw[key][:300]
     return out
@@ -92,9 +97,9 @@ def _fresh(record: dict) -> dict:
     return out
 
 
-def load_health() -> dict:
+def load_health(home: Path | None = None) -> dict:
     """Read the store; missing or corrupt history means 'nothing tested yet'."""
-    path = health_path()
+    path = health_path(home)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -115,9 +120,9 @@ def load_health() -> dict:
     return {"version": 1, "models": models}
 
 
-def get_record(provider: str, model: str) -> dict | None:
+def get_record(provider: str, model: str, home: Path | None = None) -> dict | None:
     with _store_lock:
-        record = load_health()["models"].get(provider, {}).get(model)
+        record = load_health(home)["models"].get(provider, {}).get(model)
         return _fresh(record) if record is not None else None
 
 
@@ -176,7 +181,34 @@ def _status_of(exc: BaseException) -> int | None:
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
-def probe_model(provider: str, model: str) -> dict:
+def _tiny_red_png_base64() -> str:
+    """A 16x16 solid red PNG, generated without an image dependency."""
+    width = height = 16
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw))
+           + chunk(b"IEND", b""))
+    return base64.b64encode(png).decode("ascii")
+
+
+def _text_of(response) -> str:
+    out = []
+    for block in getattr(response, "content", []) or []:
+        if isinstance(block, dict):
+            if block.get("type") == "text":
+                out.append(str(block.get("text") or ""))
+        elif getattr(block, "type", "") == "text":
+            out.append(str(getattr(block, "text", "") or ""))
+    return "".join(out)
+
+
+def probe_model(provider: str, model: str, *, check_images: bool = False) -> dict:
     """Make one minimal real call with a tool declaration and record the result."""
     from lingxi.config import Settings, load_settings
     from lingxi.loop.models import get_client
@@ -189,6 +221,8 @@ def probe_model(provider: str, model: str) -> dict:
     started = time.perf_counter()
     ok, error, http_status = False, "", None
     tools_verified = False
+    vision_verified: bool | None = None
+    vision_error = ""
     endpoint = ""
     response_model = ""
     try:
@@ -221,6 +255,31 @@ def probe_model(provider: str, model: str) -> dict:
             ok = True
             endpoint = getattr(client, "_lingxi_endpoint", "") or ""
             response_model = str(getattr(response, "model", "") or "")[:200]
+            if check_images:
+                try:
+                    with usage_ledger.model_call("probe_vision"):
+                        seen = client.messages.create(
+                            model=model,
+                            system=("You are a vision compatibility probe. Reply with "
+                                    "one word naming the dominant color of the image."),
+                            messages=[{"role": "user", "content": [
+                                {"type": "image", "source": {
+                                    "type": "base64", "media_type": "image/png",
+                                    "data": _tiny_red_png_base64()}},
+                                {"type": "text",
+                                 "text": "What single color fills this image?"},
+                            ]}],
+                            max_tokens=32,
+                        )
+                    answer = _text_of(seen).strip().lower()
+                    vision_verified = "red" in answer
+                    if not vision_verified:
+                        vision_error = (
+                            "the model answered but did not identify the red image"
+                        )[:MAX_ERROR_CHARS]
+                except Exception as exc:
+                    vision_verified = False
+                    vision_error = _error_summary(exc)
         except (Exception, SystemExit) as exc:
             error = _error_summary(exc)
             http_status = _status_of(exc)
@@ -237,6 +296,10 @@ def probe_model(provider: str, model: str) -> dict:
             "expires_at": (datetime.now(UTC) + timedelta(days=PROBE_VALID_DAYS)).isoformat(
                 timespec="seconds").replace("+00:00", "Z"),
         }
+        if check_images:
+            record["vision_verified"] = vision_verified
+            if vision_error:
+                record["vision_error"] = vision_error
         try:
             return record_probe(provider, model, record)
         except OSError:
@@ -266,7 +329,10 @@ def handle_probe(payload) -> tuple[int, dict]:
     if blocked:
         return 400, {"ok": False, "error": "model_unavailable", "message": blocked}
     try:
-        record = probe_model(provider, model)
+        if payload.get("check_images"):
+            record = probe_model(provider, model, check_images=True)
+        else:
+            record = probe_model(provider, model)
     except ProbeBusy as exc:
         return 409, {"ok": False, "error": "probe_in_progress", "message": str(exc)}
     out = {"ok": record["ok"], "provider": provider, "model": model, "probe": record}

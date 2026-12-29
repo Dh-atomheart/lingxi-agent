@@ -25,10 +25,15 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 from lingxi.config import load_settings
-from lingxi.loop.model_capabilities import ModelCapability, classify_model
+from lingxi.loop.model_capabilities import (
+    ModelCapability,
+    classify_model,
+    normalize_modalities,
+)
 from lingxi.ops import model_catalog_store, model_health
 from lingxi.ops.pricing import remember_context_window, remember_price
 
@@ -42,11 +47,15 @@ def _capability_fields(provider: str, model: str, *, tools: bool | None = None,
                        reasoning: bool | None = None,
                        context_window: int | None = None,
                        max_output_tokens: int | None = None,
-                       input_modalities: tuple[str, ...] = ()) -> dict:
+                       input_modalities: tuple[str, ...] = (),
+                       input_media_types: tuple[str, ...] = (),
+                       field_sources: dict[str, str] | None = None,
+                       observed_at: str | None = None) -> dict:
     capability = classify_model(
         provider, model, tools=tools, reasoning=reasoning,
         context_window=context_window, max_output_tokens=max_output_tokens,
-        input_modalities=input_modalities)
+        input_modalities=input_modalities, input_media_types=input_media_types,
+        field_sources=field_sources, observed_at=observed_at)
     blocked = capability.block_reason("main")
     return {
         "chat": capability.chat,
@@ -58,6 +67,10 @@ def _capability_fields(provider: str, model: str, *, tools: bool | None = None,
         "context_window": capability.context_window,
         "max_output_tokens": capability.max_output_tokens,
         "input_modalities": list(capability.input_modalities),
+        "input_media_types": list(capability.input_media_types),
+        "supports_images": capability.supports_images,
+        "field_sources": capability.field_sources,
+        "observed_at": capability.observed_at,
     }
 
 
@@ -227,12 +240,12 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
             continue
         pricing = m.get("pricing") or {}
         params = m.get("supported_parameters")
-        capabilities = m.get("capabilities") or {}
+        capabilities = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
         context = (m.get("context_length")
                    or (m.get("top_provider") or {}).get("context_length")
                    or (m.get("limit") or {}).get("context")
                    or m.get("inputTokenLimit"))
-        tools = (m.get("capabilities") or {}).get("tools")
+        tools = capabilities.get("tools")
         reasoning_cap = capabilities.get("reasoning")
         raw_max = (m.get("max_output_tokens")
                    or (m.get("limit") or {}).get("output")
@@ -241,9 +254,13 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         max_out = raw_max if isinstance(raw_max, int) and not isinstance(raw_max, bool) \
             and raw_max > 0 else None
         raw_modalities = (m.get("input_modalities")
-                          or (m.get("architecture") or {}).get("input_modalities"))
-        modalities = tuple(str(x) for x in raw_modalities
-                           if isinstance(x, str)) if isinstance(raw_modalities, list) else ()
+                          or (m.get("architecture") or {}).get("input_modalities")
+                          or (m.get("modalities") or {}).get("input"))
+        modalities: tuple[str, ...] = ()
+        media: tuple[str, ...] = ()
+        if isinstance(raw_modalities, list):
+            normalized, media = normalize_modalities(raw_modalities)
+            modalities = normalized
         if params is not None:
             tool_flag = "tools" in params
             reasoning_flag = "reasoning" in params
@@ -253,6 +270,18 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
                               if isinstance(reasoning_cap, dict) else None)
         else:
             tool_flag = reasoning_flag = None
+        canonical_sources: dict[str, str] = {}
+        if context:
+            canonical_sources["context_window"] = "catalog"
+        if max_out:
+            canonical_sources["max_output_tokens"] = "catalog"
+        if modalities:
+            canonical_sources["input_modalities"] = "catalog"
+        if tool_flag is not None:
+            canonical_sources["tools"] = "catalog"
+        if reasoning_flag is not None:
+            canonical_sources["reasoning"] = "catalog"
+        observed = str(m.get("_observed_at") or "")
         # OpenCode Console's model list (and its Zen/Go variants) uses
         # cost.text.{input.price,input.cache.read,output.price} in $/M already.
         text_cost = ((m.get("cost") or {}).get("text") or {}) if isinstance(m.get("cost"), dict) else {}
@@ -261,7 +290,9 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         capability_fields = _capability_fields(
             name, mid, tools=tool_flag, reasoning=reasoning_flag,
             context_window=context if isinstance(context, int) and context > 0 else None,
-            max_output_tokens=max_out, input_modalities=modalities)
+            max_output_tokens=max_out, input_modalities=modalities,
+            input_media_types=media, field_sources=canonical_sources,
+            observed_at=observed or _now_iso())
         _known_capabilities[(name, mid)] = capability_fields
         entry = {
             "id": mid,
@@ -270,6 +301,9 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
             "context": context if isinstance(context, int) and context > 0 else None,
             "max_output_tokens": max_out,
             "input_modalities": list(modalities),
+            "input_media_types": list(media),
+            "supports_images": (True if "image" in modalities
+                                else False if modalities else None),
             **capability_fields,
             "probe": None,
         }
@@ -422,7 +456,11 @@ def capability_for(provider: str, model: str, *, use_cache: bool = True,
                               max_output_tokens=(fields.get("max_output_tokens")
                                                  if fields else None),
                               input_modalities=tuple(fields.get("input_modalities") or ())
-                              if fields else ())
+                              if fields else (),
+                              input_media_types=tuple(fields.get("input_media_types") or ())
+                              if fields else (),
+                              field_sources=(fields.get("field_sources") if fields else None),
+                              observed_at=fields.get("observed_at") if fields else None)
     listing = list_models(provider, use_cache=use_cache)
     for entry in listing.get("models", []):
         if entry.get("id") != model:
@@ -431,8 +469,196 @@ def capability_for(provider: str, model: str, *, use_cache: bool = True,
             provider, model, tools=entry.get("tools"), reasoning=entry.get("reasoning"),
             context_window=entry.get("context_window"),
             max_output_tokens=entry.get("max_output_tokens"),
-            input_modalities=tuple(entry.get("input_modalities") or ()))
+            input_modalities=tuple(entry.get("input_modalities") or ()),
+            input_media_types=tuple(entry.get("input_media_types") or ()),
+            field_sources=(entry.get("field_sources")
+                           if isinstance(entry.get("field_sources"), dict) else None),
+            observed_at=entry.get("observed_at"))
     return classify_model(provider, model)
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def overrides_path(home: Path) -> Path:
+    return home / "model-capabilities.json"
+
+
+def load_overrides(home: Path) -> dict[str, dict]:
+    try:
+        raw = json.loads(overrides_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    models = raw.get("models") if isinstance(raw, dict) else None
+    if not isinstance(models, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for key, value in models.items():
+        if isinstance(key, str) and isinstance(value, dict):
+            out[key] = value
+    return out
+
+
+def save_override(home: Path, provider: str, model: str,
+                  fields: dict | None) -> dict:
+    """Set or clear per-field model capability overrides (local, no network)."""
+    path = overrides_path(home)
+    store = load_overrides(home)
+    key = f"{provider}:{model}"
+    entry = dict(store.get(key) or {})
+    fields = fields if isinstance(fields, dict) else {}
+    for field in ("context_window", "max_output_tokens"):
+        if field in fields:
+            value = fields[field]
+            if value is None or value == "":
+                entry.pop(field, None)
+            elif isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                entry[field] = value
+            else:
+                raise ValueError(f"{field} must be a positive integer or null")
+    for field in ("tools", "reasoning"):
+        if field in fields:
+            value = fields[field]
+            if value is None:
+                entry.pop(field, None)
+            elif isinstance(value, bool):
+                entry[field] = value
+            else:
+                raise ValueError(f"{field} must be true, false or null")
+    if "input_modalities" in fields:
+        raw = fields["input_modalities"]
+        if raw is None:
+            entry.pop("input_modalities", None)
+            entry.pop("input_media_types", None)
+        elif isinstance(raw, (list, tuple)):
+            modalities, media = normalize_modalities(raw)
+            entry["input_modalities"] = list(modalities)
+            entry["input_media_types"] = list(media)
+        else:
+            raise ValueError("input_modalities must be a list or null")
+    if entry:
+        entry["updated_at"] = _now_iso()
+        store[key] = entry
+    else:
+        store.pop(key, None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"version": 1, "models": store}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+    return entry
+
+
+def clear_override(home: Path, provider: str, model: str) -> None:
+    path = overrides_path(home)
+    store = load_overrides(home)
+    store.pop(f"{provider}:{model}", None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"version": 1, "models": store}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _saved_entry(home: Path, provider: str, model: str) -> tuple[dict | None, str | None]:
+    entry = model_catalog_store.load_catalog(home).get("providers", {}).get(provider)
+    if not isinstance(entry, dict):
+        return None, None
+    models = entry.get("models")
+    if not isinstance(models, list):
+        return None, None
+    for item in models:
+        if isinstance(item, dict) and item.get("id") == model:
+            return item, entry.get("observed_at")
+    return None, None
+
+
+def _fields_from_entry(entry: dict, observed_at: str | None) -> dict:
+    raw_modalities = entry.get("input_modalities")
+    if not isinstance(raw_modalities, list):
+        raw_modalities = []
+    modalities, media = normalize_modalities(
+        (*raw_modalities, *(entry.get("input_media_types") or [])))
+    sources = entry.get("field_sources") if isinstance(entry.get("field_sources"), dict) else {}
+    return {
+        "tools": entry.get("tools") if isinstance(entry.get("tools"), bool) else None,
+        "reasoning": (entry.get("reasoning")
+                      if isinstance(entry.get("reasoning"), bool) else None),
+        "context_window": (entry.get("context_window")
+                           if isinstance(entry.get("context_window"), int)
+                           and not isinstance(entry.get("context_window"), bool) else None),
+        "max_output_tokens": (entry.get("max_output_tokens")
+                              if isinstance(entry.get("max_output_tokens"), int)
+                              and not isinstance(entry.get("max_output_tokens"), bool) else None),
+        "input_modalities": modalities,
+        "input_media_types": media,
+        "field_sources": dict(sources),
+        "observed_at": observed_at or entry.get("observed_at"),
+    }
+
+
+def profile_for(provider: str, model: str, *, home: Path | None = None,
+                fetch: bool = False, use_cache: bool = True) -> ModelCapability:
+    """Resolve the effective capability profile without touching the network.
+
+    Priority: user override > verified probe > live catalog cache > saved
+    catalog > static rules > unknown. Only Models-page/Test/CLI callers set
+    fetch=True; the loop never starts a catalog request by itself.
+    """
+    if home is None:
+        home = load_settings().home
+    override = load_overrides(home).get(f"{provider}:{model}", {})
+    probe = model_health.get_record(provider, model, home=home) or {}
+    if fetch:
+        # Explicit refresh: list_models updates _known_capabilities and the
+        # saved listing; failures remain non-fatal and the fallback below works.
+        try:
+            list_models(provider, use_cache=use_cache)
+        except Exception:
+            pass
+    cached_entry = _known_capabilities.get((provider, model)) or {}
+    base_entry, saved_at = _saved_entry(home, provider, model)
+    chosen = dict(cached_entry) if cached_entry else (
+        dict(base_entry or {}))
+    chosen_at = cached_entry.get("observed_at") if cached_entry else saved_at
+    fields = _fields_from_entry(chosen, chosen_at)
+    sources = fields.pop("field_sources")
+    for name in ("tools", "reasoning", "context_window", "max_output_tokens",
+                 "input_modalities", "input_media_types"):
+        if fields.get(name) is not None and fields.get(name) != ():
+            sources.setdefault(name, "catalog")
+    # A verified probe is stronger than the catalog for the two checks it ran.
+    if probe.get("valid") is not False:
+        if probe.get("tools_verified") is True:
+            fields["tools"] = True
+            sources["tools"] = "probe"
+        if isinstance(probe.get("vision_verified"), bool):
+            fields["input_modalities"] = (
+                ("text", "image") if probe["vision_verified"] else ("text",))
+            fields["input_media_types"] = ()
+            sources["input_modalities"] = "probe"
+    # An explicit user override is the last word for each field it covers.
+    for field in ("tools", "reasoning", "context_window", "max_output_tokens",
+                  "input_modalities", "input_media_types"):
+        if field in override:
+            fields[field] = override[field]
+            sources[field] = "override"
+    capability = classify_model(
+        provider, model,
+        tools=fields.get("tools"), reasoning=fields.get("reasoning"),
+        context_window=fields.get("context_window"),
+        max_output_tokens=fields.get("max_output_tokens"),
+        input_modalities=tuple(fields.get("input_modalities") or ()),
+        input_media_types=tuple(fields.get("input_media_types") or ()),
+        field_sources=sources,
+        observed_at=fields.get("observed_at") or override.get("updated_at"),
+    )
+    if override.get("updated_at"):
+        for field in override:
+            if field not in ("updated_at", "input_media_types"):
+                capability.field_sources[field] = "override"
+    return capability
 
 
 def save_pinned(specs: list[str]) -> None:

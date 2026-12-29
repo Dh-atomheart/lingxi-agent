@@ -15,7 +15,7 @@ skills are loaded into the prompt only when they match, but shorter is better.
 ## Instructions
 
 Step-by-step guidance for the model. Be concrete: name the tools to call
-(`create_event`, `save_note`, `send_message`), the defaults to assume, and
+(`calendar`, `save_note`, `send_message`), the defaults to assume, and
 the tone to take.
 
 ## Edge cases

@@ -118,7 +118,8 @@ def test_the_two_ways_the_sdk_reports_a_forgotten_session(message):
 
 
 @pytest.mark.parametrize("message", ["Server returned an error response", "Not Found",
-                                     "unknown tool memory.forget", "timed out", ""])
+                                     "unknown tool memory.forget", "timed out", "",
+                                     "Session not found in tenant billing"])
 def test_other_failures_are_not_a_forgotten_session(message):
     assert not _session_expired(Exception(message))
 

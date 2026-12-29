@@ -16,10 +16,17 @@ import re
 
 from lingxi.memory import bundled_skill_dirs
 from lingxi.memory.procedural.loader import _parse_text
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 SOUL_MAX = 8000
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
+
+
+def _fact_id(value):
+    """Numeric SQLite ids stay ints; opaque hosted ids pass through verbatim."""
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return value
 
 
 def make_manage_memory_tool(memory) -> Tool:
@@ -27,14 +34,18 @@ def make_manage_memory_tool(memory) -> Tool:
     episodes = memory.episodes
 
     def manage_memory(action: str, kind: str = "fact", id: int = 0,
-                      query: str = "", content: str = "", subject: str = "") -> str:
+                      query: str = "", content: str = "", subject: str = "") -> str | ToolOutput:
         action = (action or "").lower()
         if action == "search":
             if kind == "episode":
-                rows = episodes.list(20)
+                rows = episodes.list(200)
                 if query:
                     rows = [r for r in rows if query.lower() in r["summary"].lower()]
-                return "\n".join(f"#{r['id']} ({r['happened_at']}) {r['summary']}" for r in rows[:8]) or "no episodes"
+                return ToolOutput(
+                    text="\n".join(
+                        f"#{r['id']} ({r['happened_at']}) {r['summary']}" for r in rows[:8]
+                    ) or "no episodes",
+                    ok=True)
             # No hasattr guard. It used to read
             #   facts.search_with_ids(...) if hasattr(...) else []
             # which looked defensive and was the opposite: on a backend missing
@@ -44,19 +55,40 @@ def make_manage_memory_tool(memory) -> Tool:
             # (test_fact_store_conformance.py), so a real absence should be a
             # loud AttributeError, not a confident wrong answer.
             rows = facts.search_with_ids(query, 8)
-            return "\n".join(f"#{r['id']} [{r['subject']}] {r['content']}" for r in rows) or "no matching facts"
+            return ToolOutput(
+                text="\n".join(
+                    f"#{r['id']} [{r['subject']}] {r['content']}" for r in rows
+                ) or "no matching facts",
+                ok=True)
         if action == "update":
             if kind != "fact":
-                return "Only facts can be updated (episodes are historical)."
-            ok = facts.update(int(id), content, subject or None)
-            return f"Updated fact #{id}." if ok else f"No fact with id {id}."
+                text = "Only facts can be updated (episodes are historical)."
+                return ToolOutput(text=text, ok=False, error=text)
+            if not str(content or "").strip():
+                text = "update needs non-empty content; the existing fact was left unchanged."
+                return ToolOutput(text=text, ok=False, error=text)
+            if id is None or id == "":
+                text = "update needs an id (search first)."
+                return ToolOutput(text=text, ok=False, error=text)
+            ok = facts.update(_fact_id(id), content, subject or None)
+            if ok:
+                return ToolOutput(text=f"Updated fact #{id}.", ok=True)
+            text = f"No fact with id {id}."
+            return ToolOutput(text=text, ok=False, error=text)
         if action == "delete":
             if kind == "episode":
                 # sqlite ids are ints; notion page ids are UUID strings — coerce by shape.
                 rid = int(id) if str(id).isdigit() else str(id)
-                return f"Deleted episode #{id}." if episodes.delete(rid) else f"No episode with id {id}."
-            return f"Deleted fact #{id}." if facts.delete(int(id)) else f"No fact with id {id}."
-        return "action must be one of: search, update, delete"
+                if episodes.delete(rid):
+                    return ToolOutput(text=f"Deleted episode #{id}.", ok=True)
+                text = f"No episode with id {id}."
+                return ToolOutput(text=text, ok=False, error=text)
+            if facts.delete(_fact_id(id)):
+                return ToolOutput(text=f"Deleted fact #{id}.", ok=True)
+            text = f"No fact with id {id}."
+            return ToolOutput(text=text, ok=False, error=text)
+        text = "action must be one of: search, update, delete"
+        return ToolOutput(text=text, ok=False, error=text)
 
     return Tool(
         name="manage_memory",
@@ -69,16 +101,24 @@ def make_manage_memory_tool(memory) -> Tool:
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["search", "update", "delete"]},
-                "kind": {"type": "string", "enum": ["fact", "episode"], "description": "default fact"},
-                "id": {"type": ["integer", "string"],
-                       "description": "row id (from a prior search); a number for sqlite, a page id string when the notion backend is active"},
-                "query": {"type": "string", "description": "keywords for search"},
-                "content": {"type": "string", "description": "new text for update"},
-                "subject": {"type": "string", "description": "optional new subject for a fact update"},
+                "kind": {"type": "string", "enum": ["fact", "episode"]},
+                "id": {"type": ["integer", "string"], "description": "id from search"},
+                "query": {"type": "string"},
+                "content": {"type": "string"},
+                "subject": {"type": "string"},
             },
             "required": ["action"],
         },
         fn=manage_memory,
+        group="self-management",
+        read_only=lambda args: str(args.get("action") or "").lower() == "search",
+        destructive=lambda args: str(args.get("action") or "").lower() == "delete",
+        validate=lambda args, ctx: (
+            "action must be search, update or delete"
+            if str(args.get("action") or "").lower() not in ("search", "update", "delete")
+            else None),
+        guidance=("\nUse manage_memory to search, correct or delete a stored fact or episode; "
+                  "search first to get its id."),
     )
 
 
@@ -112,6 +152,9 @@ def make_update_soul_tool(settings) -> Tool:
             "required": ["rule"],
         },
         fn=update_soul,
+        group="self-management",
+        guidance=("\nUse update_soul only when the user asks to save a standing behaviour rule; "
+                  "it appends to SOUL.md."),
     )
 
 
@@ -149,4 +192,6 @@ def make_create_skill_tool(settings, memory) -> Tool:
             "required": ["name", "description", "body"],
         },
         fn=create_skill,
+        group="self-management",
+        guidance=("\nUse create_skill only after the user agrees to save a reusable workflow."),
     )

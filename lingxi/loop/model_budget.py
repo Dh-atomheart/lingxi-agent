@@ -114,23 +114,40 @@ def check_before_request(home, *, provider: str, model: str, request: dict[str, 
             f"above the ${limit:.4f} turn budget. Lower max_tokens or raise the budget.")
 
 
-def check_context_window(*, provider: str, model: str, request: dict[str, Any]) -> None:
-    """Refuse a known-too-large request using the same conservative estimate.
+def check_context_window(*, provider: str, model: str, request: dict[str, Any],
+                         home=None) -> None:
+    """Refuse a request whose prompt and output reserve cannot fit.
 
     This only fires when the model catalog declares a positive window.  An
     unknown window is not guessed, and actual provider-reported usage remains
-    the billing source.  Local estimate is intentionally pessimistic so a
-    false refusal is possible only near the boundary, not a false allowance.
+    the billing source.  Text is charged pessimistically; an image is reserved
+    at a fixed number of tokens rather than for its base64 length.  The loop
+    uses this same estimator to build its projection.
     """
     from lingxi.ops import pricing
 
     window = pricing.context_window_for(model, provider)
+    if home is not None:
+        try:
+            from lingxi.ops.catalog import profile_for
+
+            declared = profile_for(provider, model, home=home).context_window
+            if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
+                window = declared
+        except Exception:
+            pass
     if not isinstance(window, int) or window <= 0:
         return
     max_tokens = request.get("max_tokens")
     harmless_output = (max_tokens if isinstance(max_tokens, int)
                        and not isinstance(max_tokens, bool) and max_tokens > 0 else 0)
-    estimated = estimate_prompt_tokens(request) + harmless_output
+    from lingxi.loop.context_window import estimate_context_tokens
+
+    estimated = estimate_context_tokens(
+        request.get("system") if isinstance(request.get("system"), str) else "",
+        request.get("messages") if isinstance(request.get("messages"), list) else [],
+        request.get("tools") if isinstance(request.get("tools"), list) else [])
+    estimated += harmless_output
     if estimated > window:
         raise ContextWindowExceeded(
             f"Estimated prompt plus reserved output is {estimated} tokens, "

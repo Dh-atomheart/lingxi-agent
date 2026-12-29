@@ -36,7 +36,7 @@ function harness(options = {}) {
     "taskTopNodes, taskTopEdges, taskTopLayout, bandColsFor, fitTransform, clampTf," +
     "taskTopZoomAt, taskTopPanBy, taskTopEdgePath, taskTopEdgeGeom, taskTopTurn, taskTopFromRunFlow," +
     "taskTopFoldSettled, taskTopApplyWorkflow, taskTopWorkflow, taskTopRender, runLineHtml, runTreeHtml," +
-    "TASKTOP_KINDS, TASKTOP_STATUSES, TASKTOP_GEOM};", ctx, { filename: "tasktop.js" });
+    "TASKTOP_KINDS, TASKTOP_STATUSES, TASKTOP_GEOM, ttToolStatus};", ctx, { filename: "tasktop.js" });
   return { ctx, tt: ctx.__tt, counters };
 }
 
@@ -457,4 +457,14 @@ test("equal signatures suppress republishing and text deltas do not thrash the m
   const tree = h.tt.runTreeHtml(changed);
   assert.match(tree, /role="tree"/);
   assert.match(tree, /calendar/);
+});
+
+test("explicit tool verdict beats words in the output body", () => {
+  const h = harness();
+  assert.equal(h.tt.ttToolStatus({ status: "ok", ok: true, output: "Error: a title, not a verdict" }), "done");
+  assert.equal(h.tt.ttToolStatus({ ok: true, output: "Error rate: 0.2%" }), "done");
+  assert.equal(h.tt.ttToolStatus({ ok: false, output: "All good." }), "error");
+  assert.equal(h.tt.ttToolStatus({ denied: true, ok: false, output: "A plugin stopped it" }), "error");
+  assert.equal(h.tt.ttToolStatus({ output: "Error: legacy" }), "error");
+  assert.equal(h.tt.ttToolStatus({ output: "File: notes\nfailed jobs were discussed" }), "done");
 });

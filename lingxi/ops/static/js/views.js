@@ -325,6 +325,7 @@ function selectToolCat(cat){
 // Product copy for the built-in tools. MCP tools are third-party metadata and
 // keep their original English text, labelled as such in the UI.
 const TOOL_DESC_ZH = {
+  calendar: "读取或创建日程。action=list 读取日程（可指定 source=auto、local、google 或 apple，以及日期范围和数量）；action=create 创建日程（需要 title 和 ISO 8601 格式的 start）。",
   create_event: "在用户的本地日历中创建日程。只要用户想安排、预订或规划某个具体时间的活动，就使用它。",
   list_events: "读取用户在所有已连接来源中的日历（登录后的 Google Calendar，以及 Lingxi 自带的本地日历）。当用户询问某天、某周、昨天等的日历或日程安排时使用。日期使用 ISO 格式（例如 2026-07-10）；两者都省略则列出所有即将到来的日程。对于“昨天”“今天”，请根据系统提示中给出的当前时间确定日期。结果会标注每条日程来自哪个日历 —— 在需要说明来源时请照实转述。",
   save_note: "把一条长期有效的事实保存到长期记忆。仅在用户要求你记住或保存某事，或说明一条长期偏好并要求你保留时使用。不要保存用户只是顺口提到的事实：Lingxi 会自己保留对话中重要的内容。返回结果会说明事实保存在哪里；请原样转述给用户。",
@@ -340,6 +341,7 @@ const TOOL_DESC_ZH = {
   read_apple_mail: "读取用户最近的 Apple Mail（主题、发件人、日期，以及打开每封邮件的 message:// 链接）。用于向用户简报需要注意的事项。",
   create_reminder: "在 Apple 提醒事项中创建一条提醒。",
   create_note: "在 Apple 备忘录中创建一条笔记。",
+  create_apple_note: "在 Apple 备忘录中创建一条笔记。",
   delegate_task: "把一个编程任务（修复测试、多文件修改、编写程序）委托给 pi —— 一个在本机运行的专用编程代理。给它一个自包含的任务；如果任务针对已有项目，还要给出该项目的绝对路径作为 cwd。真实编程工作请用它，而不是在对话里描述代码。",
   github_read: "通过 gh CLI 读取 GitHub 的拉取请求和议题。command 必须是以下之一：issue list、issue view、pr diff、pr list、pr view。只读 —— 不能合并、评论、关闭、编辑或推送，被要求时会拒绝。用它查看哪些事项仍未关闭以及改了什么。",
 };

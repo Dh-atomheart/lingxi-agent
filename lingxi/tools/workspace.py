@@ -88,20 +88,21 @@ def autorun(folder: Path) -> tuple | None:
     entry = _pick_entry(created_files(folder))
     if entry is None:
         return None
+    entry_arg = entry.relative_to(folder).as_posix()
     t0 = time.perf_counter()
     try:
-        r = subprocess.run([sys.executable, entry.name], cwd=folder,
+        r = subprocess.run([sys.executable, entry_arg], cwd=folder,
                            stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            timeout=RUN_TIMEOUT, check=False, env=_delegate_env())
         out = (r.stdout + r.stderr).strip()
-        result = (entry.name, r.returncode, out, round(time.perf_counter() - t0, 1))
+        result = (entry_arg, r.returncode, out, round(time.perf_counter() - t0, 1))
     except subprocess.TimeoutExpired:
-        result = (entry.name, None,
+        result = (entry_arg, None,
                   f"(still running after {RUN_TIMEOUT}s — likely interactive; stopped)",
                   RUN_TIMEOUT)
     except OSError as exc:
-        result = (entry.name, -1, f"couldn't launch: {exc}", 0.0)
+        result = (entry_arg, -1, f"couldn't launch: {exc}", 0.0)
     (folder / "run.log").write_text(
         f"$ python3 {result[0]}\nexit: {result[1]}\n\n{result[2]}\n", encoding="utf-8")
     return result

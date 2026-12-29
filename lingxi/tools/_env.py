@@ -10,8 +10,11 @@ delegated subprocess.
 from __future__ import annotations
 
 import os
+import re
 
 _DELEGATE_ENV_DENY_VAR = "LINGXI_DELEGATE_ENV_DENY"
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:API_)?KEY(?:_|$)|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 
 
 def delegate_env_denylist() -> frozenset:
@@ -40,6 +43,10 @@ def delegate_env() -> dict[str, str]:
     policy instead of silently losing it.
     """
     env = os.environ.copy()
-    for key in delegate_env_denylist():
+    for key in sorted(set(delegate_env_denylist()) | {
+            name for name in env if _SECRET_NAME.search(name)}):
         env.pop(key, None)
+    # Keep the explicit policy for nested delegates; it is a policy, not a key.
+    if _DELEGATE_ENV_DENY_VAR in os.environ:
+        env[_DELEGATE_ENV_DENY_VAR] = os.environ[_DELEGATE_ENV_DENY_VAR]
     return env

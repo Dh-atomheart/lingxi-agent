@@ -16,15 +16,16 @@ relays it, so Lingxi never over-claims what happened.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 
 from lingxi.tools.apple import ensure_running
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolContext, ToolOutput, as_output, failed
 
 APPLE_CALENDAR_NAME = "Lingxi"
 APPLE_CALENDAR_PROBE_TIMEOUT = 15
@@ -32,27 +33,46 @@ GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 GOOGLE_CALENDAR_TIMEOUT = 30
 
 
+def _ics_text(value: str) -> str:
+    """Escape an iCalendar TEXT value (RFC 5545 section 3.3.11)."""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    return (text.replace("\\", "\\\\").replace(";", "\\;")
+            .replace(",", "\\,").replace("\n", "\\n"))
+
+
+def _ics_datetime(value: str) -> str:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return parsed.strftime("%Y%m%dT%H%M%S")
+
+
 def _write_ics(home: Path, title: str, start: str, end: str, attendees: str) -> None:
     """Append a minimal VEVENT. ISO timestamps like 2026-07-14T09:00 become
     ICS's compact 20260714T090000 form."""
     ics_path = home / "calendar.ics"
 
-    def dt(s: str) -> str:
-        return s.replace("-", "").replace(":", "") + ("00" if len(s) == 16 else "")
-
     event = (
         "BEGIN:VEVENT\n"
-        f"SUMMARY:{title}\n"
-        f"DTSTART:{dt(start)}\n"
-        f"DTEND:{dt(end)}\n"
-        f"DESCRIPTION:attendees: {attendees}\n"
+        f"SUMMARY:{_ics_text(title)}\n"
+        f"DTSTART:{_ics_datetime(start)}\n"
+        f"DTEND:{_ics_datetime(end)}\n"
+        f"DESCRIPTION:attendees: {_ics_text(attendees)}\n"
         "END:VEVENT\n"
     )
     if ics_path.exists():
         body = ics_path.read_text(encoding="utf-8").replace("END:VCALENDAR\n", "")
     else:
         body = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//lingxi-agent//EN\n"
-    ics_path.write_text(body + event + "END:VCALENDAR\n", encoding="utf-8")
+    tmp = ics_path.with_name(f".{ics_path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(body + event + "END:VCALENDAR\n", encoding="utf-8")
+        os.replace(tmp, ics_path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _applescript_date(var: str, iso: str) -> str:
@@ -414,33 +434,53 @@ def make_tool(
         end: str = "",
         attendees: str = "",
         notes: str = "",
-    ) -> str:
+    ) -> str | ToolOutput:
         # Defensive: models sometimes emit an empty/partial tool call. Return a
         # helpful message the model can recover from, not a raw Python TypeError.
         if not title or not start:
-            return ("create_event needs at least a title and a start time "
+            text = ("create_event needs at least a title and a start time "
                     "(ISO 8601, e.g. 2026-07-14T09:00). Please call it again with both.")
-        if not end:
-            # default: one hour
-            from datetime import timedelta
-            end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat(timespec="minutes")
+            return ToolOutput(text=text, ok=False, error=text)
+        try:
+            start_dt = datetime.fromisoformat(str(start).strip())
+            end_dt = (datetime.fromisoformat(str(end).strip()) if end
+                      else start_dt + timedelta(hours=1))
+        except ValueError as exc:
+            text = f"create_event could not parse start/end as ISO 8601: {exc}. Nothing was saved."
+            return ToolOutput(text=text, ok=False, error=str(exc))
+        # A timezone-aware start and a naive end cannot be ordered. Treat that
+        # as invalid input rather than letting Python raise halfway through.
+        if (start_dt.tzinfo is None) != (end_dt.tzinfo is None) or end_dt <= start_dt:
+            text = ("create_event needs end after start, with both times using the same "
+                    "timezone rule. Nothing was saved.")
+            return ToolOutput(text=text, ok=False, error=text)
+        start = start_dt.isoformat(timespec="minutes")
+        end = end_dt.isoformat(timespec="minutes")
 
         # idempotence guard: same title+start = same event. A confused model
         # (or an impatient user) must not be able to triple-book a meeting.
-        start = start[:16]  # normalize 2026-07-11T17:00:00 → 2026-07-11T17:00
-        end = end[:16]
         existing = conn.execute(
             "SELECT id FROM calendar_events WHERE title = ? AND start = ?", (title, start)
         ).fetchone()
         if existing:
-            return f"Event '{title}' at {start} already exists (not duplicated)."
+            return ToolOutput(
+                text=f"Event '{title}' at {start} already exists (not duplicated).", ok=True)
 
-        conn.execute(
-            'INSERT INTO calendar_events (title, start, "end", attendees, notes) VALUES (?,?,?,?,?)',
-            (title, start, end, attendees, notes),
-        )
-        conn.commit()
-        _write_ics(home, title, start, end, attendees)
+        try:
+            conn.execute(
+                'INSERT INTO calendar_events (title, start, "end", attendees, notes) VALUES (?,?,?,?,?)',
+                (title, start, end, attendees, notes),
+            )
+            _write_ics(home, title, start, end, attendees)
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            text = (f"create_event was not saved: {type(exc).__name__}: {exc}. "
+                    "Nothing was written to the local calendar.")
+            return ToolOutput(text=text, ok=False, error=f"{type(exc).__name__}: {exc}")
 
         where = f"Saved to the local calendar ({home / 'calendar.ics'})."
         if apple_calendar:
@@ -461,11 +501,14 @@ def make_tool(
                 "or LINGXI_GOOGLE_CALENDAR=1, "
                 f"or import manually: open {home / 'calendar.ics'})."
             )
-        return (
+        message = (
             f"Event created: '{title}' {start} → {end}"
             + (f" with {attendees}" if attendees else "")
             + f". {where}"
         )
+        sync_failed = "FAILED" in where or "timed out" in where
+        return ToolOutput(text=message, ok=not sync_failed,
+                          error=where if sync_failed else None)
 
     return Tool(
         name="create_event",
@@ -488,7 +531,8 @@ def make_tool(
     )
 
 
-def make_list_tool(conn: sqlite3.Connection, home: Path | None = None) -> Tool:
+def make_list_tool(conn: sqlite3.Connection, home: Path | None = None,
+                   *, sources: tuple[str, ...] = ("google", "local")) -> Tool:
     """list_events — the read side of the calendar, across EVERY connected source.
 
     One tool, not one per backend. Two calendar tools with overlapping names is
@@ -533,7 +577,7 @@ def make_list_tool(conn: sqlite3.Connection, home: Path | None = None) -> Tool:
         sections: list[str] = []
         checked: list[str] = []
 
-        if home is not None:
+        if home is not None and "google" in sources:
             from lingxi.tools.google_calendar import is_connected, list_google_events
 
             if is_connected(home):
@@ -543,10 +587,11 @@ def make_list_tool(conn: sqlite3.Connection, home: Path | None = None) -> Tool:
                 if g and not g.startswith(("No Google", "Google Calendar unavailable")):
                     sections.append("From Google Calendar:\n" + g)
 
-        checked.append("lingxi's local calendar")
-        local = local_events(start, end, limit)
-        if local:
-            sections.append("From lingxi's local calendar (events lingxi created):\n" + local)
+        if "local" in sources:
+            checked.append("lingxi's local calendar")
+            local = local_events(start, end, limit)
+            if local:
+                sections.append("From lingxi's local calendar (events lingxi created):\n" + local)
 
         if sections:
             return "\n\n".join(sections)
@@ -576,4 +621,95 @@ def make_list_tool(conn: sqlite3.Connection, home: Path | None = None) -> Tool:
             "required": [],
         },
         fn=list_events,
+    )
+
+
+def make_calendar_tool(
+    conn: sqlite3.Connection,
+    home: Path,
+    apple_calendar: bool = False,
+    google_calendar: bool = False,
+    google_calendar_id: str = "primary",
+) -> Tool:
+    """One model-facing calendar tool: action=list reads, action=create writes."""
+    create_fn = make_tool(
+        conn, home, apple_calendar=apple_calendar,
+        google_calendar=google_calendar, google_calendar_id=google_calendar_id,
+    ).fn
+    list_auto = make_list_tool(conn, home).fn
+    list_local = make_list_tool(conn, home, sources=("local",)).fn
+    list_google = make_list_tool(conn, home, sources=("google",)).fn
+
+    def calendar(args: dict, ctx: ToolContext) -> ToolOutput:
+        action = str(args.get("action") or "").lower()
+        if action == "create":
+            result = create_fn(
+                title=args.get("title", ""),
+                start=args.get("start", ""),
+                end=args.get("end", ""),
+                attendees=args.get("attendees", ""),
+                notes=args.get("notes", ""),
+            )
+            return as_output(result)
+        if action == "list":
+            source = str(args.get("source") or "auto").lower()
+            if source == "apple":
+                from lingxi.tools import apple
+
+                return as_output(apple.read_apple_calendar(
+                    int(args.get("days_ahead") or 7)))
+            if source not in ("auto", "local", "google"):
+                return failed(f"calendar: unknown source '{source}'",
+                              error_code="invalid_arguments")
+            start = args.get("from_date", "")
+            end = args.get("to_date", "")
+            limit = args.get("limit", 20)
+            fn = {"auto": list_auto, "local": list_local, "google": list_google}[source]
+            text = fn(start=start, end=end, limit=limit)
+            # A successful read can legitimately return no events or events
+            # whose title says "failed"; the read itself succeeded.
+            return ToolOutput(text=str(text), ok=True)
+        return failed("calendar: action must be list or create",
+                      error_code="invalid_arguments")
+
+    return Tool(
+        name="calendar",
+        description=(
+            "Read or create calendar events. action=list takes optional from_date/to_date, "
+            "limit and source=auto|local|google|apple and labels each source. "
+            "action=create needs title and start (ISO 8601) and saves locally, syncing "
+            "to enabled calendar apps. Resolve relative dates from the clock."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "create"]},
+                "from_date": {"type": "string", "description": "list: earliest ISO date"},
+                "to_date": {"type": "string", "description": "list: latest ISO date"},
+                "days_ahead": {"type": "integer", "minimum": 1, "maximum": 60,
+                               "description": "list, source=apple: days to include (default 7)"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "source": {"type": "string", "enum": ["auto", "local", "google", "apple"],
+                           "description": "list: where to read (default auto: Google + local)"},
+                "title": {"type": "string", "description": "create: short event title"},
+                "start": {"type": "string", "description": "create: ISO 8601 start"},
+                "end": {"type": "string", "description": "create: ISO 8601 end (default +1h)"},
+                "attendees": {"type": "string", "description": "create: comma-separated people"},
+                "notes": {"type": "string", "description": "create: optional notes"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        fn=calendar,
+        wants_context=True,
+        group="flagship",
+        read_only=lambda args: args.get("action") == "list",
+        validate=lambda args, ctx: (
+            "title and start are required for action=create"
+            if args.get("action") == "create" and (not args.get("title") or not args.get("start"))
+            else None),
+        guidance=(
+            "\nUse calendar(action=list) to read the user's schedule and "
+            "calendar(action=create) to book a new event; resolve relative dates first."
+        ),
     )

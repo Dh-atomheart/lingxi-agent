@@ -61,7 +61,7 @@ flowchart LR
   GW["Gateway<br/>cli · telegram · voice · dashboard"] --> WM["Working memory<br/>SOUL.md + memory + history"]
   WM --> LLM
   subgraph LOOP["The Loop — loop/agent.py"]
-    LLM["LLM"] -->|tool call| TOOLS["Tools<br/>create_event · list_events<br/>search_web · save_note · …"]
+    LLM["LLM"] -->|tool call| TOOLS["Tools<br/>calendar · search_web<br/>save_note · …"]
     TOOLS -->|result| LLM
   end
   LLM -->|reply| REPLY["Reply"] --> GW
@@ -216,8 +216,11 @@ whole report the model fetched itself to its digest before each later call
 (`reports.shrink_read`, passed to `run_loop` as `trim`). The same `trim`
 step then cuts every other tool result longer than 4,000 characters that the
 model has already read to its first 2,000 characters and a note
-(`lingxi/loop/trim.py`); the newest results are always sent whole, and the trace
-keeps every output whole. Each search is shown as
+(`lingxi/loop/trim.py`). Those trims now run on a projection of the turn, not
+on the full message record. The newest results stay whole while they fit;
+when the declared window is too small, the window manager shortens even the
+newest result with a clear note and omits images it cannot show. Full
+tool text over the output budget is saved under the agent home. Each search is shown as
 a `lingxi_memory_memory_search` tool call (the memory console reads its `entries` as
 Used), the `done` payload and the turn's meta carry them as `used`, and the
 dashboard's chat lists them under "Used from memory": a report as its title
@@ -290,7 +293,10 @@ Every turn has a `turn_id`, written on the trace's `turn_start` and
 (`lingxi/loop/model_runtime.py`) writes an `attempt_started` row before each
 provider request and an `attempt_finished` row with the actual usage. These
 live in `model-attempts.jsonl`; SDK automatic retries are disabled so a retry
-cannot spend money without its own attempt. Older `usage.jsonl` rows remain
+cannot spend money without its own attempt. The loop owns one finite dispatch
+budget per logical decision for its stream, fallback and context-rebuild
+attempts; `ManagedClient` records each actual call without retrying underneath
+it. Older `usage.jsonl` rows remain
 readable and are included in summaries. Every model call still emits an `llm`
 event: the loop's with `kind` `loop`, and the small-model calls around it with
 `gate`, `consolidation`, `report`, `triage` or `quick` (`metered()` in
@@ -324,7 +330,15 @@ shows those instead. A proxy that does not know the turn leaves the estimate.
 - `lingxi/tools/` — what the agent can call: `calendar.py`, `google_calendar.py`,
   `apple.py`, `notes.py`, `messages.py`, `search.py`, `github.py`,
   `workspace.py`, `memory_admin.py`, the MCP client and `experimental.py`.
-  `registry.py` decides which are on.
+  `contract.py` defines `Tool` / `ToolContext` / `ToolOutput`; `registry.py`
+  validates arguments, resolves hidden aliases, enforces the per-step snapshot
+  and turns unknown tools, malformed arguments and exceptions into structured,
+  model-readable failures. `__init__.py` builds the default six-tool loadout
+  (`calendar`, `save_note`, `send_message`, `search_web`, `schedule_task`,
+  `manage_memory`) from one factory list the dashboard also reads. Authoring
+  (`update_soul`, `create_skill`), Apple, shell, browser, GitHub and coding
+  tools are opt-in groups; MCP/plugin tools are deferred and discovered with
+  `tool_search`. See [proposals/tool-layer-v2.md](proposals/tool-layer-v2.md).
 - `lingxi/memory/` — semantic (FTS5), episodic and procedural (SKILL.md) memory,
   plus `retrieval_gate.py` (hero 1: does this turn need memory?) and
   `consolidation.py` (every N exchanges), `reports.py` (a research report

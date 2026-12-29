@@ -11,83 +11,86 @@ from lingxi.tools import calendar, memory_admin, messages, notes, schedule, sear
 from lingxi.tools.registry import ToolRegistry
 
 
-def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) -> ToolRegistry:
-    registry = ToolRegistry()
-    registry.register(
-        calendar.make_tool(
+def builtin_tools(conn: sqlite3.Connection, settings: Settings, memory=None,
+                  session_of=None) -> list:
+    """Every local tool enabled by settings, before MCP.
+
+    This is the one list both build_registry and the dashboard catalog use;
+    the display page can therefore never drift from what the agent offers.
+    """
+    tools = [
+        calendar.make_calendar_tool(
             conn,
             settings.home,
             apple_calendar=settings.apple_calendar,
             google_calendar=settings.google_calendar,
             google_calendar_id=settings.google_calendar_id,
-        )
-    )
-    # Read side: "what's on my calendar?" — one tool across every connected
-    # source (Google when signed in, plus lingxi's own), so the model never has
-    # to guess which calendar the user meant.
-    registry.register(calendar.make_list_tool(conn, settings.home))
-    registry.register(notes.make_tool(conn, memory))
-    registry.register(messages.make_tool(settings.home))
-    # Web search — pairs with create_event for the multi-tool loop demo
-    # ("find the World Cup games left and add them to my calendar").
-    registry.register(search.make_tool())
-    # Scheduling: the agent's own recurring runs (lingxi/ops/scheduler.py).
-    # 建任务时默认投递回"问它的这个会话"——在 Discord 里让它排个任务，
-    # 结果就该回到那个频道，而不是悄悄只写 outbox。
-    registry.register(schedule.make_tool(
-        conn, settings.home, session_of=lambda: getattr(registry, "session_id", "")))
-
-    # Memory self-management — the agent can correct/forget memory, learn rules,
-    # and author its own skills (feels like a personal agent, not a black box).
+        ),
+        notes.make_tool(conn, memory),
+        messages.make_tool(settings.home),
+        search.make_tool(),
+        schedule.make_tool(conn, settings.home, session_of=session_of),
+    ]
     if memory is not None:
-        registry.register(memory_admin.make_manage_memory_tool(memory))
-        registry.register(memory_admin.make_update_soul_tool(settings))
-        registry.register(memory_admin.make_create_skill_tool(settings, memory))
-
-    # Experimental tools — off by default; opt in with LINGXI_EXPERIMENTAL=1.
-    # delegate_task (sub-agents via pi) is live; terminal/browser/cron are
-    # still skeletons that report "coming soon".
-    #
-    # Trust settings.experimental ALONE. load_settings() already defaults it from
-    # LINGXI_EXPERIMENTAL, so re-checking the env here would let the global switch
-    # override an explicit False — and the arena passes experimental=False for
-    # every non-coding race. Once the dashboard could write LINGXI_EXPERIMENTAL=1,
-    # that OR silently forced delegate_task into races that never asked for it.
+        tools.append(memory_admin.make_manage_memory_tool(memory))
+        if getattr(settings, "authoring_tools", False):
+            tools.append(memory_admin.make_update_soul_tool(settings))
+            tools.append(memory_admin.make_create_skill_tool(settings, memory))
     if getattr(settings, "experimental", False):
         from lingxi.tools import experimental
 
-        for t in experimental.make_tools(settings):
-            registry.register(t)
-
-    # Apple ecosystem readers/writers (opt-in; first use triggers macOS prompts).
+        tools += experimental.make_tools(settings)
     if settings.apple_tools:
         from lingxi.tools import apple
 
-        for t in apple.make_tools():
-            registry.register(t)
-
-    # Read-only GitHub via the gh CLI (opt-in; uses gh's own auth, no token here).
+        tools += apple.make_tools()
     if getattr(settings, "gh_tool", False):
         from lingxi.tools import github
 
-        registry.register(github.make_tool(default_repo=getattr(settings, "gh_repo", "")))
-
-    # run_command — a real shell inside the sandbox jail (opt-in).
+        tools.append(github.make_tool(default_repo=getattr(settings, "gh_repo", "")))
     if getattr(settings, "shell_tool", False):
         from lingxi.tools import shell_tool
 
-        registry.register(shell_tool.make_tool(settings.home))
-
-    # browse_web — read/click a real page with Playwright (opt-in). Absent when
-    # Playwright or a Chromium build is missing, rather than failing at call time.
+        tools.append(shell_tool.make_tool(settings.home))
     if getattr(settings, "browser_tool", False):
         from lingxi.tools import browser_tool
 
         if browser_tool.available():
-            registry.register(browser_tool.make_tool())
+            tools.append(browser_tool.make_tool())
         else:
             print("LINGXI_BROWSER_TOOL=1 but Playwright is not installed — "
                   "pip install 'lingxi-agent[browser]' && playwright install chromium")
+    return tools
+
+
+def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.home = settings.home
+    for tool in builtin_tools(
+            conn, settings, memory,
+            session_of=lambda: getattr(registry, "session_id", "")):
+        registry.register(tool)
+    # Legacy names stay executable for old scripts/history but never enter the
+    # model's declaration table.
+    registry.alias("create_event", "calendar",
+                   lambda args: {**args, "action": "create"})
+
+    def _legacy_list_events(args):
+        mapped = {"action": "list"}
+        if args.get("start"):
+            mapped["from_date"] = args["start"]
+        if args.get("end"):
+            mapped["to_date"] = args["end"]
+        if args.get("limit") is not None:
+            mapped["limit"] = args["limit"]
+        return mapped
+
+    registry.alias("list_events", "calendar", _legacy_list_events)
+    registry.alias("read_apple_calendar", "calendar",
+                   lambda args: {"action": "list", "source": "apple",
+                                 "days_ahead": args.get("days_ahead", 7)})
+    if settings.apple_tools:
+        registry.alias("create_note", "create_apple_note")
 
     # MCP servers (opt-in via .lingxi-agent/mcp.json, or an installed plugin's own,
     # spec 021). Either one is enough to start the bridge.
@@ -103,11 +106,31 @@ def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) ->
             # Spec 020: "Keep local only" leaves Lingxi Memory unconnected even
             # when mcp.json or a plugin names it, and touches no other server.
             skip = is_lingxi_memory if getattr(settings, "memory_mode", "") == "off" else None
-            bridge = MCPBridge(mcp_config, skip=skip, extra_servers=plugin_servers)
-            for t in bridge.start():
-                registry.register(t)
-            registry.mcp_bridge = bridge  # so Lingxi.close() can stop the servers
         except ImportError:
             print("mcp.json found but the 'mcp' package is missing — pip install 'lingxi-agent[mcp]'")
+        else:
+            bridge = None
+            try:
+                bridge = MCPBridge(mcp_config, skip=skip, extra_servers=plugin_servers)
+                for t in bridge.start():
+                    if registry.get(t.name) is not None:
+                        print(f"MCP tool '{t.name}' skipped: a tool with that name already exists")
+                        continue
+                    registry.register(t)
+            except Exception as exc:
+                # A broken or slow server must not stop Lingxi from starting
+                # with its local tools.
+                print(f"MCP tools unavailable: {type(exc).__name__}: {exc}")
+                try:
+                    if bridge is not None:
+                        bridge.close()
+                except Exception:
+                    pass
+            else:
+                registry.mcp_bridge = bridge  # so Lingxi.close() can stop the servers
+                if registry.has_deferred() and registry.get("tool_search") is None:
+                    from lingxi.tools.discovery import make_tool_search_tool
+
+                    registry.register(make_tool_search_tool(registry))
 
     return registry

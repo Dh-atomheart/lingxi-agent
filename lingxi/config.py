@@ -242,6 +242,12 @@ class Settings:
     # gate when relevant. Without this cap a long thread (esp. the always-on
     # Telegram session) resends its whole history every turn until it explodes.
     history_turns: int = field(default_factory=lambda: int(os.getenv("LINGXI_HISTORY_TURNS", "12")))
+    # Scale history/tool-result/trim budgets from a model's declared context
+    # window. Off keeps the historical fixed values for an exact A/B rollback.
+    adaptive_context: bool = field(
+        default_factory=lambda: os.getenv("LINGXI_ADAPTIVE_CONTEXT", "1").strip().lower()
+        not in ("0", "false", "no", "off")
+    )
     # Tools a deployment does not offer, comma-separated as the model names
     # them (<server>_<tool> for MCP). The system prompt says not to call them.
     # Empty on a laptop; a hosted container is started with treg's balance and
@@ -289,6 +295,12 @@ class Settings:
     # (macOS; first use triggers the system Automation permission prompts).
     apple_tools: bool = field(
         default_factory=lambda: os.getenv("LINGXI_APPLE_TOOLS", "") in ("1", "true", "yes")
+    )
+    # Low-frequency self-authoring tools (update_soul, create_skill). They
+    # change the agent's own persona/procedures, so they are opt-in rather
+    # than paying schema cost on every turn.
+    authoring_tools: bool = field(
+        default_factory=lambda: os.getenv("LINGXI_AUTHORING_TOOLS", "") in ("1", "true", "yes")
     )
     # Read-only GitHub access through the `gh` CLI's own auth (no token here).
     # Off by default and deliberately so: every registered tool ships in every

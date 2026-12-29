@@ -32,7 +32,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 _TIMEOUT = 30
 _PROBE_TIMEOUT = 8
@@ -150,7 +150,7 @@ def _cached(key: str, ttl: int, producer) -> str:
     return val
 
 
-def read_apple_calendar(days_ahead: int = 7) -> str:
+def read_apple_calendar(days_ahead: int = 7) -> str | ToolOutput:
     """Events from Calendar.app between now and days_ahead.
 
     Set LINGXI_APPLE_CALENDARS=Work,Home to name the calendars you actually care
@@ -210,10 +210,14 @@ return out'''
                 rows.append((when, f"{parts[0]} | {parts[1]} | {when:%Y-%m-%d %H:%M}"))
         rows.sort()
         return "\n".join(r[1] for r in rows)
-    return _cached(f"cal:{days_ahead}", 600, go) or "No events in that window."
+    value = _cached(f"cal:{days_ahead}", 600, go)
+    if value.startswith(("Calendar unavailable:", "Calendar not configured.",
+                         "Apple tools are macOS-only.")):
+        return ToolOutput(text=value, ok=False, error=value)
+    return ToolOutput(text=value or "No events in that window.", ok=True)
 
 
-def read_apple_mail(hours: int = 48, limit: int = 20) -> str:
+def read_apple_mail(hours: int = 48, limit: int = 20) -> str | ToolOutput:
     """Recent Mail messages: subject, sender, date, and a message:// link that
     opens Mail at that exact message."""
     def go() -> str:
@@ -240,41 +244,55 @@ return out'''
             "mailbox or an in-progress sync. Apple Mail reading is effectively "
             "unavailable until that settles."
         )
-    return _cached(f"mail:{hours}:{limit}", 300, go) or "No recent mail."
+    value = _cached(f"mail:{hours}:{limit}", 300, go)
+    if value.startswith(("Mail unavailable:", "Apple tools are macOS-only.")):
+        return ToolOutput(text=value, ok=False, error=value)
+    return ToolOutput(text=value or "No recent mail.", ok=True)
 
 
-def create_reminder(title: str, due: str = "") -> str:
-    props = f'name:"{title}"'
+def _applescript_text(value: str) -> str:
+    """Escape a value for use inside an AppleScript string literal."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def create_reminder(title: str, due: str = "") -> str | ToolOutput:
+    props = f'name:"{_applescript_text(title)}"'
     if due:
-        props += f', due date:(date "{due}")'
+        props += f', due date:(date "{_applescript_text(due)}")'
     ok, res = _osa(f'tell application "Reminders" to make new reminder with properties {{{props}}}',
                    timeout=_SLOW_APP_TIMEOUT, app="Reminders")
-    return f"Reminder created: {title}" if ok else f"Reminder failed: {res}"
+    if ok:
+        return ToolOutput(text=f"Reminder created: {title}", ok=True)
+    return ToolOutput(text=f"Reminder failed: {res}", ok=False, error=res)
 
 
-def create_note(title: str, body: str = "") -> str:
-    safe = (title + "\n" + body).replace('"', "'")
+def create_note(title: str, body: str = "") -> str | ToolOutput:
+    safe = _applescript_text(title + "\n" + body)
     ok, res = _osa(f'tell application "Notes" to make new note at folder "Notes" with properties {{body:"{safe}"}}',
                    timeout=_SLOW_APP_TIMEOUT, app="Notes")
-    return f"Note created: {title}" if ok else f"Note failed: {res}"
+    if ok:
+        return ToolOutput(text=f"Note created: {title}", ok=True)
+    return ToolOutput(text=f"Note failed: {res}", ok=False, error=res)
 
 
 def make_tools() -> list[Tool]:
     return [
-        Tool("read_apple_calendar",
-             "Read the user's real macOS Calendar for the next N days (includes events invited by email). Use for weekly/daily briefings and 'what's on my calendar'.",
-             {"type": "object", "properties": {"days_ahead": {"type": "integer", "description": "default 7"}}},
-             lambda days_ahead=7: read_apple_calendar(int(days_ahead))),
         Tool("read_apple_mail",
              "Read the user's recent Apple Mail (subject, sender, date, and a message:// link to open each). Use to brief the user on what needs attention.",
-             {"type": "object", "properties": {"hours": {"type": "integer", "description": "look-back window, default 48"}}},
-             lambda hours=48: read_apple_mail(int(hours))),
+             {"type": "object", "properties": {
+                 "hours": {"type": "integer", "description": "look-back window, default 48"},
+                 "limit": {"type": "integer", "description": "max messages (default 20)"},
+             }},
+             lambda hours=48, limit=20: read_apple_mail(int(hours), int(limit)),
+             group="apple", read_only=True, open_world=False),
         Tool("create_reminder",
              "Create a reminder in Apple Reminders.",
              {"type": "object", "properties": {"title": {"type": "string"}, "due": {"type": "string", "description": 'optional, e.g. "Monday 9:00 AM"'}}, "required": ["title"]},
-             lambda title, due="": create_reminder(title, due)),
-        Tool("create_note",
+             lambda title, due="": create_reminder(title, due),
+             group="apple", read_only=False, destructive=False),
+        Tool("create_apple_note",
              "Create a note in Apple Notes.",
              {"type": "object", "properties": {"title": {"type": "string"}, "body": {"type": "string"}}, "required": ["title"]},
-             lambda title, body="": create_note(title, body)),
+             lambda title, body="": create_note(title, body),
+             group="apple", read_only=False, destructive=False),
     ]

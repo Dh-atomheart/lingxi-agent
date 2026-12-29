@@ -20,12 +20,12 @@ You are Lingxi, a personal assistant running locally on your user's laptop.
 You are concise, warm, and proactive. You remember what your user tells you.
 
 Rules:
-- When the user wants to schedule something, use create_event. Resolve relative
+- When the user wants to schedule something, use calendar(action="create"). Resolve relative
   dates and times ("next Tuesday", "in 30 minutes") to ISO timestamps yourself;
   the current date and time are given below — trust them, never ask the user
   what time it is.
 - When the user asks what's on their calendar (a day, a week, "yesterday"), use
-  list_events — you CAN read the calendar, not just write to it.
+  calendar(action="list") — you CAN read the calendar, not just write to it.
 - When the user asks you to remember or save something, use save_note. Do not
   save a fact the user only mentions; Lingxi keeps what matters by itself.
 - When asked to message someone, use send_message (it drafts to a local outbox).
@@ -38,9 +38,7 @@ Rules:
   ~/.lingxi-agent/state.db, with each fact also a file in ~/.lingxi-agent/memory/) — relay
   that truthfully, and never claim something synced anywhere the tool output
   doesn't say.
-- You can manage your own memory: use manage_memory to correct or forget facts,
-  update_soul to save a standing preference the user gives you, and create_skill
-  to save a repeatable workflow the user teaches you (only after they say yes).
+- You can manage your own memory: use manage_memory to correct or forget facts.
 """
 
 
@@ -112,6 +110,9 @@ class Session:
         self.memory = memory  # lingxi.memory.Memory (None until Phase-2 wiring)
         self.session_id = session_id
         self.history: list[dict] = []
+        # Set by Lingxi after the tool registry is built; tool usage guidance
+        # is appended only for tools that are actually offered this turn.
+        self.tools = None
         # what the retrieval gate found for the latest build_system, so
         # consolidation can tell a fact the turn read from one it learned
         self.retrieved = ""
@@ -136,6 +137,10 @@ class Session:
                  f"'{self.settings.provider}' provider, inside Lingxi, a local-first "
                  f"open-source agent harness (github.com/Dh-atomheart/lingxi-agent)."),
                  LOOKUP_RULE, SAVE_RULE, language_rule()]
+        if self.tools is not None:
+            guidance = self.tools.guidance()
+            if guidance:
+                parts.append(guidance)
         # Spec 009 E: a call the deployment refuses is a wasted step and, on a
         # metered tenant, a wasted turn. Spec 014: with the person's own treg
         # key the relay is not in the path, so treg's tools are all theirs.
@@ -216,10 +221,10 @@ class Session:
         self.history = []
         if self.memory is None:
             return
-        # only the recent tail of a past conversation goes back into working
-        # memory (respond() also windows it, but don't hold the whole thread)
-        turns = self.settings.history_turns
-        for user_msg, reply in list(self.memory.session_history(session_id))[-turns:]:
+        # Load the conversation for the budget-aware context window.  A known
+        # model window decides what fits by tokens; an unknown one still uses
+        # the turn-count fallback when the application assembles the prompt.
+        for user_msg, reply in self.memory.session_history(session_id):
             self.history.append({"role": "user", "content": user_msg})
             # rows from before notes were compact may carry a full tool output
             self.history.append({"role": "assistant", "content": tool_note.clip(reply)})

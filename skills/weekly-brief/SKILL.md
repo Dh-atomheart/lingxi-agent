@@ -5,8 +5,8 @@ description: Weekly or daily brief: what's on my week or my day, what to focus o
 
 ## How to brief the user
 
-1. Call `read_apple_calendar` (7 days) to get their real schedule — including
-   events that arrived by email invite.
+1. Call `calendar` with `action="list", source="apple", days_ahead=7` to get
+   their real schedule — including events that arrived by email invite.
 2. Call `read_apple_mail` (48 hours) to see what's landed in their inbox. Keep
    the `message://` link for anything worth surfacing.
 3. Check memory (the retrieval gate handles this) for their people, projects,

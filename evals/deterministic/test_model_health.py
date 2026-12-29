@@ -105,6 +105,32 @@ def test_probe_failure_is_redacted_recorded_and_never_raises(home, monkeypatch):
     assert model_health.get_record("opencode_go", "deepseek-v4.1-flash")["ok"] is False
 
 
+def test_optional_vision_probe_records_red_image_verification(home, monkeypatch):
+    calls = []
+
+    def fake_client(settings, *, timeout=None):
+        class Client:
+            class messages:
+                @staticmethod
+                def create(**kwargs):
+                    calls.append(kwargs)
+                    if len(calls) == 1:
+                        return SimpleNamespace(content=[
+                            SimpleNamespace(type="tool_use", id="p", name="lingxi_probe",
+                                            input={"ok": True})])
+                    return SimpleNamespace(content=[SimpleNamespace(type="text", text="Red")])
+
+        return Client()
+
+    monkeypatch.setattr("lingxi.loop.models.get_client", fake_client)
+    result = model_health.probe_model(
+        "opencode_go", "deepseek-v4.1-flash", check_images=True)
+    assert result["ok"] is True and result["vision_verified"] is True
+    assert len(calls) == 2
+    image = calls[1]["messages"][0]["content"][0]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/png"
+
+
 def test_same_probe_in_flight_is_refused(home, monkeypatch):
     key = ("opencode_go", "deepseek-v4.1-flash")
     with model_health._probe_lock:

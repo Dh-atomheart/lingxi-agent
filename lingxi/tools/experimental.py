@@ -35,6 +35,7 @@ import os
 import queue
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -43,7 +44,7 @@ from pathlib import Path
 
 from lingxi.config import Settings
 from lingxi.tools._env import delegate_env as _delegate_env
-from lingxi.tools.registry import Tool
+from lingxi.tools.registry import Tool, ToolOutput
 
 PI_INSTALL_HINT = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
 
@@ -100,6 +101,47 @@ def _record_subagent_usage(settings: Settings, tin: int, tout: int) -> None:
         f.write(json.dumps(record) + "\n")
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Stop the whole delegated process tree, not just its launcher."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, check=False, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _redact_command(cmd: list[str]) -> str:
+    """The command as a person may read it, with a provider key masked."""
+    shown: list[str] = []
+    mask_next = False
+    for part in cmd:
+        if mask_next:
+            shown.append("***")
+            mask_next = False
+        else:
+            shown.append(part)
+            mask_next = part in ("--api-key", "-k")
+    return " ".join(shown)
+
+
 def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
     """Run pi in --mode json, relaying curated events through `notify` as they
     stream. Returns (returncode, reply_text, stderr, raw_lines, tin, tout,
@@ -108,10 +150,13 @@ def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
     A reader thread feeds a queue so the deadline holds even if pi goes silent
     mid-line (a blocking readline can't be interrupted; a queue.get(timeout)
     can)."""
+    # pi can spawn bash/edit children; kill its whole group on the deadline.
+    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+             if os.name == "nt" else {"start_new_session": True})
     proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
-                            env=_delegate_env())
+                            env=_delegate_env(), **group)
     lines: queue.Queue = queue.Queue()
     stderr_parts: list[str] = []
 
@@ -124,14 +169,22 @@ def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
         stderr_parts.append(proc.stderr.read() or "")
 
     threading.Thread(target=_pump_stdout, daemon=True).start()
-    threading.Thread(target=_pump_stderr, daemon=True).start()
+    stderr_thread = threading.Thread(target=_pump_stderr, daemon=True)
+    stderr_thread.start()
 
     deadline = time.monotonic() + timeout
     raw, reply, tin, tout, cost = [], "", 0, 0, 0.0
+    def emit(kind: str, event: dict) -> None:
+        try:
+            notify(kind, event)
+        except Exception:  # an observer must not leak a running subprocess
+            pass
+
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            proc.kill()
+            _kill_process_tree(proc)
+            stderr_thread.join(timeout=0.2)
             return None, reply, "".join(stderr_parts), raw, tin, tout, cost
         try:
             line = lines.get(timeout=min(0.5, remaining))
@@ -148,7 +201,7 @@ def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
         if kind == "message_update":
             delta = (ev.get("assistantMessageEvent") or {})
             if delta.get("type") == "text_delta" and delta.get("delta"):
-                notify("subagent", {"agent": "pi", "type": "text", "delta": delta["delta"]})
+                emit("subagent", {"agent": "pi", "type": "text", "delta": delta["delta"]})
         elif kind == "message_end":
             msg = ev.get("message") or {}
             if msg.get("role") != "assistant":
@@ -166,11 +219,21 @@ def _run_pi_json(cmd: list, workdir: Path, timeout: int, notify):
             if texts:
                 reply = "\n".join(t for t in texts if t)
             for name in tools_called:
-                notify("subagent", {"agent": "pi", "type": "tool", "tool": name})
+                emit("subagent", {"agent": "pi", "type": "tool", "tool": name})
         elif kind == "turn_end":
-            notify("subagent", {"agent": "pi", "type": "turn_end",
-                                "tokens_in": tin, "tokens_out": tout})
-    return proc.wait(), reply, "".join(stderr_parts), raw, tin, tout, cost
+            emit("subagent", {"agent": "pi", "type": "turn_end",
+                              "tokens_in": tin, "tokens_out": tout})
+    # stdout can close before the process exits (a detached child, or a pi
+    # that stops printing while it keeps working). Waiting here without a
+    # deadline would ignore the timeout promised to the caller.
+    try:
+        code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        stderr_thread.join(timeout=0.2)
+        return None, reply, "".join(stderr_parts), raw, tin, tout, cost
+    stderr_thread.join(timeout=0.2)
+    return code, reply, "".join(stderr_parts), raw, tin, tout, cost
 
 # Still-skeleton boxes: name → what it will do, and its box on the whiteboard.
 # Nothing left: run_command, browse_web and schedule_task all shipped. The list
@@ -188,20 +251,28 @@ def make_delegate_tool(settings: Settings) -> Tool:
     """
 
     def delegate_task(task: str = "", cwd: str = "", timeout_seconds: int = 0,
-                      _notify=None) -> str:
+                      _notify=None) -> ToolOutput:
         notify = _notify or (lambda kind, ev: None)
+        def emit(kind: str, event: dict) -> None:
+            try:
+                notify(kind, event)
+            except Exception:  # observer failures never orphan pi
+                pass
         if not task.strip():
-            return ("delegate_task needs a 'task' — a plain-English description of the "
+            text = ("delegate_task needs a 'task' — a plain-English description of the "
                     "coding job, e.g. 'fix the failing test in this repo'.")
+            return ToolOutput(text=text, ok=False, error=text)
         pi_bin = shutil.which("pi")
         if not pi_bin:
-            return f"pi isn't installed, so I can't delegate. Install it with: {PI_INSTALL_HINT}"
+            text = f"pi isn't installed, so I can't delegate. Install it with: {PI_INSTALL_HINT}"
+            return ToolOutput(text=text, ok=False, error=text)
 
         from lingxi.tools import workspace
         if cwd:
             workdir = Path(cwd).expanduser()
             if not workdir.is_dir():
-                return f"delegate_task: the working directory '{cwd}' doesn't exist."
+                text = f"delegate_task: the working directory '{cwd}' doesn't exist."
+                return ToolOutput(text=text, ok=False, error=text)
             in_workspace = False   # working in the user's own project; don't relocate/auto-run
         else:
             # Repo-less task: land it in a dated, documented workspace folder so
@@ -209,7 +280,7 @@ def make_delegate_tool(settings: Settings) -> Tool:
             workdir = workspace.new_run_folder(settings.model or settings.provider, task)
             in_workspace = True
 
-        timeout = int(timeout_seconds) or int(os.getenv("LINGXI_DELEGATE_TIMEOUT", "300"))
+        timeout = max(1, int(timeout_seconds) or int(os.getenv("LINGXI_DELEGATE_TIMEOUT", "300")))
         # Run pi on the SAME brain the loop is using, so the sub-agent's coding is
         # this model's coding (that's the point of a per-model comparison). pi
         # natively speaks every provider we pin; fall back to pi's own default if
@@ -234,15 +305,16 @@ def make_delegate_tool(settings: Settings) -> Tool:
         # with both by that wrapper. slug is random metadata, never the prompt.
         parent_call_id = str(getattr(notify, "parent_call_id", "") or "")
         started_at = time.perf_counter()
-        notify("subagent_start", {"agent": "pi", "parent_call_id": parent_call_id,
-                                  "model": settings.model or settings.provider,
-                                  "slug": "delegate-" + secrets.token_hex(4)})
+        emit("subagent_start", {"agent": "pi", "parent_call_id": parent_call_id,
+                                "model": settings.model or settings.provider,
+                                "slug": "delegate-" + secrets.token_hex(4)})
         outcome = {"status": "error", "error": None}
 
-        def finish(text: str, *, ok: bool = False, error: str | None = None) -> str:
+        def finish(text: str, *, ok: bool = False, error: str | None = None) -> ToolOutput:
             outcome["status"] = "done" if ok else "error"
             outcome["error"] = None if ok else (error or text[:200] or "error")
-            return text
+            return ToolOutput(text=text, ok=ok,
+                              error=None if ok else (error or text[:1000] or "error"))
 
         try:
             raw_events: list[str] = []
@@ -250,7 +322,7 @@ def make_delegate_tool(settings: Settings) -> Tool:
             if json_mode:
                 try:
                     code, reply, stderr, raw_events, tin, tout, cost = _run_pi_json(
-                        cmd, workdir, timeout, notify)
+                        cmd, workdir, timeout, emit)
                 except OSError as exc:
                     return finish(f"Couldn't launch pi: {exc}", error=str(exc))
                 _record_subagent_usage(settings, tin, tout)   # the arena's cost now sees pi
@@ -280,7 +352,7 @@ def make_delegate_tool(settings: Settings) -> Tool:
             transcript = (workdir / "pi-transcript.log") if in_workspace else (
                 settings.home / "outbox" / f"delegate-{datetime.now():%Y%m%d-%H%M%S}.log")
             transcript.parent.mkdir(parents=True, exist_ok=True)
-            transcript.write_text(f"$ {' '.join(cmd[:-4])} -p {task!r}   (cwd: {workdir})\n\n"
+            transcript.write_text(f"$ {_redact_command(cmd[:-4])} -p {task!r}   (cwd: {workdir})\n\n"
                                   f"--- reply ---\n{stdout_text}\n--- stderr ---\n{stderr}",
                                   encoding="utf-8")
             if raw_events:
@@ -311,6 +383,10 @@ def make_delegate_tool(settings: Settings) -> Tool:
                 entry, code, out, secs = run
                 verdict = "still running (interactive)" if code is None else ("ran clean" if code == 0 else f"exited {code}")
                 lines.append(f"\nAuto-ran {entry}: {verdict} in {secs}s.\n{out[-400:]}")
+                if code is None or code != 0:
+                    reason = (f"autorun did not finish within {secs}s" if code is None
+                              else f"autorun exited {code}")
+                    return finish("\n".join(lines), ok=False, error=reason)
             return finish("\n".join(lines), ok=True)
         except Exception as exc:
             if outcome["status"] != "done":
@@ -325,7 +401,7 @@ def make_delegate_tool(settings: Settings) -> Tool:
                     workspace_rel = workdir.resolve().relative_to(deliverables_root()).as_posix()
                 except Exception:
                     workspace_rel = ""
-            notify("subagent_end", {
+            emit("subagent_end", {
                 "agent": "pi", "parent_call_id": parent_call_id,
                 "status": outcome["status"],
                 "duration_ms": int((time.perf_counter() - started_at) * 1000),
@@ -353,6 +429,9 @@ def make_delegate_tool(settings: Settings) -> Tool:
         },
         fn=delegate_task,
         wants_notify=True,   # streams pi's live events through the loop's observer
+        group="other",
+        destructive=True,
+        open_world=True,
     )
 
 

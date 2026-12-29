@@ -125,6 +125,38 @@ def test_catalog_keeps_context_output_limits_and_input_modalities(monkeypatch):
     assert cap.input_modalities == ("text", "image")
 
 
+def test_opencode_go_modalities_input_and_limits_are_read(monkeypatch):
+    """OpenCode Go publishes modalities.input (MIME strings) + limit.context."""
+    _fake_catalog(monkeypatch, "opencode_go", {"data": [{
+        "id": "deepseek-v4.1-flash",
+        "modalities": {"input": ["text", "image/jpeg", "image/png", "image/webp"],
+                       "output": ["text"]},
+        "capabilities": {"tools": {"supported": True},
+                         "reasoning": {"supported": True}},
+        "limit": {"context": 1_000_000, "output": 384_000},
+    }]})
+    entry = catalog.list_models("opencode_go", use_cache=False)["models"][0]
+    assert entry["context_window"] == 1_000_000
+    assert entry["max_output_tokens"] == 384_000
+    assert entry["input_modalities"] == ["text", "image"]
+    assert "image/jpeg" in entry["input_media_types"]
+    assert entry["supports_images"] is True
+    cap = catalog.capability_for("opencode_go", "deepseek-v4.1-flash", fetch=False)
+    assert cap.supports_images is True and cap.tools is True
+
+
+def test_text_only_catalog_declares_no_images(monkeypatch):
+    _fake_catalog(monkeypatch, "opencode_go", {"data": [{
+        "id": "deepseek-v4-pro",
+        "modalities": {"input": ["text"], "output": ["text"]},
+        "capabilities": {"tools": {"supported": True}, "reasoning": {"supported": True}},
+        "limit": {"context": 1_000_000, "output": 384_000},
+    }]})
+    entry = catalog.list_models("opencode_go", use_cache=False)["models"][0]
+    assert entry["input_modalities"] == ["text"]
+    assert entry["supports_images"] is False
+
+
 def test_get_client_refuses_statically_known_unusable_models(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fake-key-for-tests")
     with pytest.raises(SystemExit, match="not a chat model"):

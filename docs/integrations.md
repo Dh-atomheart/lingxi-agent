@@ -93,7 +93,9 @@ lingxi mcp preset add windows      # CursorTouch/Windows-MCP：看屏幕、点�
 lingxi mcp preset add playwright   # microsoft/playwright-mcp：多页面/多标签自动化
 ```
 
-装完重启，工具以 `windows_*` / `playwright_*` 出现在 prompt 里。`windows-mcp`
+装完重启，工具注册为 deferred；模型用 `tool_search` 找到 `windows_*` /
+`playwright_*`，命中的工具在下一次调用可用，默认不会把整台服务器的 schema
+全部塞进每一轮 prompt。`windows-mcp`
 要求 Python ≥ 3.14，preset 里写的是 `uvx --python 3.14`，uv 会自己把解释器取回来。
 
 ### 让 browse_web 操作控制台：用选择器，别用文字
@@ -290,7 +292,7 @@ It runs through the normal harness, so it animates on the dashboard like any tur
 ## Mirror created events to Google Calendar
 
 The local SQLite database and `calendar.ics` stay authoritative. To also write
-`create_event` results to Google Calendar, install the opt-in extra and configure
+`calendar(action="create")` results to Google Calendar, install the opt-in extra and configure
 [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc):
 
 ```bash
@@ -308,7 +310,7 @@ Nothing secret ever needs to live in the repo: the client file is read once by
 also blocks `credentials.json` and `*token*.json` as a second line of defence.)
 
 The target defaults to the signed-in user's `primary` calendar; set
-`LINGXI_GOOGLE_CALENDAR_ID` for another calendar. `list_events` still reads the
+`LINGXI_GOOGLE_CALENDAR_ID` for another calendar. `calendar(action="list")` still reads the
 local database. Google failures never roll back the local event, and attendee
 notifications are suppressed (`sendUpdates=none`).
 
@@ -393,7 +395,7 @@ lingxi skill export --project            # ./.claude/skills/, which Muse Code al
 
 Each skill folder is copied as it is. A copy you changed in the other agent is
 kept unless you pass `--force`. Skills that call Lingxi's own tools (a calendar
-skill calls `create_event`) arrive as instructions without those tools behind
+skill calls `calendar`) arrive as instructions without those tools behind
 them. Saving skills into Lingxi Memory, so a cloud agent like Grok Bot can recall
 them, waits until Lingxi Memory has a place for skills.
 

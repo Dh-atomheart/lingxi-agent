@@ -552,11 +552,18 @@ function applyStreamEvent(pending, ev){
   }
   else if (ev.kind === "tool"){
     pending.activeTool = null;
+    const structured = ev.status != null || ev.ok === true || ev.ok === false
+      || ev.denied === true || ev.timed_out === true || ev.error != null;
+    const status = (ev.status === "denied" || ev.denied === true) ? "denied"
+      : (ev.status === "error" || ev.status === "stopped" || ev.status === "cancelled"
+         || ev.status === "interrupted" || ev.ok === false || ev.timed_out === true
+         || ev.error) ? "error"
+      : (!structured && (ev.output || "").toLowerCase().startsWith("error")) ? "error"
+      : "ok";
     (pending.tools = pending.tools || []).push({
       tool: ev.tool, args: ev.args, output: ev.output, read_first: ev.read_first,
       call_id: ev.call_id || "", duration_ms: ev.duration_ms,
-      status: ev.denied ? "denied"
-        : (ev.output||"").toLowerCase().startsWith("error") ? "error" : "ok",
+      status: status,
       summary: (ev.output || "").split(". ")[0].slice(0,120)});
     pending.stream = "";   // a new assistant turn begins after the tool result
   } else if (ev.kind === "done"){

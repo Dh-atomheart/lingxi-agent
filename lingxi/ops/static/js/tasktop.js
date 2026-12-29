@@ -443,10 +443,12 @@ function ttMarkRootError(run, status, errorText, errorKind){
 
 function ttToolStatus(ev){
   const output = ttStr(ev.output == null ? "" : ev.output);
-  const structured = ev.status != null || ev.denied != null || ev.timed_out != null || ev.error != null;
+  const structured = ev.status != null || ev.ok === true || ev.ok === false
+    || ev.denied != null || ev.timed_out != null || ev.error != null;
   if (ev.status === "stopped" || ev.status === "cancelled" || ev.status === "interrupted") return "stopped";
-  if (ev.status === "error" || ev.status === "denied" || ev.denied === true || ev.timed_out === true || ev.error) return "error";
-  if (ev.status === "ok" || ev.status === "done" || ev.status === "success") return "done";
+  if (ev.status === "error" || ev.status === "denied" || ev.denied === true
+      || ev.ok === false || ev.timed_out === true || ev.error) return "error";
+  if (ev.status === "ok" || ev.status === "done" || ev.status === "success" || ev.ok === true) return "done";
   if (!structured && output.toLowerCase().startsWith("error")) return "error";
   return "done";
 }

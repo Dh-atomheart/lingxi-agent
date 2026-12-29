@@ -84,4 +84,7 @@ def make_tool(conn: sqlite3.Connection, memory=None) -> Tool:
             "required": ["subject", "content"],
         },
         fn=save_note,
+        group="flagship",
+        guidance=("\nUse save_note only when the user asks you to remember or save something, "
+                  "or gives a standing preference and asks you to keep it."),
     )

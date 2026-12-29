@@ -1,12 +1,10 @@
 # Status
 
-**What is true right now.** Rewritten whole when it changes, never appended to
-— a status file that grows is a changelog, and git already is one.
+**What is true right now.** Rewritten whole when it changes, never appended to — a status file that grows is a changelog, and git already is one.
 
-Read this before opening a PR or filing an issue: most of what is already
-known-broken is below.
+Read this before opening a PR or filing an issue: most of what is already known-broken is below.
 
-**Last updated:** 2026-12-29
+**Last updated:** 2026-12-30
 
 ---
 
@@ -19,8 +17,9 @@ a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
-**2186 deterministic evals are collected, and none of them needs an API key or
-a network.** The suite passes on Linux and on Windows; the pass/skip split
+The default model loadout is six tools (`calendar`, `save_note`, `send_message`, `search_web`, `schedule_task`, `manage_memory`); authoring/Apple/shell/browser/GitHub/coding are opt-in, and MCP/plugin tools are deferred behind `tool_search`. Tool calls pass one pipeline with schema validation, structured errors, paired `tool_result`s and a 12,000-character output budget whose full text is saved under the agent home. Model calls derive a `ModelPlan` from declared context/output limits and input modalities: a known window fits a projection of the complete record, keeping recent complete turns, shortening old results and omitting old images within the budget; each image reserves 4,096 estimated tokens and at most three per request stay visible. `max_tokens` is clamped and text-only models receive an image placeholder. One logical call has three real dispatches by default; rate-limit/5xx retry, transport fallback and a rebuilt projection after a provider context rejection share that budget. Unknown windows are not guessed, and persistent failure says why instead of retrying indefinitely.
+
+**2253 deterministic evals are collected, and none of them needs an API key or a network.** The suite passes on Linux and on Windows; the pass/skip split
 differs by a couple of tests per platform, because a few dozen evals skip
 themselves when the key, the optional extra or the platform binary they
 exercise is absent, and say which. CI runs the same tier on both — the same

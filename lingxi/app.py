@@ -96,6 +96,7 @@ class Lingxi:
         if remember_tool is not None:
             remember_tool.fn = reports.guard_remember(remember_tool.fn)
         self.session = Session(self.settings, memory=self.memory)
+        self.session.tools = self.tools
         # 让工具知道"这句话是从哪个会话来的"（schedule_task 用它做默认投递目标）
         self.tools.session_id = self.session.session_id
         # Spec 022: with Lingxi Memory's remember tool on offer, one prompt line
@@ -409,13 +410,17 @@ class Lingxi:
         """The classic turn: assemble working memory, run THE loop. Extracted
         verbatim so the graph's full_agent node calls the SAME code as the
         flag-off default — loop-as-a-node can never drift from loop-as-default."""
+        from lingxi.loop.model_plan import resolve_model_plan
+
+        plan = resolve_model_plan(
+            self.settings.provider, self.settings.model, self.settings,
+            home=self.settings.home)
         system, runtime_notes = self.session.build_system(
             user_message, notify=notify, split_runtime=True)
-        # Working memory is a bounded window: only the last N turns (2 rows
-        # each) enter the prompt, so context/cost/latency stay flat no matter
-        # how long the conversation runs. Older turns live in state.db and
-        # come back via the retrieval gate + episodic memory when relevant.
-        window = self.settings.history_turns * 2
+        # A known window is governed by the loop's token budget: it receives
+        # the candidate history and keeps complete turns that fit.  The turn
+        # count remains only the legacy cap for an unknown window.
+        window = plan.history_turns * 2
 
         # Spec 009 A: research starts from what the company brain already
         # knows. The searches run here, before the model's first call, and
@@ -437,7 +442,9 @@ class Lingxi:
             # Runtime facts are data at the tail, not the top of a cacheable
             # system prefix.  The visible/history message stays unchanged.
             user_content = f"{runtime_notes}\n\n{user_content}"
-        messages = self.session.history[-window:] + [
+        history = (self.session.history if plan.input_budget_tokens is not None
+                   else self.session.history[-window:])
+        messages = history + [
             {"role": "user", "content": user_content}]
 
         result = run_loop(
@@ -447,15 +454,20 @@ class Lingxi:
             messages=messages,
             tools=self.tools,
             max_iterations=self.settings.max_iterations,
-            max_tokens=self.settings.max_tokens,
+            max_tokens=plan.effective_max_tokens,
             observer=notify,
             stream=stream,
             # before each later call, a whole earlier report the model read
             # is cut to its digest (spec 009 A), and any other long result it
             # read is cut to its opening (lingxi/loop/trim.py)
-            trim=trim.chain(reports.shrink_read, trim.shrink_seen),
+            trim=trim.chain(reports.shrink_read,
+                            trim.bounded(plan.trim_long_chars, plan.trim_keep_chars)),
             before_tool=self._before_tool(notify),
             memory_chars=memory_chars,
+            turn_id=self.tracer.turn_id,
+            model_window=plan.window_tokens,
+            window_source=plan.window_source,
+            model_plan=plan,
         )
         result.read_first, result.used = known.calls, known.used
         result.recalled = "\n".join(p for p in (self.session.retrieved, known.context) if p)

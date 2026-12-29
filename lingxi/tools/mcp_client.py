@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import concurrent.futures
+import hashlib
 import json
 import logging
 import os
@@ -77,8 +79,12 @@ def _session_expired(exc: BaseException) -> bool:
     body, its stand-in "Session terminated". Nothing else is a reason to start
     over: a tool's own error must reach the model as it is.
     """
-    text = str(exc).lower()
-    return "session not found" in text or "session terminated" in text
+    text = str(exc).strip().lower()
+    # Only an exact transport-level sentence means our session is gone. A tool
+    # error that merely mentions "session not found" in a longer explanation
+    # must be returned to the model, not replayed against a new session.
+    return bool(re.fullmatch(
+        r"(?:[a-z_]*error:\s*)?(?:session not found|session terminated)", text))
 
 
 def _model_safe_name(server: str, tool: str) -> str:
@@ -95,10 +101,28 @@ def _model_safe_name(server: str, tool: str) -> str:
     """
     safe = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{server}_{tool}")
     if len(safe) <= 64:
-        return safe
+        return safe or "tool"
     # Keep the tail: the tool's own name is what disambiguates, and the
     # server prefix is the part a reader can afford to lose.
-    return safe[-64:].lstrip("_")
+    return safe[-64:].lstrip("_") or "tool"
+
+
+def _unique_model_name(base: str, server: str, tool: str, used: set[str]) -> str:
+    """A legal, unique model-facing name; collisions get a stable hash suffix."""
+    if base and base not in used:
+        used.add(base)
+        return base
+    digest = hashlib.sha1(f"{server}\0{tool}".encode()).hexdigest()[:6]
+    suffix = "_" + digest
+    stem = (base or "tool")[:64 - len(suffix)].rstrip("_") or "tool"
+    name = stem + suffix
+    n = 2
+    while name in used:
+        tail = f"_{digest}{n}"
+        name = (base or "tool")[:64 - len(tail)].rstrip("_") + tail
+        n += 1
+    used.add(name)
+    return name
 
 
 def merge(config_servers: list[dict], plugin_servers: list[dict]) -> tuple[list[dict], list[tuple[str, str]]]:
@@ -108,8 +132,15 @@ def merge(config_servers: list[dict], plugin_servers: list[dict]) -> tuple[list[
     mcp.json names is a different server under a taken name: mcp.json wins,
     and the skipped one is returned so `lingxi plugin list` can say so. Two
     plugins naming one id are resolved the same way: the first one wins."""
-    merged = [s for s in config_servers if isinstance(s, dict) and s.get("name")]
-    names = {s["name"] for s in merged}
+    merged: list[dict] = []
+    names: set[str] = set()
+    for spec in config_servers:
+        if not isinstance(spec, dict) or not spec.get("name"):
+            continue
+        if spec["name"] in names:
+            continue  # duplicate id in mcp.json: keep the first, don't double-dispatch
+        merged.append(spec)
+        names.add(spec["name"])
     urls = {str(s.get("url", "")).rstrip("/") for s in merged if s.get("url")}
     skipped: list[tuple[str, str]] = []
     for spec in plugin_servers:
@@ -158,11 +189,16 @@ def _as_attachment(block) -> Attachment | None:
     raw = getattr(block, "data", None)
     if not raw:
         return None
-    try:
-        data = base64.b64decode(raw)
-    except (ValueError, TypeError):
+    media_type = getattr(block, "mimeType", "") or "image/png"
+    if media_type not in ("image/png", "image/jpeg", "image/gif", "image/webp"):
         return None
-    return Attachment(data=data, media_type=getattr(block, "mimeType", "") or "image/png")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    if not data:
+        return None
+    return Attachment(data=data, media_type=media_type)
 
 
 class MCPBridge:
@@ -222,10 +258,17 @@ class MCPBridge:
 
     def start(self) -> list[Tool]:
         """Connect every configured server and return their tools (as Tools)."""
-        self._thread.start()
-        servers = (json.loads(self.config_path.read_text(encoding="utf-8")).get("servers", [])
-                   if self.config_path.exists() else [])
-        servers, self.skipped = merge(servers, self._extra)
+        try:
+            data = (json.loads(self.config_path.read_text(encoding="utf-8"))
+                    if self.config_path.exists() else {})
+        except (OSError, ValueError) as exc:
+            print(f"MCP config {self.config_path} is unreadable: {exc}")
+            return []
+        raw_servers = data.get("servers", []) if isinstance(data, dict) else []
+        if not isinstance(raw_servers, list):
+            print(f"MCP config {self.config_path}: 'servers' must be a list")
+            return []
+        servers, self.skipped = merge(raw_servers, self._extra)
         if self._skip is not None:
             servers = [s for s in servers if not self._skip(s)]
         self.servers = servers
@@ -240,19 +283,45 @@ class MCPBridge:
         # for the first time at once fail with a circular-import ImportError,
         # which build_registry reports as "the 'mcp' package is missing".
         deadline = self._deadline(servers)
+        self._thread.start()
         fut = asyncio.run_coroutine_threadsafe(self._connect_all(servers), self._loop)
-        listed = fut.result(deadline)  # {server: [tool metas]}
+        try:
+            listed = fut.result(deadline)  # {server: [tool metas]}
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            print(f"MCP servers did not connect within {deadline:g}s; skipping them")
+            self.close()
+            return []
+        except Exception as exc:
+            print(f"MCP tools unavailable: {exc}")
+            self.close()
+            return []
         tools: list[Tool] = []
+        used_names: set[str] = set()
+
+        def bind(srv: str, tname: str):
+            # The server/tool identity lives in a closure, NOT in keyword
+            # defaults the model could supply as arguments and overwrite.
+            def call(**kw):
+                return self.call_output(srv, tname, kw)
+            return call
+
         for srv, metas in listed.items():
             for meta in metas:
+                base = _model_safe_name(srv, meta["name"])
                 tools.append(Tool(
-                    name=_model_safe_name(srv, meta["name"]),
+                    name=_unique_model_name(base, srv, meta["name"], used_names),
                     description=f"[MCP:{srv}] {meta.get('description','') or ''}",
                     input_schema=meta.get("inputSchema") or {"type": "object", "properties": {}},
                     # `tname` is the server's OWN name, unsanitised — the
                     # rename above is only how the model refers to the tool,
                     # never what goes back over the wire.
-                    fn=(lambda srv=srv, tname=meta["name"], **kw: self.call_output(srv, tname, kw)),
+                    fn=bind(srv, meta["name"]),
+                    group=f"mcp:{srv}",
+                    exposure=("direct"
+                              if str(self._specs.get(srv, {}).get("exposure", "")).lower()
+                              == "direct" else "deferred"),
+                    validate_args=False,
                 ))
         return tools
 
@@ -347,8 +416,28 @@ class MCPBridge:
         session = await self._stack.enter_async_context(
             ClientSession(read, write, client_info=info))
         await session.initialize()
+        tools = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        while True:
+            if cursor is None:
+                page = await session.list_tools()
+            else:
+                try:
+                    page = await session.list_tools(
+                        params=types.PaginatedRequestParams(cursor=cursor))
+                except TypeError:
+                    break  # an older SDK that does not paginate
+            tools.extend(page.tools)
+            next_cursor = (getattr(page, "next_cursor", None)
+                           or getattr(page, "nextCursor", None))
+            if not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        # Mark connected only after the handshake and the tool listing worked:
+        # a half-open session must not enable remember_via/search_via.
         self._sessions[name] = session
-        tools = (await session.list_tools()).tools
         # `input_schema` in the SDK's 2.x line; it was `inputSchema` in 1.x.
         # getattr covers both so a user on either pin gets a working connector
         # rather than an AttributeError reported as "failed to connect".
@@ -406,6 +495,7 @@ class MCPBridge:
             fut = asyncio.run_coroutine_threadsafe(self._acall(server, tool, args), self._loop)
             return fut.result(self.call_timeout)
         except concurrent.futures.TimeoutError:
+            fut.cancel()
             # Said in full, because the bare exception prints as nothing: the
             # server may still finish the call, and a paid one may be charged.
             return (f"MCP call {server}_{tool} timed out after "
@@ -425,11 +515,14 @@ class MCPBridge:
                 self._acall_output(server, tool, args), self._loop)
             return fut.result(self.call_timeout)
         except concurrent.futures.TimeoutError:
-            return ToolOutput(text=(f"MCP call {server}_{tool} timed out after "
-                                    f"{self.call_timeout:g}s. The server may still finish it, "
-                                    "and a paid call may still be charged."))
+            fut.cancel()
+            text = (f"MCP call {server}_{tool} timed out after "
+                    f"{self.call_timeout:g}s. The server may still finish it, "
+                    "and a paid call may still be charged.")
+            return ToolOutput(text=text, ok=False, error=text)
         except Exception as exc:
-            return ToolOutput(text=f"MCP call {server}_{tool} failed: {exc}")
+            text = f"MCP call {server}_{tool} failed: {exc}"
+            return ToolOutput(text=text, ok=False, error=text)
 
     def call_json(self, server: str, tool: str, args: dict,
                   timeout: float) -> tuple[dict | None, bool, str]:
@@ -477,7 +570,8 @@ class MCPBridge:
     async def _acall_output(self, server: str, tool: str, args: dict) -> ToolOutput:
         session = self._sessions.get(server)
         if session is None:
-            return f"MCP server '{server}' is not connected."
+            text = f"MCP server '{server}' is not connected."
+            return ToolOutput(text=text, ok=False, error=text)
         try:
             result = await session.call_tool(tool, args)
         except Exception as exc:
@@ -509,7 +603,18 @@ class MCPBridge:
                 parts.append(f"[image {image.media_type}, {image.size} bytes]")
             else:
                 parts.append("[non-text content]")
-        return ToolOutput(text=chr(10).join(parts) or "(no output)", images=images)
+        text = chr(10).join(parts)
+        if not text:
+            structured = (getattr(result, "structured_content", None)
+                          or getattr(result, "structuredContent", None))
+            if structured is not None:
+                text = json.dumps(structured, ensure_ascii=False, default=str)
+        is_error = bool(getattr(result, "is_error", None)
+                        or getattr(result, "isError", False))
+        text = text or "(no output)"
+        return ToolOutput(text=text, images=images,
+                          ok=not is_error,
+                          error=text if is_error else None)
 
     async def _reopen(self, server: str, expired):
         """A new session for `server`, opened once however many calls ask.

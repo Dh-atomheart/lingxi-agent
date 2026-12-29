@@ -39,11 +39,11 @@ Type these in the chat dock (or `make run`) and watch the dashboard light up:
 
 | Try this | What it shows | Where to watch |
 |---|---|---|
-| *"Schedule a tennis game with Raj this Saturday at 8am"* | the Loop calls a tool (`create_event`) | the **LOOP** box pulses; **Loop** tab shows `iter 2` |
-| *"What's on my calendar today?"* | reading the calendar (`list_events`) | it answers from `state.db`, no made-up events |
+| *"Schedule a tennis game with Raj this Saturday at 8am"* | the Loop calls a tool (`calendar(action=create)`) | the **LOOP** box pulses; **Loop** tab shows `iter 2` |
+| *"What's on my calendar today?"* | reading the calendar (`calendar(action=list)`) | it answers from `state.db`, no made-up events |
 | *"When am I swimming with Sergey?"* then *"what's 12 × 8?"* | the **retrieval gate** — retrieve vs skip | Overview gate bar; **Observability ▸ Memory** shows the per-turn decision |
 | *"Remember that Raj prefers evening games"* | memory self-management (`save_note`) | **Memory ▸ Semantic** gains a fact; `MEMORY.md` updates |
-| *"Search for the World Cup games still left to play and add each one to my calendar"* | **multi-tool loop engineering** | **Loop** tab shows `iter 8`: `search_web` × N → `create_event` × N |
+| *"Search for the World Cup games still left to play and add each one to my calendar"* | **multi-tool loop engineering** | **Loop** tab shows `iter 8`: `search_web` × N → `calendar(action=create)` × N |
 | chat from `make run` **and** the browser | one brain, many gateways | the **Gateway** tab tags each message `cli` / `dashboard` |
 
 The World Cup one is the most striking. In one turn, Lingxi searches the web a
@@ -78,7 +78,7 @@ back as working memory.
 **Watch it yourself:**
 1. Type *"schedule a swim with Sergey Saturday at 5pm"* in the chat dock and
    watch the **LOOP** box on the Overview diagram light up: reason →
-   `create_event` → reason → reply.
+   `calendar(action=create)` → reason → reply.
 2. Open the **Loop** tab — every turn is listed with its gate decision, each
    tool call, the **iteration count**, tokens, and dollar cost. A tool-using
    turn shows `iter 2` (reason, act, then reason again to reply); a plain answer
@@ -90,7 +90,7 @@ back as working memory.
 engineering earns its name. Try *"Search for the World Cup games still left to
 play and add each one to my calendar."* The agent loops across two tools:
 [`search_web`](../lingxi/tools/search.py) reads the web, it reasons over the
-results, then calls [`create_event`](../lingxi/tools/calendar.py) once per match.
+results, then calls [`calendar`](../lingxi/tools/calendar.py) once per match.
 You'll see `iter 4`, `iter 5`… on the Loop tab. `search_web` works keyless via
 DuckDuckGo, but that endpoint rate-limits bots, so for a clean run set a free
 `TAVILY_API_KEY` (see [`.env.example`](../.env.example)).
@@ -160,9 +160,9 @@ you > when am I meeting Alex?
 
 The agent has tools to keep itself useful — no black box:
 - **manage_memory** — correct or forget a fact when you say it's wrong.
-- **update_soul** — save a standing preference you give it (lives in `SOUL.md`).
-- **create_skill** — when you teach it a repeatable workflow, it offers to save
-  it as a skill (written to `~/.lingxi-agent/skills/`, live the same session).
+- **authoring** (opt in with `LINGXI_AUTHORING_TOOLS=1`) — **update_soul** saves
+  a standing preference in `SOUL.md`; **create_skill** saves a repeatable
+  workflow you agree to keep.
 
 You can also edit any of this by hand on the dashboard's Memory tab (edit or
 delete facts, rewrite `SOUL.md`) or in Settings (switch provider or model,

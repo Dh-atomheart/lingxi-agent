@@ -45,8 +45,11 @@ REHEARSAL = ("Using treg, search Reddit and X for what people said this month ab
 # --- 1. long results the model has read are cut ---------------------------------------
 
 
-def _comments(call: int, size: int = 50_000) -> str:
-    """A treg comments answer about `size` characters long, unique per call."""
+def _comments(call: int, size: int = 10_000) -> str:
+    """A treg comments answer about `size` characters long, unique per call.
+
+    Kept below the global 12k result budget so this file still tests the
+    historical-result trim, not the new spill boundary."""
     row = {"author": f"user{call}", "text": "I want an agent memory I can inspect. " * 4,
            "likes": 12}
     rows, text = [], ""
@@ -76,7 +79,7 @@ class CountingClient(ScriptedClient):
 
 
 def _six_loop_turn(step) -> CountingClient:
-    """Six iterations that each call one tool returning 50 KB, then a reply."""
+    """Six iterations that each call one tool returning 10 KB, then a reply."""
     outputs = [_comments(i) for i in range(6)]
     registry = ToolRegistry()
     registry.register(Tool(name="treg_call", description="treg",
@@ -92,14 +95,14 @@ def _six_loop_turn(step) -> CountingClient:
 
 
 def test_a_six_loop_turn_resends_far_less_tool_output():
-    """before: 50 KB results ride along on every later call, 750k characters.
+    """before: 10 KB results ride along on every later call, 210k characters.
     after:  each result is sent whole once, then as its 2,000-character
-            opening: under 400k characters, and the drop grows with every loop."""
+            opening, with the global budget left to handle larger outliers."""
     before = _six_loop_turn(None)
     after = _six_loop_turn(trim.chain(reports.shrink_read, trim.shrink_seen))
-    assert sum(before.sent) > 700_000, before.sent
-    # each result whole once (6 x 50k) plus a cut copy on each later call
-    bound = 6 * 51_000 + 15 * (trim.KEEP_CHARS + len(trim.NOTE) + 10)
+    assert sum(before.sent) > 190_000, before.sent
+    # each result whole once (6 x 10k) plus a cut copy on each later call
+    bound = 6 * 11_000 + 15 * (trim.KEEP_CHARS + len(trim.NOTE) + 10)
     assert sum(after.sent) < bound, (sum(after.sent), bound)
     assert sum(after.sent) < 0.5 * sum(before.sent), (sum(before.sent), sum(after.sent))
 

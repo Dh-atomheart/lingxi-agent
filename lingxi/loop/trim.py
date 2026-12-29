@@ -22,6 +22,7 @@ LONG_CHARS and is never cut again.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
 # A result this long or shorter is left whole: a calendar answer or a memory
@@ -37,7 +38,8 @@ NOTE = ("\n\n[Cut from {total:,} characters after you read it. The whole output 
 Trim = Callable[..., None]
 
 
-def shrink_seen(messages: list[dict], report: list[dict] | None = None) -> None:
+def shrink_seen(messages: list[dict], report: list[dict] | None = None, *,
+                long_chars: int = LONG_CHARS, keep_chars: int = KEEP_CHARS) -> None:
     """Cut each long tool result the model has already read, in place.
     When `report` is provided, append an explicit trim record for each cut."""
     for message in messages[:-1]:
@@ -50,9 +52,9 @@ def shrink_seen(messages: list[dict], report: list[dict] | None = None) -> None:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
             text = block.get("content")
-            if isinstance(text, str) and len(text) > LONG_CHARS:
+            if isinstance(text, str) and len(text) > long_chars:
                 before = len(text)
-                block["content"] = text[:KEEP_CHARS] + NOTE.format(total=before)
+                block["content"] = text[:keep_chars] + NOTE.format(total=before)
                 if report is not None:
                     report.append({
                         "reason": "shrink_seen",
@@ -63,6 +65,37 @@ def shrink_seen(messages: list[dict], report: list[dict] | None = None) -> None:
                         "saved_chars": before - len(block["content"]),
                         "target": "messages",
                     })
+            elif isinstance(text, list):
+                # A result with images is a list of blocks: text + base64.
+                # Trimming only strings left the whole page and every old
+                # screenshot in the prompt for every later iteration.
+                before_text = json.dumps(text, ensure_ascii=False, default=str)
+                changed = False
+                for part in text:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "text":
+                        body = part.get("text")
+                        if isinstance(body, str) and len(body) > long_chars:
+                            part["text"] = body[:keep_chars] + NOTE.format(total=len(body))
+                            changed = True
+                    elif part.get("type") == "image":
+                        part.clear()
+                        part.update({"type": "text",
+                                     "text": "[an image from an earlier tool result was omitted]"})
+                        changed = True
+                if changed:
+                    after_text = json.dumps(text, ensure_ascii=False, default=str)
+                    if report is not None:
+                        report.append({
+                            "reason": "shrink_seen",
+                            "call_id": str(block.get("tool_use_id") or ""),
+                            "iteration": None,
+                            "before_chars": len(before_text),
+                            "after_chars": len(after_text),
+                            "saved_chars": max(0, len(before_text) - len(after_text)),
+                            "target": "messages",
+                        })
 
 
 def chain(*steps: Trim) -> Trim:
@@ -79,4 +112,15 @@ def chain(*steps: Trim) -> Trim:
                 if "report" not in str(exc):
                     raise
                 step(messages)
+    return run
+
+
+def bounded(long_chars: int, keep_chars: int) -> Trim:
+    """A shrink_seen step with model-plan budgets instead of module defaults."""
+    long_chars = max(1, int(long_chars))
+    keep_chars = max(1, min(int(keep_chars), long_chars))
+
+    def run(messages: list[dict], report: list[dict] | None = None) -> None:
+        shrink_seen(messages, report, long_chars=long_chars, keep_chars=keep_chars)
+
     return run

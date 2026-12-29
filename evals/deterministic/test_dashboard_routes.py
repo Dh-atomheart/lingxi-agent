@@ -41,6 +41,8 @@ POST_ROUTES = {
     "/api/providers",
     # manual one-call model compatibility probe (never triggered by a page load)
     "/api/models/test",
+    # per-model user overrides for context window / output / image capability
+    "/api/models/capability",
     # the channel on/off switch: one boolean per channel, credentials untouched
     "/api/channels",
     "/api/compare/clear",

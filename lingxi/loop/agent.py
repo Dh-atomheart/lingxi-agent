@@ -18,9 +18,9 @@ End-loop guardrails (the orange box's exit conditions):
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,10 +29,22 @@ from typing import Any
 import anthropic
 
 from lingxi import lang
-from lingxi.loop.models import ModelProtocolError
+from lingxi.loop.context_window import FitResult, fit_context
+from lingxi.loop.model_budget import BudgetExceeded, ContextWindowExceeded
+from lingxi.loop.model_contracts import classify_error
+from lingxi.loop.model_plan import ModelPlan, legacy_plan
+from lingxi.loop.model_retry import (
+    ModelRecoveryFailed,
+    caller_owns_retries,
+    max_attempts,
+    recovery_message,
+    retry_delay,
+)
+from lingxi.loop.tool_results import fit_tool_result
+from lingxi.loop.tool_results import tool_result_block as _tool_result_block
 from lingxi.loop.usage import normalize_usage
 from lingxi.ops import usage_ledger
-from lingxi.tools.registry import Attachment, ToolOutput, ToolRegistry
+from lingxi.tools.registry import ToolContext, ToolOutput, ToolRegistry
 
 # Observers let the gateway show tool calls live and let ops/tracing record
 # them — without either being wired into the loop's logic.
@@ -171,6 +183,9 @@ class LoopResult:
     # Spec 021: the lines a plugin's hooks asked to show the person
     # (systemMessage). The dashboard draws them under the reply.
     notices: list[str] = field(default_factory=list)
+    # Retry and context-recovery decisions made for this turn, including ones
+    # that succeeded and are therefore not shown as an error.
+    recoveries: list[dict] = field(default_factory=list)
 
 
 MAX_TURN_IMAGES = 3
@@ -184,26 +199,6 @@ def _collect_images(result: LoopResult, produced: ToolOutput) -> None:
         if any(existing.data == image.data for existing in result.images):
             continue
         result.images.append(image)
-
-
-def _tool_result_block(call_id: str, text: str, images: list[Attachment]) -> dict:
-    """The tool_result the model reads.
-
-    Anthropic accepts image blocks inside tool_result content, which is how a
-    screenshot actually reaches the model. A result with no pictures keeps the
-    plain-string shape every provider already understands — so the tools that
-    only speak text see no change at all.
-    """
-    if not images:
-        return {"type": "tool_result", "tool_use_id": call_id, "content": text}
-    blocks: list[dict] = [{"type": "text", "text": text or "(the tool returned an image)"}]
-    blocks += [
-        {"type": "image",
-         "source": {"type": "base64", "media_type": image.media_type,
-                    "data": base64.b64encode(image.data).decode()}}
-        for image in images
-    ]
-    return {"type": "tool_result", "tool_use_id": call_id, "content": blocks}
 
 
 def _measure_context(system: str, messages: list[dict], tool_schemas: list | None = None,
@@ -290,32 +285,6 @@ def _registry_window_for(model: str) -> int | None:
     return None
 
 
-def _trim_with_diff(trim: Callable[..., None], messages: list[dict],
-                    iteration: int | None = None) -> list[dict]:
-    """Run `trim(messages)` and report actual cuts, never inventing events.
-    Every record names the message body as its target (never all context or
-    tokens), its saved char count, and the iteration that trimmed it."""
-    records: list[dict] = []
-    before = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
-    try:
-        trim(messages, report=records)
-    except TypeError as exc:
-        if "report" not in str(exc):
-            raise
-        trim(messages)
-    after = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
-    if not records and after < before:
-        records.append({"reason": "trim", "before_chars": before, "after_chars": after})
-    for record in records:
-        record.setdefault("target", "messages")
-        if not isinstance(record.get("saved_chars"), int):
-            b, a = record.get("before_chars"), record.get("after_chars")
-            record["saved_chars"] = max(0, b - a) if isinstance(b, int) and isinstance(a, int) else 0
-        if iteration is not None and record.get("iteration") is None:
-            record["iteration"] = iteration
-    return records
-
-
 class _ToolScopedObserver:
     """`notify` seen by one running tool: binds its parent call and iteration.
 
@@ -337,6 +306,240 @@ class _ToolScopedObserver:
         self._notify(kind, event)
 
 
+@dataclass
+class _AttemptState:
+    """One logical model decision's shared, finite dispatch budget."""
+
+    limit: int
+    cancel: threading.Event | None = None
+    attempts: int = 0
+    waited: float = 0.0
+    stream_possible: bool = True
+    text_committed: bool = False
+    first_token_at: float | None = None
+    last_error: BaseException | None = None
+    events: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class _ProjectionState:
+    """The accepted model view across iterations of one turn."""
+
+    messages: list[dict] | None = None
+    base_index: int = 0
+    consumed: int = 0
+
+
+class _AttemptFailure(Exception):
+    def __init__(self, error: BaseException, committed: bool, *,
+                 from_stream: bool = False, preflight: bool = False) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.committed = committed
+        self.from_stream = from_stream
+        self.preflight = preflight
+
+
+def _wait_between_attempts(state: _AttemptState, seconds: float) -> None:
+    if seconds <= 0:
+        return
+    if state.cancel is not None:
+        if state.cancel.wait(seconds):
+            error = InterruptedError("The model call was cancelled while waiting to retry.")
+            error.user_message = "The model call was cancelled."  # type: ignore[attr-defined]
+            raise error
+    else:
+        time.sleep(seconds)
+    state.waited += seconds
+
+
+def _dispatch_once(client, request: dict, notify: Observer,
+                   state: _AttemptState):
+    """Make exactly one provider request; no retry happens below this line."""
+    if state.stream_possible and hasattr(client.messages, "stream"):
+        state.attempts += 1
+        saw_text = False
+        try:
+            with client.messages.stream(**request) as stream:
+                for delta in stream.text_stream:
+                    saw_text = True
+                    if state.first_token_at is None:
+                        state.first_token_at = time.perf_counter()
+                    notify("text", {"delta": delta})
+                return stream.get_final_message()
+        except BudgetExceeded as exc:
+            state.attempts -= 1
+            state.last_error = exc
+            raise _AttemptFailure(exc, False, preflight=True)
+        except Exception as exc:
+            committed = bool(saw_text or getattr(exc, "_lingxi_output_committed", False))
+            state.text_committed = state.text_committed or committed
+            # With no non-stream method to fall back to, retry streaming itself.
+            state.stream_possible = not hasattr(client.messages, "create")
+            state.last_error = exc
+            raise _AttemptFailure(exc, committed, from_stream=True)
+    state.attempts += 1
+    try:
+        return client.messages.create(**request)
+    except BudgetExceeded as exc:
+        state.attempts -= 1
+        state.last_error = exc
+        raise _AttemptFailure(exc, False, preflight=True)
+    except Exception as exc:
+        state.last_error = exc
+        raise _AttemptFailure(exc, False)
+
+
+def _context_window_error(plan: ModelPlan, estimate: int, attempts: int) -> str:
+    window = (f" The declared window is {plan.window_tokens:,} tokens."
+              if isinstance(plan.window_tokens, int) else "")
+    return (f"Could not make this request fit after {attempts} model attempt(s); "
+            f"the prompt still estimates {estimate:,} tokens.{window} Shorten "
+            "the current message or attachments, or choose a model with a larger "
+            "context window.")
+
+
+def _request_model(client, *, model: str, system: str, messages: list[dict],
+                   tools_schemas: list[dict], plan: ModelPlan, max_tokens: int,
+                   notify: Observer, state: _AttemptState, iteration: int,
+                   kind: str, trim, current_start: int, memory_chars: int | None,
+                   model_window: int | None, window_source: str | None,
+                   cache_epoch: int, tool_choice: dict | None = None,
+                   projection: _ProjectionState | None = None
+                   ) -> tuple[Any, FitResult, dict, int, _ProjectionState]:
+    """Project, dispatch and recover one logical model decision.
+
+    A changed context and a transport retry consume the same attempt budget.
+    The loop owns the policy; ManagedClient is told not to retry underneath it.
+    """
+    budget_override: int | None = None
+    previous_estimate: int | None = None
+    repairs = 0
+    if (projection is not None and projection.messages is not None
+            and 0 <= projection.base_index <= projection.consumed <= len(messages)
+            and len(projection.messages) == projection.consumed - projection.base_index):
+        source = [*projection.messages, *messages[projection.consumed:]]
+        source_base = projection.base_index
+    else:
+        source = list(messages)
+        source_base = 0
+    consumed = len(messages)
+    with caller_owns_retries(), usage_ledger.model_call(kind):
+        while True:
+            fit = fit_context(
+                source, system, tools_schemas, plan,
+                current_start=max(0, current_start - source_base),
+                iteration=iteration, trim=trim,
+                budget_tokens=budget_override)
+            source_base += len(source) - len(fit.messages)
+            source = fit.messages
+            if fit.changed:
+                cache_epoch += 1
+            if previous_estimate is not None and fit.estimate_after >= previous_estimate:
+                raise ContextWindowExceeded(_context_window_error(
+                    plan, fit.estimate_after, state.attempts))
+            ctx = _measure_context(
+                system, fit.messages, tools_schemas, memory_chars=memory_chars,
+                model_window=model_window, window_source=window_source)
+            ctx["estimated_tokens"] = fit.estimate_after
+            ctx["input_budget_tokens"] = fit.budget_tokens
+            ctx["model_plan"] = plan.to_trace()
+            start_ev: dict = {
+                "iteration": iteration, "kind": kind, "model": model,
+                "context": ctx, "cache_epoch": cache_epoch,
+            }
+            if fit.actions:
+                start_ev["trimmed"] = fit.actions
+            if repairs:
+                start_ev["recovery"] = repairs
+            notify("llm_start", start_ev)
+            request = {
+                "model": model, "system": system, "messages": fit.messages,
+                "tools": tools_schemas, "max_tokens": max_tokens,
+            }
+            if tool_choice is not None:
+                request["tool_choice"] = tool_choice
+
+            repair = False
+            with usage_ledger.cache_epoch_scope(cache_epoch):
+                while True:
+                    try:
+                        response = _dispatch_once(client, request, notify, state)
+                    except _AttemptFailure as failure:
+                        exc = failure.error
+                        if failure.preflight:
+                            raise exc
+                        info = classify_error(exc)
+                        if info.kind == "context_length" and not failure.committed:
+                            if state.attempts >= state.limit or repairs >= 2:
+                                raise ContextWindowExceeded(_context_window_error(
+                                    plan, fit.estimate_after, state.attempts)) from exc
+                            target = max(1, int(fit.estimate_after * 0.75))
+                            previous_estimate = fit.estimate_after
+                            budget_override = min(target, fit.budget_tokens or target)
+                            repairs += 1
+                            repair = True
+                            event = {
+                                "iteration": iteration, "attempt": state.attempts,
+                                "kind": info.kind, "action": "rebuild_context",
+                                "estimated_tokens": fit.estimate_after,
+                                "target_tokens": budget_override,
+                            }
+                            state.events.append(event)
+                            notify("llm_retry", event)
+                            break
+                        if info.retryable and not failure.committed:
+                            if state.attempts >= state.limit:
+                                message = recovery_message(
+                                    info.kind, attempts=state.attempts, waited=state.waited)
+                                raise ModelRecoveryFailed(
+                                    message, attempts=state.attempts,
+                                    waited=state.waited, kind=info.kind) from exc
+                            decision = retry_delay(exc, state.attempts)
+                            if decision.wait is None:
+                                message = recovery_message(
+                                    "retry_after_too_long", attempts=state.attempts,
+                                    waited=state.waited,
+                                    server_seconds=decision.server_seconds)
+                                raise ModelRecoveryFailed(
+                                    message, attempts=state.attempts,
+                                    waited=state.waited,
+                                    kind="retry_after_too_long") from exc
+                            event = {
+                                "iteration": iteration, "attempt": state.attempts,
+                                "kind": info.kind, "action": "retry", "wait_s": decision.wait,
+                                "wait_source": decision.source,
+                                "http_status": info.status,
+                            }
+                            state.events.append(event)
+                            notify("llm_retry", event)
+                            _wait_between_attempts(state, decision.wait)
+                            continue
+                        if (failure.from_stream and not failure.committed
+                                and info.kind == "unknown"
+                                and hasattr(client.messages, "create")
+                                and state.attempts < state.limit):
+                            # Some streaming transports fail opaquely before a
+                            # byte.  The historical safe fallback was one
+                            # non-stream request; keep it under the same budget.
+                            event = {
+                                "iteration": iteration, "attempt": state.attempts,
+                                "kind": "stream_fallback", "action": "fallback",
+                                "wait_s": 0.0, "http_status": info.status,
+                            }
+                            state.events.append(event)
+                            notify("llm_retry", event)
+                            continue
+                        raise exc
+                    else:
+                        accepted = _ProjectionState(
+                            messages=fit.messages, base_index=source_base,
+                            consumed=consumed)
+                        return response, fit, ctx, cache_epoch, accepted
+            if repair:
+                continue
+
+
 def run_loop(
     client: anthropic.Anthropic,
     model: str,
@@ -352,6 +555,9 @@ def run_loop(
     memory_chars: int | None = None,
     model_window: int | None = None,
     window_source: str | None = None,
+    cancel: threading.Event | None = None,
+    turn_id: str = "",
+    model_plan: ModelPlan | None = None,
 ) -> LoopResult:
     """Run one agent turn. `messages` is mutated in place — after the call it
     contains the full working memory of the turn (assistant thoughts, tool
@@ -377,73 +583,49 @@ def run_loop(
     notify = observer or (lambda kind, ev: None)
     result = LoopResult(reply="")
     cache_epoch = 1
-    can_stream = stream and hasattr(client.messages, "stream")
+    begin_turn = getattr(tools, "begin_turn", None)
+    if callable(begin_turn):
+        begin_turn()
+    if model_plan is not None:
+        max_tokens = model_plan.effective_max_tokens
+        if model_window is None:
+            model_window = model_plan.window_tokens
+            window_source = model_plan.window_source
+    else:
+        model_plan = legacy_plan("", model)
+    protected_start = max(0, len(messages) - 1)
     if model_window is None:
         declared = _registry_window_for(model)
         if declared is not None:
             model_window, window_source = declared, "registry"
+    projection: _ProjectionState | None = None
 
     for iteration in range(1, max_iterations + 1):
         result.iterations = iteration
-        trim_records: list[dict] = []
-        if trim is not None and iteration > 1:
-            trim_records = _trim_with_diff(trim, messages, iteration)
-            if trim_records:
-                cache_epoch += 1
-
-        tool_schemas = tools.schemas()
-        ctx = _measure_context(system, messages, tool_schemas, memory_chars=memory_chars,
-                               model_window=model_window, window_source=window_source)
-        start_ev: dict = {"iteration": iteration, "kind": "loop", "model": model, "context": ctx}
-        start_ev["cache_epoch"] = cache_epoch
-        if trim_records:
-            start_ev["trimmed"] = trim_records
-        notify("llm_start", start_ev)
+        snapshot = tools.snapshot()
+        tool_schemas = tools.schemas(snapshot)
         # ---- reason: one LLM call with the current working memory
-        response = None
         llm_started = time.perf_counter()
-        llm_first = None
-        # The stream attempt and a possible non-stream retry are two attempts
-        # of ONE logical decision.  The ledger groups them under this call-id.
-        with usage_ledger.cache_epoch_scope(cache_epoch), usage_ledger.model_call("loop"):
-            if can_stream:
-                try:
-                    with client.messages.stream(
-                        model=model, system=system, messages=messages,
-                        tools=tool_schemas, max_tokens=max_tokens,
-                    ) as s:
-                        for delta in s.text_stream:
-                            if llm_first is None:
-                                llm_first = time.perf_counter()
-                            notify("text", {"delta": delta})
-                        response = s.get_final_message()
-                except Exception as exc:
-                    # A 4xx is a decision, not a transport fault: the provider
-                    # looked at the request and refused it. Retrying without
-                    # streaming asks the same question and gets the same answer,
-                    # which doubles what a metered tenant spends on being told no.
-                    # A malformed response is also definite: retrying it would pay
-                    # for the same unusable tool arguments a second time.
-                    if (isinstance(exc, ModelProtocolError)
-                            or getattr(exc, "_lingxi_output_committed", False)
-                            or 400 <= getattr(exc, "status_code", 0) < 500):
-                        raise
-                    response = None  # any other streaming hiccup → fall back to one call
-            if response is None:
-                response = client.messages.create(
-                    model=model,
-                    system=system,
-                    messages=messages,
-                    tools=tool_schemas,
-                    max_tokens=max_tokens,
-                )
+        state = _AttemptState(
+            limit=max_attempts(), cancel=cancel,
+            stream_possible=bool(stream) and hasattr(client.messages, "stream"))
+        response, _fit, ctx, cache_epoch, projection = _request_model(
+            client, model=model, system=system, messages=messages,
+            tools_schemas=tool_schemas, plan=model_plan, max_tokens=max_tokens,
+            notify=notify, state=state, iteration=iteration, kind="loop",
+            trim=trim, current_start=protected_start, memory_chars=memory_chars,
+            model_window=model_window, window_source=window_source,
+            cache_epoch=cache_epoch, projection=projection)
+        result.recoveries.extend(state.events)
         llm_done = time.perf_counter()
         llm_ev: dict = {"iteration": iteration, "stop_reason": response.stop_reason,
                         "usage": normalize_usage(getattr(response, "usage", None)),
                         "attempt_id": getattr(response, "_lingxi_attempt_id", None),
                         "duration_ms": int((llm_done - llm_started) * 1000),
-                        "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
-                        "context": ctx}
+                        "ttft_ms": (int((state.first_token_at - llm_started) * 1000)
+                                    if state.first_token_at is not None else None),
+                        "context": ctx, "attempts": state.attempts,
+                        "recoveries": state.events}
         llm_ev["cache_epoch"] = cache_epoch
         notify("llm", llm_ev)
 
@@ -476,35 +658,75 @@ def run_loop(
             started = time.perf_counter()
             notify("tool_start", {"tool": call.name, "call_id": call.id, "iteration": iteration})
             deny, extra = before_tool(call.name, call.input) if before_tool else (None, "")
-            produced = ToolOutput()
+            # The verdict is decided from the tool's own output and explicit
+            # ToolOutput verdict — never from plugin context appended after it.
+            from lingxi.ops.observability import verdict as tool_verdict
+
             if deny is not None:
-                output = f"A plugin hook stopped this call before it ran: {deny}"
+                produced = ToolOutput(
+                    text=f"A plugin hook stopped this call before it ran: {deny}",
+                    ok=False, error="denied before execution", error_code="denied")
+                output = produced.text
             else:
+                call_ctx = ToolContext(
+                    call_id=call.id,
+                    session_id=getattr(tools, "session_id", ""),
+                    turn_id=turn_id,
+                    iteration=iteration,
+                    home=getattr(tools, "home", None),
+                    notify=_ToolScopedObserver(notify, call.id, iteration),
+                    cancel=cancel,
+                    activate=getattr(tools, "activate", None),
+                )
                 produced = tools.execute(
                     call.name, call.input,
-                    notify=_ToolScopedObserver(notify, call.id, iteration))
+                    context=call_ctx, snapshot=snapshot)
                 output = produced.text
                 if extra:
                     output = f"{output}\n\n{extra}"
-                _collect_images(result, produced)
             # The browser and the trace must not each decide independently
-            # whether a tool failed.  The live event carries the same explicit
-            # verdict the trace writes; only very old events need a heuristic.
-            from lingxi.ops.observability import outcome as tool_outcome
-
-            ok, tool_error = ((False, "denied before execution") if deny is not None
-                              else tool_outcome(output))
+            # whether a tool failed. The live event carries the tool's own
+            # explicit verdict; only legacy string-only tools without one use
+            # the first-line heuristic (`observability.outcome`).
+            ok, tool_error = tool_verdict(produced.text, produced.ok, produced.error)
             event = {"tool": call.name, "args": call.input, "output": output, "call_id": call.id,
                      # spec 012: how long the call took, for the trace
                      "duration_ms": int((time.perf_counter() - started) * 1000),
                      "ok": ok, "status": "ok" if ok else "error"}
             if tool_error:
                 event["error"] = tool_error
+            canonical = tools.get(call.name)
+            if canonical is not None and canonical.name != call.name:
+                event["canonical"] = canonical.name
+            if produced.error_code:
+                event["error_code"] = produced.error_code
+            if produced.retryable:
+                event["retryable"] = True
+            if produced.outcome_unknown:
+                event["outcome_unknown"] = True
             if deny is not None:
                 event["denied"] = True
+            if ok:
+                _collect_images(result, produced)
+            tool = tools.get(call.name)
+            tool_limit = getattr(tool, "max_result_chars", None) if tool is not None else None
+            budget_limit = model_plan.tool_result_chars
+            if isinstance(tool_limit, int) and tool_limit > 0:
+                budget_limit = min(budget_limit, tool_limit)
+            shown_output, output_file, output_chars = fit_tool_result(
+                ToolOutput(text=output), home=getattr(tools, "home", None),
+                turn_id=turn_id, call_id=call.id,
+                limit=budget_limit)
+            event["output"] = shown_output
+            if output_file:
+                event["output_file"] = output_file
+                event["output_chars"] = output_chars
             result.tool_calls.append(event)
             notify("tool", event)
-            tool_results.append(_tool_result_block(call.id, output, produced.images))
+            tool_results.append(_tool_result_block(
+                call.id, shown_output, produced.images, is_error=not ok,
+                image_policy=model_plan.image_policy,
+                supported_image_types=model_plan.supported_image_types))
         messages.append({"role": "user", "content": tool_results})
 
     # ---- guardrail 2: ran out of iterations. Everything gathered so far is
@@ -515,7 +737,10 @@ def run_loop(
     result.reply = _final_answer(client, model, system, messages, tools, max_tokens,
                                  notify, trim, max_iterations + 1, memory_chars,
                                  model_window, window_source, cache_epoch,
-                                 truncated_flags) or LIMIT_REPLY
+                                 truncated_flags, model_plan=model_plan,
+                                 current_start=protected_start,
+                                 recoveries_out=result.recoveries,
+                                 projection=projection, cancel=cancel) or LIMIT_REPLY
     result.truncated = bool(truncated_flags)
     return result
 
@@ -524,34 +749,36 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
                   max_tokens: int, notify: Observer, trim, iteration: int,
                   memory_chars: int | None = None, model_window: int | None = None,
                   window_source: str | None = None, cache_epoch: int = 1,
-                  truncated_out: list[bool] | None = None) -> str:
+                  truncated_out: list[bool] | None = None, *,
+                  model_plan: ModelPlan | None = None, current_start: int = 0,
+                  recoveries_out: list[dict] | None = None,
+                  projection: _ProjectionState | None = None,
+                  cancel: threading.Event | None = None) -> str:
     """The one tools-off call after max_iterations: its text, or "" when it
     failed or wrote none. The tool definitions are still sent, because
     Anthropic refuses a history with tool_use blocks and no tools; tool_choice
     "none" is what stops the model calling one."""
-    trim_records: list[dict] = []
-    if trim is not None:
-        trim_records = _trim_with_diff(trim, messages, iteration)
-        if trim_records:
-            cache_epoch += 1
     final_system = f"{system}\n\n{LIMIT_NOTE}"
     tool_schemas = tools.schemas()
-    ctx = _measure_context(final_system, messages, tool_schemas, memory_chars=memory_chars,
-                           model_window=model_window, window_source=window_source)
-    start_ev: dict = {"iteration": iteration, "kind": "final", "model": model, "context": ctx}
-    start_ev["cache_epoch"] = cache_epoch
-    if trim_records:
-        start_ev["trimmed"] = trim_records
-    notify("llm_start", start_ev)
+    plan = model_plan or legacy_plan("", model)
     started = time.perf_counter()
+    state = _AttemptState(limit=max_attempts(), cancel=cancel, stream_possible=False)
     try:
-        with usage_ledger.cache_epoch_scope(cache_epoch), usage_ledger.model_call("final"):
-            response = client.messages.create(
-                model=model, system=final_system, messages=messages,
-                tools=tool_schemas, tool_choice={"type": "none"}, max_tokens=max_tokens)
+        response, _fit, ctx, cache_epoch, _projection = _request_model(
+            client, model=model, system=final_system, messages=messages,
+            tools_schemas=tool_schemas, plan=plan, max_tokens=max_tokens,
+            notify=notify, state=state, iteration=iteration, kind="final",
+            trim=trim, current_start=current_start, memory_chars=memory_chars,
+            model_window=model_window, window_source=window_source,
+            cache_epoch=cache_epoch, tool_choice={"type": "none"},
+            projection=projection)
+    except (ModelRecoveryFailed, ContextWindowExceeded, BudgetExceeded, InterruptedError):
+        raise
     except Exception as exc:
         log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
         return ""
+    if recoveries_out is not None:
+        recoveries_out.extend(state.events)
     # kind "final", not "loop": the waterfall keeps it in the last loop's row
     # and the receipt counts it apart; final_answer is the flag to look for
     final_ev: dict = {"iteration": iteration, "kind": "final", "final_answer": True,
@@ -560,7 +787,8 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
                       "attempt_id": getattr(response, "_lingxi_attempt_id", None),
                       "duration_ms": int((time.perf_counter() - started) * 1000),
                       "ttft_ms": None,
-                      "context": ctx}
+                      "context": ctx, "attempts": state.attempts,
+                      "recoveries": state.events}
     final_ev["cache_epoch"] = cache_epoch
     notify("llm", final_ev)
     text = [b for b in response.content if b.type == "text"]

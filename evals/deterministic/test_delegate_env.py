@@ -35,10 +35,13 @@ def clean_policy(monkeypatch):
 # --------------------------------------------------------------- the helper
 
 
-def test_no_policy_strips_nothing(monkeypatch):
-    """Opt-in: with nothing configured, the delegate sees what it always saw."""
+def test_no_policy_strips_obvious_secrets_not_ordinary_settings(monkeypatch):
+    """Credential-shaped names are stripped even without an explicit policy."""
     monkeypatch.setenv("SOME_KEY", "value")
-    assert delegate_env()["SOME_KEY"] == "value"
+    monkeypatch.setenv("SOME_SETTING", "keep")
+    env = delegate_env()
+    assert "SOME_KEY" not in env
+    assert env["SOME_SETTING"] == "keep"
 
 
 def test_policy_set_after_import_is_honoured(monkeypatch):
@@ -104,13 +107,12 @@ def test_autorun_child_cannot_read_a_denied_var(tmp_path, monkeypatch):
 
 
 def test_control_the_child_normally_can_read_it(tmp_path, monkeypatch):
-    """The twin that makes the test above mean something. Delete the env= on
-    autorun's Popen and THIS one keeps passing while the one above fails —
-    which is exactly the signal we want."""
+    """A non-secret var still reaches the child, so the stripping above is not
+    just an empty environment."""
     from lingxi.tools import workspace
 
-    monkeypatch.setenv("MY_SECRET", "hunter2")
-    result = workspace.autorun(_child_that_reports(tmp_path, "MY_SECRET"))
+    monkeypatch.setenv("MY_PUBLIC_SETTING", "hunter2")
+    result = workspace.autorun(_child_that_reports(tmp_path, "MY_PUBLIC_SETTING"))
     assert result is not None
     assert "SAW=hunter2" in result[2]
 
