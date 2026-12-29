@@ -83,7 +83,7 @@ def _fresh(record: dict) -> dict:
     expires = out.get("expires_at")
     if isinstance(expires, str) and expires:
         try:
-            at = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+            at = datetime.fromisoformat(expires)
             if at.tzinfo is None:
                 at = at.replace(tzinfo=UTC)
             out["valid"] = at > datetime.now(UTC)
