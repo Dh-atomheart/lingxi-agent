@@ -20,6 +20,106 @@ async function saveSettings(){
 }
 function markEditing(){ editing = true; }
 
+// --- model capability, unverified confirmation and manual probes -----------
+const _modelTestsInFlight = new Set();
+
+function modelBlockedForGate(m){
+  return !!(m && (m.chat === false || m.tools === false));
+}
+function modelBlockedForMain(m){
+  return !!(m && (m.chat === false || m.tools === false || m.blocked_for_main));
+}
+function modelBlockedText(m){
+  const zh = typeof langZh === "function" && langZh();
+  if (!m) return "";
+  if (m.chat === false) return zh
+    ? "这不是聊天模型（嵌入、音频、图像等），仅可查看，不能用于主循环或闸门。"
+    : (m.blocked_reason || "This is not a chat model; it cannot run the loop or gate.");
+  if (m.tools === false) return zh
+    ? "目录标注它不支持工具调用；仅可查看，不能用于主循环或闸门。"
+    : (m.blocked_reason || "Catalog says this model does not support tool calling; display only.");
+  if (m.blocked_for_main) return zh
+    ? "需要 OpenAI Responses API；当前 Chat Completions 适配器不能为 gpt-5.6 发送工具调用。"
+    : (m.blocked_reason || "This model cannot run the main loop on Chat Completions.");
+  return "";
+}
+function modelHasPassedProbe(m){
+  return !!(m && m.probe && m.probe.ok === true);
+}
+function modelAckKey(provider, model){
+  return "lingxi-unverified-ack:" + provider + ":" + model;
+}
+function modelAckGet(provider, model){
+  try { return localStorage.getItem(modelAckKey(provider, model)) === "1"; }
+  catch(e){ return false; }
+}
+function modelAckSet(provider, model){
+  try { localStorage.setItem(modelAckKey(provider, model), "1"); } catch(e){ /* private mode */ }
+}
+function modelAckClear(provider, model){
+  try { localStorage.removeItem(modelAckKey(provider, model)); } catch(e){ /* private mode */ }
+}
+function modelNeedsUnverifiedAck(provider, model, entry){
+  if (modelBlockedForMain(entry) || modelHasPassedProbe(entry)) return false;
+  return !modelAckGet(provider, model);
+}
+function modelEntryFor(provider, model){
+  if (modelCatalog && modelCatalog.provider === provider && Array.isArray(modelCatalog.models)){
+    const hit = modelCatalog.models.find(m => m.id === model);
+    if (hit) return hit;
+  }
+  if (typeof _modalModels !== "undefined" && Array.isArray(_modalModels)
+      && typeof _modalModelsProvider !== "undefined" && _modalModelsProvider === provider){
+    const hit = _modalModels.find(m => m.id === model);
+    if (hit) return hit;
+  }
+  const pinned = (typeof D !== "undefined" && D && D.settings && D.settings.pinned) || [];
+  return pinned.find(p => p.provider === provider && p.model === model) || null;
+}
+function confirmMainModelSelection(provider, model){
+  const zh = typeof langZh === "function" && langZh();
+  const entry = modelEntryFor(provider, model) || {id: model};
+  if (modelBlockedForMain(entry)){
+    const text = modelBlockedText(entry);
+    if (typeof toastMsg === "function") toastMsg(text);
+    else if (typeof window !== "undefined" && typeof window.alert === "function") window.alert(text);
+    return false;
+  }
+  if (!modelNeedsUnverifiedAck(provider, model, entry)) return true;
+  const failed = entry.probe && entry.probe.ok === false;
+  const msg = zh
+    ? `模型 ${provider}:${model} 尚未通过真实测试${failed ? "（上次测试失败）" : ""}。\n\n可能出现不支持工具调用、已下线或参数不兼容。仍要把它设为主模型吗？`
+    : `Model ${provider}:${model} has not passed a live test${failed ? " (its last test failed)" : ""}.\n\nIt may not support tools, may be retired or incompatible. Use it as the main model anyway?`;
+  if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(msg))
+    return false;
+  modelAckSet(provider, model);
+  return true;
+}
+function modelHealthBadge(m){
+  const zh = typeof langZh === "function" && langZh();
+  if (m && m.probe && m.probe.ok === true)
+    return uiBadge(esc(zh ? "上次测试通过" : "last test passed"), "ok",
+      (zh ? "最近一次真实调用的时间：" : "Last live check: ") + (m.probe.checked_at || ""));
+  if (m && m.probe && m.probe.ok === false)
+    return uiBadge(esc(zh ? "测试失败" : "test failed"), "bad", m.probe.error || (m.probe.checked_at || ""));
+  if (modelBlockedForGate(m))
+    return uiBadge(esc(zh ? "不可用" : "unavailable"), "bad", modelBlockedText(m));
+  return uiBadge(esc(zh ? "未验证" : "untested"), "neutral",
+    zh ? "尚未通过真实测试；这是历史结果而不是保证。" : "Not live-tested; a timestamped result is history, not a guarantee.");
+}
+function modelTestButton(provider, model, entry){
+  const zh = typeof langZh === "function" && langZh();
+  if (entry && modelBlockedForMain(entry)) return "";
+  const busy = _modelTestsInFlight.has(provider + ":" + model);
+  return uiButton(esc(busy ? (zh ? "测试中…" : "testing…") : (zh ? "测试" : "test")), {
+    level: "tertiary", size: "sm",
+    onclick: busy ? "" : `testModel('${esc(provider)}','${esc(model)}')`,
+    title: zh ? "测试主循环兼容性：一次真实调用，可能计费"
+              : "Test main-loop compatibility: one real call, may cost credits",
+    attrs: busy ? 'disabled aria-busy="true"' : "",
+  });
+}
+
 // Model picker: fill the settings datalist from /api/models (the active
 // endpoint's live catalog; on OpenRouter each entry says free / tool support).
 // Lingxi's loop needs tool calling, so tool-less models are labelled as such.
@@ -70,27 +170,33 @@ function modelRow(m, st){
   const zh = typeof langZh === "function" && langZh();
   const cur = m.id === st.model, curGate = m.id === st.small_model;
   const isPinned = (st.pinned || []).some(p => p.provider === st.provider && p.model === m.id);
+  const gateBlocked = modelBlockedForGate(m);
+  const mainBlocked = modelBlockedForMain(m);
+  const blockedWhy = modelBlockedText(m);
   const price = m.free ? (zh ? "免费" : "free")
     : (m.price_out != null ? `$${m.price_in}/$${m.price_out}${zh ? " 每百万 token" : " per M"}` : "");
   const tags = [price, m.context ? Math.round(m.context/1000) + (zh ? "k 上下文" : "k ctx") : ""]
                .filter(Boolean).join(" · ");
-  return `<div class="tool" style="display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--spacing) * 1.5) var(--space-2)">
+  return `<div class="tool" style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:calc(var(--spacing) * 1.5) var(--space-2)">
     <a class="pinstar ${isPinned?"on":""}" title="${isPinned
       ? (zh ? "已置顶到「你的模型」—— 点击取消置顶" : "pinned to Your models — click to remove")
       : (zh ? "置顶到「你的模型」（会显示在对话切换器中）" : "pin to Your models (shows in chat switcher)")}"
-       onclick="pinModel('${esc(st.provider)}','${esc(m.id)}','${isPinned?"unpin":"pin"}')">${isPinned?"★":"☆"}</a>
+       ${mainBlocked ? 'aria-disabled="true"' : `onclick="pinModel('${esc(st.provider)}','${esc(m.id)}','${isPinned?"unpin":"pin"}')"`}>${isPinned?"★":"☆"}</a>
     <code style="flex:1;word-break:break-all">${esc(m.id)}</code>
     <span class="meta" style="margin:0;white-space:nowrap">${esc(tags)}</span>
+    ${modelHealthBadge(m)}
     ${m.reasoning ? uiBadge(zh ? "推理" : "reasoning", "neutral", zh
         ? "回答前会先思考：适合主循环，但不适合闸门有限的小额 token 预算"
         : "thinks out loud before answering: fine for the loop, a poor fit for the gate's tiny token budget") : ""}
-    ${curGate ? uiBadge(zh ? "闸门" : "gate", "ok")
+    ${gateBlocked ? `<span class="meta" style="margin:0" title="${esc(blockedWhy)}">${esc(zh ? "不可用" : "unavailable")}</span>`
+      : curGate ? uiBadge(zh ? "闸门" : "gate", "ok")
               : uiButton(zh ? "闸门" : "gate", {level: "tertiary", size: "sm", onclick: "switchModel(this.dataset.id,true)",
                                   title: zh ? "用作闸门/摘要模型" : "use as the gate/summary model", attrs: `data-id="${esc(m.id)}"`})}
     ${cur ? uiBadge(zh ? "当前" : "current", "ok")
-          : (m.tools === false ? `<span class="meta" style="margin:0" title="${zh ? "主循环需要工具调用" : "the loop needs tool calling"}">${zh ? "仅对话" : "chat-only"}</span>`
+          : (mainBlocked ? `<span class="meta" style="margin:0" title="${esc(blockedWhy)}">${esc(zh ? "仅展示" : "view only")}</span>`
                                : uiButton(zh ? "使用" : "use", {level: "primary", size: "sm", onclick: "switchModel(this.dataset.id)",
                                                   attrs: `data-id="${esc(m.id)}"`}))}
+    ${modelTestButton(st.provider, m.id, m)}
   </div>`;
 }
 
@@ -182,6 +288,12 @@ async function switchModel(id, asGate){
   const zh = typeof langZh === "function" && langZh();
   const st = (D && D.settings) || {};
   const msg = document.getElementById("free-switch-msg");
+  const entry = modelEntryFor(st.provider, id) || {id};
+  if (asGate ? modelBlockedForGate(entry) : modelBlockedForMain(entry)){
+    if (msg) msg.textContent = (zh ? "不可用：" : "Unavailable: ") + modelBlockedText(entry);
+    return;
+  }
+  if (!asGate && !confirmMainModelSelection(st.provider, id)) return;
   if (msg) msg.textContent = zh ? "正在切换…" : "switching…";
   const payload = {provider: st.provider,
     model: asGate ? st.model : id, small_model: asGate ? id : st.small_model};
@@ -205,11 +317,14 @@ function yourModelsCard(st){
     <div class="pinrow ${(p.provider===st.provider && p.model===st.model)?"on":""}">
       <span class="mm-prov">${esc(p.provider)}</span>
       <code style="flex:1;word-break:break-all">${esc(p.model)}</code>
+      ${modelHealthBadge(p)}
+      ${modelBlockedForMain(p) ? `<span class="meta" style="margin:0" title="${esc(modelBlockedText(p))}">${esc(zh ? "仅展示" : "view only")}</span>` : ""}
       ${p.default ? uiBadge(zh ? "默认" : "default", "value", zh ? "该供应商的默认模型" : "this provider's default model")
-                  : uiButton(zh ? "设为默认" : "make default", {level: "tertiary", size: "sm",
+                  : modelBlockedForMain(p) ? "" : uiButton(zh ? "设为默认" : "make default", {level: "tertiary", size: "sm",
                       onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','default')`, title: zh ? `设为 ${p.provider} 的默认模型` : `make this ${p.provider}'s default`})}
       ${uiButton(zh ? "移除" : "remove", {level: "tertiary", size: "sm", danger: true,
           onclick: `pinModel('${esc(p.provider)}','${esc(p.model)}','unpin')`, title: zh ? "从你的列表中移除" : "remove from your list"})}
+      ${modelTestButton(p.provider, p.model, p)}
     </div>`).join("") || `<div class="meta">${zh ? "还没有置顶模型 —— 在下方添加一个。" : "No models pinned yet — add one below."}</div>`;
   // The add row is self-contained: pick any provider + type/choose a model id,
   // then Add. Works even for providers with no live catalog. The datalist
@@ -248,7 +363,10 @@ async function loadAddModels(provider, background = false){
   sel.innerHTML = `<option value="">${zh ? "选择一个模型…" : "choose a model…"}</option>` + ms.map(m => {
     const meta = [m.free ? (zh ? "免费" : "free") : (m.price_out != null ? `$${m.price_in}/$${m.price_out}` : ""),
                   m.context ? Math.round(m.context/1000) + "k" : ""].filter(Boolean).join(" · ");
-    return `<option value="${esc(m.id)}">${esc(m.id)}${meta ? "  ("+esc(meta)+")" : ""}</option>`;
+    const blocked = modelBlockedForGate(m);
+    const note = blocked ? (zh ? " — 不可用" : " — unavailable")
+      : (!modelHasPassedProbe(m) ? (zh ? " — 未验证" : " — untested") : "");
+    return `<option value="${esc(m.id)}"${blocked ? " disabled" : ""}>${esc(m.id)}${meta ? "  ("+esc(meta)+")" : ""}${esc(note)}</option>`;
   }).join("");
   if (msg) msg.innerHTML = data.listed
     ? (zh
@@ -273,6 +391,52 @@ async function addPinnedModel(){
 async function pinModel(provider, model, action){
   const r = await postJSON("/api/pin", {provider, model, action});
   if (!r.error){ editing = false; await refresh(); }
+}
+
+function applyModelProbe(provider, model, probe){
+  if (modelCatalog && modelCatalog.provider === provider && Array.isArray(modelCatalog.models)){
+    const hit = modelCatalog.models.find(m => m.id === model);
+    if (hit) hit.probe = probe;
+  }
+  if (typeof _modalModels !== "undefined" && Array.isArray(_modalModels)
+      && typeof _modalModelsProvider !== "undefined" && _modalModelsProvider === provider){
+    const hit = _modalModels.find(m => m.id === model);
+    if (hit) hit.probe = probe;
+  }
+  const pinned = (typeof D !== "undefined" && D && D.settings && D.settings.pinned) || [];
+  for (const row of pinned){
+    if (row.provider === provider && row.model === model) row.probe = probe;
+  }
+  if (probe && probe.ok === false) modelAckClear(provider, model);
+}
+
+async function testModel(provider, model){
+  const zh = typeof langZh === "function" && langZh();
+  const key = provider + ":" + model;
+  if (_modelTestsInFlight.has(key)) return null;
+  _modelTestsInFlight.add(key);
+  let result;
+  try {
+    result = await postJSON("/api/models/test", {provider, model});
+    if (result && result.probe){
+      applyModelProbe(provider, model, result.probe);
+      if (typeof toastMsg === "function")
+        toastMsg(result.ok === true
+          ? (zh ? "测试通过" : "Test passed")
+          : ((zh ? "测试失败：" : "Test failed: ") + (result.error || result.probe.error || "")));
+    } else if (result && result.error && typeof toastMsg === "function"){
+      toastMsg(result.error);
+    }
+  } catch(e){
+    if (typeof toastMsg === "function") toastMsg((zh ? "测试失败：" : "Test failed: ") + ((e && e.message) || e));
+  } finally {
+    _modelTestsInFlight.delete(key);
+  }
+  if (typeof renderCatalog === "function" && modelCatalog) renderCatalog();
+  if (typeof refresh === "function"){
+    try { await refresh(); } catch(e){ /* the status is already in local state */ }
+  }
+  return result;
 }
 
 // --- Models page: a grid of provider cards (logo, name, status dot, actions)
@@ -461,6 +625,7 @@ async function loadModalModels(provider){
 
 // Shared model list for the currently open modal.
 let _modalModels = [];
+let _modalModelsProvider = "";
 let _activeModelPicker = null;
 let _outsidePickerListener = false;
 
@@ -489,6 +654,7 @@ function renderModelPicker(id, label, value){
 
 function setupModelPickers(models, provider){
   _modalModels = Array.isArray(models) ? models : [];
+  _modalModelsProvider = provider || "";
   ["pm-model", "pm-small-model"].forEach(id => {
     const input = document.getElementById(id);
     if (!input) return;
@@ -498,14 +664,15 @@ function setupModelPickers(models, provider){
       itemsBox.dataset.modelPickerBound = "true";
       itemsBox.addEventListener("click", e => {
         const item = e.target.closest(".model-picker-item");
-        if (!item) return;
+        if (!item || item.classList.contains("disabled") || item.getAttribute("aria-disabled") === "true") return;
         e.stopPropagation();
         selectModelPicker(id, item.dataset.model || "");
       });
       search?.addEventListener("keydown", e => {
         if (e.key !== "Enter") return;
         const query = search.value.toLowerCase();
-        const first = _modalModels.find(m => (m.id || "").toLowerCase().includes(query));
+        const first = _modalModels.find(m => (m.id || "").toLowerCase().includes(query)
+          && !(id === "pm-model" ? modelBlockedForMain(m) : modelBlockedForGate(m)));
         if (!first) return;
         e.preventDefault();
         selectModelPicker(id, first.id || "");
@@ -571,7 +738,12 @@ function renderModelPickerItems(id, query){
   const metaBox = document.getElementById(id + "-meta");
   if (!itemsBox) return;
   const filtered = _modalModels.filter(m => (m.id || "").toLowerCase().includes(query));
-  itemsBox.innerHTML = filtered.map((m, index) => `<div class="model-picker-item${index === 0 ? " active" : ""}" role="option" data-model="${escAttr(m.id)}">${esc(m.id)}</div>`).join("");
+  itemsBox.innerHTML = filtered.map((m, index) => {
+    const blocked = id === "pm-model" ? modelBlockedForMain(m) : modelBlockedForGate(m);
+    const note = blocked ? (zh ? "不可用" : "unavailable")
+      : (!modelHasPassedProbe(m) ? (zh ? "未验证" : "untested") : "");
+    return `<div class="model-picker-item${index === 0 ? " active" : ""}${blocked ? " disabled" : ""}" role="option" aria-disabled="${blocked}" data-model="${escAttr(m.id)}">${esc(m.id)} <span class="meta">${esc(note)}</span></div>`;
+  }).join("");
   if (metaBox){
     if (_modalModels.length === 0) metaBox.textContent = zh ? "未加载模型 —— 仍可手动输入模型 ID。" : "No models loaded — you can still type any model id.";
     else if (filtered.length === 0) metaBox.textContent = zh ? `没有匹配“${query}”的模型。` : `No models match "${query}".`;
@@ -580,6 +752,13 @@ function renderModelPickerItems(id, query){
 }
 
 function selectModelPicker(id, value){
+  const picked = _modalModels.find(m => m.id === value);
+  if (picked && (id === "pm-model" ? modelBlockedForMain(picked) : modelBlockedForGate(picked))){
+    const zh = typeof langZh === "function" && langZh();
+    const meta = document.getElementById(id + "-meta");
+    if (meta) meta.textContent = modelBlockedText(picked);
+    return;
+  }
   const input = document.getElementById(id);
   if (input){
     input.value = value;
@@ -640,6 +819,7 @@ async function saveProviderModal(provider){
   if (provider === st.provider){
     payload.model = document.getElementById("pm-model")?.value ?? "";
     payload.small_model = document.getElementById("pm-small-model")?.value ?? "";
+    if (payload.model !== st.model && !confirmMainModelSelection(provider, payload.model)) return;
   }
   await submitProviderModal(provider, payload, "pm-save");
 }
@@ -647,5 +827,11 @@ async function saveProviderModal(provider){
 // "Set as current": apply_provider switches provider and picks its default
 // models when none are passed (keeps the key field if one was just typed).
 async function makeCurrentProvider(provider){
+  const st = (D && D.settings) || {};
+  if (provider !== st.provider){
+    const first = ((st.pinned || []).find(p => p.provider === provider && p.default)
+      || (st.pinned || []).find(p => p.provider === provider));
+    if (first && !confirmMainModelSelection(provider, first.model)) return;
+  }
   await submitProviderModal(provider, modalKeyPayload(provider), "pm-make-current");
 }

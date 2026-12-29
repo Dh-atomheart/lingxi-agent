@@ -300,6 +300,7 @@ NETWORK_CALLERS = {
     ("models.js", "toggleProvider"): "user",
     ("models.js", "loadModalModels"): "user",
     ("models.js", "submitProviderModal"): "user",
+    ("models.js", "testModel"): "user",       # explicit click: one paid real call
     ("render.js", "sendChat"): "user",
     # daemon durable runs: explicit user send/cancel plus reading that run's
     # persisted events. Never timer-driven and never tagged as background.

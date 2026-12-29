@@ -40,6 +40,13 @@ OpenCode Go work the same way. You can also paste a key in the dashboard
 later. Either way the key stays in a `.env` on your machine and is never sent
 to the browser.
 
+If you have both OpenCode keys, use **OpenCode Go** for the main loop: its
+standard models are the recommended route, while Zen's free models are a
+rate-limited fallback. The Models page marks known non-chat or tool-less
+models as view-only, labels untested models as unverified, and offers a
+**Test** button. That button makes one real, minimal call and records a
+timestamped result; opening the page or saving settings does not call a model.
+
 Lingxi reads a model key from three places, and the first one that has it wins:
 environment variables set before Lingxi starts, the `.env` in the folder you run
 Lingxi from (or the nearest folder above it), and `~/.lingxi-agent/.env`. A key you paste

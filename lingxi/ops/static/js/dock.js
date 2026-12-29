@@ -185,7 +185,7 @@ function toggleModelMenu(ev){
   const disabled = st.disabled_providers || [];
   const pinned = (st.pinned || []).filter(p => !disabled.includes(p.provider));
   const items = pinned.length ? pinned.map(p =>
-    uiMenuItem(`<code>${esc(p.model)}</code>${p.default ? " " + uiBadge(zh ? "默认" : "default", "value") : ""}`,
+    uiMenuItem(`<code>${esc(p.model)}</code>${p.default ? " " + uiBadge(zh ? "默认" : "default", "value") : ""}${typeof modelHealthBadge === "function" ? " " + modelHealthBadge(p) : ""}`,
       {sub: `<span data-i18n-skip>${esc(p.provider)}</span>`, on: p.provider === st.provider && p.model === st.model,
        onclick: `switchTo('${esc(p.provider)}','${esc(p.model)}')`})
   ).join("") : `<div class="menu-empty">${zh ? "还没有固定模型。" : "No models pinned yet."}</div>`;
@@ -203,6 +203,8 @@ async function switchTo(provider, model){
   const chip = document.getElementById("modelchip");
   const name = chip && chip.querySelector(".mc-name");
   closeModelMenu();
+  if (typeof confirmMainModelSelection === "function"
+      && !confirmMainModelSelection(provider, model)) return;
   if (name) name.textContent = zh ? "切换中…" : "switching…";
   await postJSON("/api/providers", {provider, model,
     small_model: provider === st.provider ? st.small_model : ""});

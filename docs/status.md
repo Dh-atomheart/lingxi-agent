@@ -19,7 +19,7 @@ a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
-**2078 deterministic evals are collected, and none of them needs an API key or
+**2121 deterministic evals are collected, and none of them needs an API key or
 a network.** The suite passes on Linux and on Windows; the pass/skip split
 differs by a couple of tests per platform, because a few dozen evals skip
 themselves when the key, the optional extra or the platform binary they
@@ -66,15 +66,24 @@ publication, so they are recorded here until each one has an issue.
 
 | What | Where |
 |---|---|
-| The model picker offers OpenAI models that 404 on use | provider registry |
-| GPT-5.6 tool calls fail on Chat Completions | `lingxi/loop/models.py` |
-| OpenCode Zen fails with a rate-limit error | provider registry |
 | Google Calendar sign-in has no bundled OAuth client, so `lingxi connect google` needs your own `~/.lingxi-agent/credentials.json` | `lingxi/tools/calendar.py` |
 
-**Providers are the recurring theme.** Three of the items above are one
-provider or another, and there is no single place that says which providers
-are known-good today. Until there is, treat the model picker as a list of
-things that *might* work.
+## Provider caveats
+
+Model ids age and providers limit free tiers. The picker now distinguishes
+known-incompatible from unknown: catalog-declared non-chat or `tools:false`
+entries and OpenAI `gpt-5.6*` on Chat Completions are shown but cannot be
+selected for the loop; unknown entries are labelled unverified and ask once
+before becoming the main model. A **Test** button makes one minimal manual
+call and records a timestamp; it never runs on page load or save, and its
+record is history, not a guarantee. There is no automatic live provider smoke
+in CI, so providers other than the one you actually tested stay unverified.
+
+OpenCode Go is the recommended OpenCode route; Zen's free models remain
+rate-limited. Failures are reported honestly without automatic model/provider
+switching. On 2026-12-29 a single manual probe of `opencode_go` /
+`deepseek-v4.1-flash` passed; Anthropic, OpenAI, DeepSeek and the other
+providers were verified only by offline contract tests here.
 
 ## What is deliberately not built
 
@@ -86,8 +95,9 @@ Additionally, and worth stating because people ask:
 - **The judge evals are not in CI.** `make gate` runs deterministic evals at
   100% plus a judge threshold, and CI runs only the first half. The judge tier
   needs an API key, which CI does not have.
-- **No provider smoke check.** Nothing verifies that a model in the picker
-  resolves, which is why the picker can offer a model that 404s.
+- **No automatic provider smoke check in CI.** The Models page has a manual
+  one-call Test button and records its result; nothing spends live provider
+  quota on page load, save, or every CI run.
 - **No hosted deployment here.** A long-lived, one-container-per-person
   deployment of this loop exists, but it lives in a separate private checkout;
   nothing in this repository imports it or ships it.

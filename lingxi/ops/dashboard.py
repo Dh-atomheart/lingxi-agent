@@ -1779,6 +1779,18 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             graph_stream(payload, emit)
             return
+        if self.path == "/api/models/test":
+            from lingxi.ops import model_health
+
+            try:
+                payload = json.loads(self.rfile.read(length) or "{}")
+            except (UnicodeDecodeError, ValueError):
+                self._send_json_status(400, {"ok": False, "error": "bad_request",
+                                             "message": "Expected a JSON object body"})
+                return
+            status, out = model_health.handle_probe(payload)
+            self._send_json_status(status, out)
+            return
         routes = {"/api/chat": None, "/api/memory": memory_action, "/api/settings": apply_settings,
                   "/api/query": run_query, "/api/session": session_action, "/api/pin": pin_action,
                   "/api/connections": None, "/api/connections/test": None,

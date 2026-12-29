@@ -63,11 +63,35 @@ logo on disk, a price, no two providers sharing a key variable, and a
 regional endpoint that carries its own env var rather than leaking through
 the global one.
 
-A row that turns on one of the seven opt-in fields (see the header of
+A row that turns on one of the opt-in fields (see the header of
 `lingxi/providers.toml`) is the exception. Adding the hosted `lingxi-platform`
 row edited `test_providers.py` and `test_integrations.py`, and added
 `test_platform_provider.py` to exercise the fields those two files don't
 cover.
+
+## Model capabilities and manual probes
+
+Model selection is not a promise that every listed id can drive the loop.
+`lingxi/loop/model_capabilities.py` classifies an entry from the strongest
+evidence available: provider catalog metadata first, then static facts such as
+non-chat ids and OpenAI `gpt-5.6*` needing the Responses API. Anything it does
+not know stays `unknown`, is shown with an "unverified" label, and asks once
+before becoming the main model. Known non-chat or `tools:false` entries stay
+visible but are view-only.
+
+`providers.toml` rows can set `claims_families = false` when their default ids
+must not claim another vendor's model family. A reseller such as the OpenCode
+rows also sets `serves_other_families = true`, so a user's explicit
+`deepseek-*` id for OpenCode is kept instead of being mistaken for a leftover
+from the real DeepSeek provider. Family ownership is unique and independent of
+table order.
+
+The Models page's **Test** button posts to `/api/models/test` and makes one
+minimal non-streaming call with a tool declaration. It never runs on page load
+or save. The result lands in `<home>/model-health.json` as a timestamped
+history (ok, checked_at, duration_ms, error, http_status) with no prompts,
+replies, headers or keys. It is evidence of that one check, not a guarantee;
+users with no live key can still see "unverified" accurately.
 
 ## Why TOML rather than a Python package
 
@@ -83,11 +107,13 @@ beside the row they explain, which is where they were and where they belong.
 `Provider` and `ProviderEndpoint` were the same frozen dataclasses, built with
 the same fields, when this file replaced the hand-written list: the registry
 it produced was diffed field by field against that list before the old code
-was deleted, and it matched. `Provider` has since gained seven opt-in
+was deleted, and it matched. `Provider` has since gained opt-in
 fields — `label`, `hidden_unless_env`, `claims_families`,
 `catalog_from_base_url`, `model_env`, `small_model_env`,
-`scoped_credentials` — each one defaulting to what every other row already
-does, and used only by the hosted `lingxi-platform` row.
+`scoped_credentials`, and `serves_other_families` — each one defaulting to what
+every other row already does. Most are used only by the hosted
+`lingxi-platform` row; `serves_other_families` is for resellers such as
+OpenCode.
 
 A provider that speaks neither wire format still needs code, and still needs a
 proposal. This lowers the cost of the common case; it does not remove the
