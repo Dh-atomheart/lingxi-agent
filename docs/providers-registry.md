@@ -172,4 +172,9 @@ metadata) reports none/implicit/explicit/unknown separately; explicit cache is
 only proposed when the provider's data policy permits cache storage. A stable
 session-scoped draft key is offered for a real conversation id, never a new
 random key per process. These are capability facts and plans, not a claim that
-every request carries cache markers yet.
+every request carries cache markers. Where the provider is Anthropic and the
+data policy allows explicit caching, the runtime currently adds one ephemeral
+`cache_control` breakpoint to the last tool declaration. It deliberately does
+not mark the system prompt or message tail yet: today those contain a minute
+clock and per-turn memory, so a marker would pay for a cache write that cannot
+be reused. Stable context epochs remain follow-up work.

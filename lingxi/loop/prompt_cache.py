@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from typing import Any
 
 from lingxi.loop import data_policy
 
@@ -52,3 +53,26 @@ def plan_for(provider_name: str, *, session_id: str = "", requested: str = "auto
         return CachePlan("implicit", key=session_key(session_id) or None,
                          reason="provider controls automatic prefix caching")
     return CachePlan("unknown", reason="provider cache behaviour is not verified")
+
+
+def apply_anthropic_hints(request: dict[str, Any], provider_name: str) -> dict[str, Any]:
+    """Place one cache breakpoint on the last tool, the stable prefix we know.
+
+    The current system prompt still contains a minute clock and per-turn
+    memory, so marking the whole system/message tail would pay a cache write
+    for a prefix that is about to change.  Tool declarations are the one
+    stable block today.  The input dict is not mutated; adapters may still
+    send their own explicit markers later when context epochs exist.
+    """
+    plan = plan_for(provider_name)
+    if plan.mode != "explicit" or "tools" not in plan.targets:
+        return request
+    tools = request.get("tools")
+    if not isinstance(tools, list) or not tools:
+        return request
+    last = tools[-1]
+    if not isinstance(last, dict) or "cache_control" in last:
+        return request
+    copied = dict(last)
+    copied["cache_control"] = {"type": "ephemeral"}
+    return {**request, "tools": [*tools[:-1], copied]}

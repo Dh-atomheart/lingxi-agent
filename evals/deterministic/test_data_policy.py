@@ -27,9 +27,9 @@ def test_policy_accepts_only_explicit_evidence():
 
 
 def test_unknown_builtin_provider_blocks_automatic_policy(monkeypatch):
-    assert data_policy.policy_for("anthropic").source == ""
-    assert data_policy.may_cache_explicitly("anthropic") is False
-    assert data_policy.may_auto_fallback("anthropic") is False
+    assert data_policy.policy_for("openai").source == ""
+    assert data_policy.may_cache_explicitly("openai") is False
+    assert data_policy.may_auto_fallback("openai") is False
 
 
 def test_curated_policy_fields_can_enable_real_capabilities(monkeypatch):
