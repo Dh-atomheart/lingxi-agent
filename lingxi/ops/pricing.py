@@ -37,10 +37,26 @@ from pathlib import Path
 from typing import Any
 
 from lingxi.loop.models import REGISTRY
+from lingxi.loop.usage import usage_problems
 
 # Rough $/million tokens (in, out) for a provider-level estimate. Per-model
 # tables below win; a live catalog wins over both.
 PRICING = {name: tuple(row["price"]) for name, row in REGISTRY.items()}
+
+# A table observation is not a promise about a future invoice.  Keep the
+# snapshot id with every computed quote so a report can say which rates it
+# used; provider-reported amounts stay separate facts on the row.
+BUNDLED_PRICE_BOOK = "lingxi-list-2026-12-22"
+PRICE_BOOK_SOURCE = "bundled vendor list prices, observed 2026-12-22"
+
+# These published prices are explicitly standard/short-context rates.  Above
+# the stated threshold we do not know the bill, so a quote becomes unknown
+# instead of multiplying the wrong standard rate.
+_STANDARD_RATE_MAX_INPUT = {
+    "gemini-3.1-pro-preview": 200_000,
+    "grok-4.5": 200_000,
+    "grok-4.3": 200_000,
+}
 
 
 @dataclass(frozen=True)
@@ -55,6 +71,7 @@ class ModelRate:
     multipliers: tuple = ()
     context_window: int | None = None
     source: str = "table"
+    price_book: str = BUNDLED_PRICE_BOOK
 
 
 # Per-model list prices in USD per million tokens. Fact-checked 2026-12-22
@@ -237,13 +254,20 @@ def remember_price(model: str, price_in: float, price_out: float, *,
                    cache_write_long: float | None = None,
                    multipliers: list | tuple | None = None,
                    context_window: int | None = None,
-                   source: str = "catalog") -> None:
+                   source: str = "catalog", price_book: str | None = None) -> None:
     """Record exact per-model rates learned from a live catalog fetch.
 
     Process-lifetime only: the ledger stores tokens (and provider-reported
     billing facts), so a restart simply refreshes from the catalog again.
     """
     key = (provider or "*", model)
+    supplied = [price_in, price_out, cache_read, cache_write, cache_write_1h,
+                cache_write_long]
+    if any(value is not None and (not isinstance(value, int | float)
+                                  or isinstance(value, bool)
+                                  or not math.isfinite(float(value)) or value < 0)
+           for value in supplied):
+        raise ValueError("catalog price must be a finite non-negative number")
     old = _rate_cache.get(key)
     long_rate = cache_write_long if cache_write_long is not None else cache_write_1h
     _rate_cache[key] = ModelRate(
@@ -254,6 +278,8 @@ def remember_price(model: str, price_in: float, price_out: float, *,
         multipliers=tuple(multipliers) if multipliers is not None else (old.multipliers if old else ()),
         context_window=context_window if context_window is not None else (old.context_window if old else None),
         source=source,
+        price_book=price_book or (
+            "live-model-catalog" if source == "catalog" else BUNDLED_PRICE_BOOK),
     )
 
 
@@ -286,7 +312,8 @@ def rate_for(provider: str, model: str) -> ModelRate:
     if model.endswith(":free"):
         return ModelRate(input=0.0, output=0.0, cache_read=0.0,
                          cache_write=0.0, cache_write_long=0.0,
-                         context_window=MODEL_CONTEXT.get(model), source="free")
+                         context_window=MODEL_CONTEXT.get(model), source="free",
+                         price_book="free-model-id")
     live = _rate_cache.get((provider, model))
     if live is not None and live.source != "context-only":
         return live
@@ -303,7 +330,7 @@ def rate_for(provider: str, model: str) -> ModelRate:
     pin, pout = PRICING.get(provider, (3.0, 15.0))
     return _with_static_multipliers(provider, model, ModelRate(
         input=pin, output=pout, context_window=MODEL_CONTEXT.get(model),
-        source="provider-fallback"))
+        source="provider-fallback", price_book="unpriced"))
 
 
 def price_for(provider: str, model: str) -> tuple[float, float]:
@@ -411,6 +438,81 @@ def _computed_list_cost(provider: str, model: str, usage: dict, ts: Any = None) 
     return round(cost, 8)
 
 
+def cost_quote(provider: str, model: str, usage: dict, ts: Any = None, *,
+               facts: dict | None = None) -> dict | None:
+    """An auditable list-price quote, or None when one input is unknown.
+
+    Unlike the historical display estimate this never fills a missing cache
+    price with the input price, never uses the provider-wide rough fallback,
+    and refuses a standard rate after a context threshold whose higher tier
+    is not in the book.  Callers must keep "no quote" separate from a zero.
+    """
+    if not isinstance(usage, dict) or usage_problems(usage):
+        return None
+    rate = rate_for(provider, model)
+    if rate.source == "provider-fallback":
+        return None
+    total_in = _count(usage.get("in"))
+    max_input = _STANDARD_RATE_MAX_INPUT.get(model)
+    if max_input is not None and total_in > max_input:
+        return None
+    facts = facts if isinstance(facts, dict) else {}
+    if facts.get("batch") or facts.get("service_tier") not in (None, "", "standard", "default"):
+        return None
+    read = _count(usage.get("cache_read"))
+    write = _count(usage.get("cache_write"))
+    long = _count(usage.get("cache_write_1h"))
+    if read and rate.cache_read is None:
+        return None
+    if write and rate.cache_write is None:
+        return None
+    if long and rate.cache_write_long is None:
+        return None
+    factor = _multiplier(rate.multipliers, ts)
+    pin, pout = rate.input * factor, rate.output * factor
+    read_price = (rate.cache_read if rate.cache_read is not None else pin) * factor
+    write_price = (rate.cache_write if rate.cache_write is not None else pin) * factor
+    long_price = ((rate.cache_write_long if rate.cache_write_long is not None
+                   else rate.cache_write if rate.cache_write is not None else pin) * factor)
+    read = min(read, total_in)
+    write = min(write, max(total_in - read, 0))
+    long = min(long, write)
+    short = write - long
+    uncached = max(total_in - read - write, 0)
+    out = _count(usage.get("out"))
+    parts = {
+        "input": uncached * pin / 1_000_000,
+        "cache_read": read * read_price / 1_000_000,
+        "cache_write_short": short * write_price / 1_000_000,
+        "cache_write_long": long * long_price / 1_000_000,
+        "output": out * pout / 1_000_000,
+    }
+    total = round(sum(parts.values()), 8)
+    return {
+        "amount": total,
+        "currency": "USD",
+        "breakdown": {k: round(v, 10) for k, v in parts.items()},
+        "price_book": rate.price_book,
+        "source": rate.source,
+        "rate_source": rate.source,
+        "context_factor": factor,
+    }
+
+
+def list_cost_strict(provider: str, model: str, usage: dict, ts: Any = None, *,
+                     facts: dict | None = None) -> float | None:
+    """Strict limit-cost quote; None means unknown, never zero.
+
+    A provider's own reported list amount is a fact and remains usable even
+    when our price book cannot reproduce it.
+    """
+    reported = _number(usage.get("list_cost")) if isinstance(usage, dict) else None
+    if reported is not None:
+        return round(reported, 8)
+    quote = cost_quote(provider, model, usage, ts, facts=facts)
+    return quote["amount"] if quote is not None else None
+
+
 def list_cost(provider: str, model: str, usage: dict, ts: Any = None) -> float:
     """The list-price cost: provider-reported list cost when present, else the
     cache-aware estimate from canonical usage."""
@@ -455,7 +557,27 @@ def row_cost_details(row: dict) -> dict:
         if row.get(key) is not None:
             usage[key] = row.get(key)
     stored_list = _number(row.get("list_cost_usd"))
-    listed = stored_list if stored_list is not None else _computed_list_cost(provider, model, usage, row.get("ts"))
+    quote = None
+    if row.get("ledger") == "attempts":
+        # New rows use the strict quote: absence is unknown, never a guess
+        # from another model in the same provider.
+        if stored_list is not None:
+            listed = stored_list
+        else:
+            quote = cost_quote(provider, model, usage, row.get("ts"))
+            listed = quote["amount"] if quote is not None else None
+        source_of_amount = ("provider_reported" if stored_list is not None else
+                            (quote["source"] if quote is not None else "unknown"))
+        book = quote["price_book"] if quote is not None else (
+            "provider" if stored_list is not None else "")
+    else:
+        # Legacy rows predate the strict contract. Keep their existing view
+        # so an old dashboard does not turn historical estimates into holes.
+        listed = (stored_list if stored_list is not None
+                  else _computed_list_cost(provider, model, usage, row.get("ts")))
+        source_of_amount = ("provider_reported" if stored_list is not None
+                            else "legacy_estimate")
+        book = "legacy"
     billed = _number(row.get("cost_usd"))
     allowance = _number(row.get("allowance_usd"))
     source = str(row.get("billing_source") or "")
@@ -467,7 +589,10 @@ def row_cost_details(row: dict) -> dict:
         effective = listed
     return {"list": listed, "billed": billed, "allowance": allowance,
             "effective": effective, "billing_source": source,
-            "list_reported": stored_list is not None}
+            "list_reported": stored_list is not None,
+            "list_source": source_of_amount, "price_book": book,
+            "coverage": ("provider_reported" if stored_list is not None else
+                         "estimated" if listed is not None else "unknown")}
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -528,6 +653,7 @@ def summarize_rows(rows: list[dict]) -> dict:
     cache_calls = 0
     list_sum = billed_sum = allowance_sum = effective_sum = 0.0
     billed_calls = allowance_calls = 0
+    priced_calls = unpriced_calls = 0
     by_day: dict[str, dict] = {}
     by_provider: dict[str, dict] = {}
 
@@ -536,7 +662,8 @@ def summarize_rows(rows: list[dict]) -> dict:
         if b is None:
             b = {**(extra or {"key": key}), "calls": 0, "in": 0, "out": 0,
                  "cache_read": 0, "cache_write": 0, "reasoning": 0,
-                 "cost": 0.0, "billed": 0.0, "allowance": 0.0, "effective": 0.0}
+                 "cost": 0.0, "billed": 0.0, "allowance": 0.0, "effective": 0.0,
+                 "priced_calls": 0, "unpriced_calls": 0}
             table[key] = b
         return b
 
@@ -559,8 +686,13 @@ def summarize_rows(rows: list[dict]) -> dict:
         details = row_cost_details(r)
         listed, billed, allowance = details["list"], details["billed"], details["allowance"]
         effective = details["effective"]
-        list_sum += listed
-        effective_sum += effective
+        if listed is None:
+            unpriced_calls += 1
+        else:
+            priced_calls += 1
+            list_sum += listed
+        if effective is not None:
+            effective_sum += effective
         if billed is not None:
             billed_sum += billed
             billed_calls += 1
@@ -577,10 +709,14 @@ def summarize_rows(rows: list[dict]) -> dict:
             b["cache_read"] += n_read
             b["cache_write"] += n_write
             b["reasoning"] += n_reason
-            b["cost"] += listed
+            if listed is None:
+                b["unpriced_calls"] += 1
+            else:
+                b["priced_calls"] += 1
+                b["cost"] += listed
             b["billed"] += billed if billed is not None else 0.0
             b["allowance"] += allowance if allowance is not None else 0.0
-            b["effective"] += effective
+            b["effective"] += effective if effective is not None else 0.0
 
     def rounded(bucket_row: dict) -> dict:
         return {**bucket_row, **{k: round(bucket_row[k], 6)
@@ -602,6 +738,8 @@ def summarize_rows(rows: list[dict]) -> dict:
         "cache_input_tokens": cache_input,
         "cache_hit_pct": hit,
         "total_cost": round(list_sum, 6),
+        "priced_calls": priced_calls,
+        "unpriced_calls": unpriced_calls,
         "total_billed": round(billed_sum, 6),
         "billed_calls": billed_calls,
         "total_allowance": round(allowance_sum, 6),

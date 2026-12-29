@@ -836,8 +836,10 @@ def spend_items(home: Path, events: list[dict], servers=()) -> list[dict]:
     for row in _ledger_rows(home):
         if row.get("turn_id") and row["turn_id"] in charged:
             continue   # the receipt's exact figure replaces this estimate
-        items.append({"ts": str(row.get("ts") or ""), "bucket": "model", "usd": _row_cost(row),
-                      "charged": False})
+        usd = _row_cost(row)
+        if usd is not None:
+            items.append({"ts": str(row.get("ts") or ""), "bucket": "model", "usd": usd,
+                          "charged": False})
     current = ""
     for ev in events:
         if ev.get("type") == "turn_start":
@@ -892,33 +894,28 @@ def by_model(home: Path) -> list[dict]:
         b = out.setdefault((provider, model), {"provider": provider, "model": model,
                                                "calls": 0, "in": 0, "out": 0,
                                                "cache_read": 0, "cache_write": 0,
-                                               "usd": 0.0})
+                                               "usd": 0.0, "unpriced_calls": 0})
         b["calls"] += 1
         b["in"] += int(row.get("in") or 0)
         b["out"] += int(row.get("out") or 0)
         b["cache_read"] += int(row.get("cache_read") or 0)
         b["cache_write"] += int(row.get("cache_write") or 0)
-        b["usd"] += _row_cost(row)
+        usd = _row_cost(row)
+        if usd is None:
+            b["unpriced_calls"] += 1
+        else:
+            b["usd"] += usd
     return sorted(({**b, "usd": round(b["usd"], 6)} for b in out.values()),
                   key=lambda r: (-r["usd"], -r["calls"], r["model"]))
 
 
 def _ledger_rows(home: Path) -> list[dict]:
-    rows = []
-    try:
-        for line in (home / "usage.jsonl").read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-    except OSError:
-        pass
-    return rows
+    from lingxi.ops.pricing import read_ledger
+
+    return read_ledger(home)
 
 
-def _row_cost(row: dict) -> float:
+def _row_cost(row: dict) -> float | None:
     return row_cost_details(row)["list"]
 
 

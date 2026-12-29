@@ -1310,7 +1310,7 @@ const VIEWS = {
     const u = d.usage || {total_cost:0};
     const hasBilled = Number(u.billed_calls) > 0;
     const hasAllowance = Number(u.allowance_calls) > 0;
-    const spendSub = hasAllowance
+    const spendBase = hasAllowance
       ? (zh ? `额度 ${money(u.total_allowance || 0)} · 实扣 ${money(u.total_billed || 0)}`
             : `allowance ${money(u.total_allowance || 0)} · billed ${money(u.total_billed || 0)}`)
       : (hasBilled
@@ -1319,6 +1319,10 @@ const VIEWS = {
         : (u.cache_hit_pct != null
           ? (zh ? `缓存命中 ${u.cache_hit_pct}% · 按标价估算` : `cache ${u.cache_hit_pct}% hit · list estimate`)
           : (zh ? "全部时间 · 按标价估算" : "all-time · list estimate")));
+    const unpriced = Number(u.unpriced_calls) || 0;
+    const spendSub = unpriced
+      ? `${spendBase}${zh ? ` · ${unpriced} 次未定价` : ` · ${unpriced} unpriced`}`
+      : spendBase;
     return `${memoryChoiceCard(d)}${uiStatBand([
         {label: zh ? "累计开销（标价）" : "spent (list)", value:money(u.total_cost), sub:spendSub, tone:"ok"},
         {label: zh ? "平均耗时" : "avg turn", value:secs(s.latency_avg)},

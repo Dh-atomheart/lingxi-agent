@@ -290,6 +290,7 @@ def spend_rows(home: Path) -> list[dict]:
             "out": int(usage.get("out") or 0),
             "attempt_id": a.get("attempt_id"),
             "call_id": a.get("call_id"),
+            "ledger": "attempts",
         }
         for key in ("cache_read", "cache_write", "cache_write_1h", "cache_write_5m",
                     "reasoning"):

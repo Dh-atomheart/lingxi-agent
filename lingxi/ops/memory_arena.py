@@ -640,22 +640,15 @@ def _ledger(home) -> tuple[int, int]:
     Both cumulative — callers take the difference across a turn. One ledger ROW
     is one API call, which is the only honest way to answer "how many round
     trips did that question take"."""
-    ledger = home / "usage.jsonl"
-    if not ledger.exists():
-        return (0, 0)
     total = calls = 0
-    for line in ledger.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-            # The ledger's keys are "in" and "out" — NOT input_tokens /
-            # output_tokens, which is what this first read, and every probe
-            # reported 0 tokens with no error at all, because `.get(name, 0)`
-            # turns a wrong field name into a plausible number. A benchmark that
-            # silently reports zero cost is worse than one that crashes.
-            total += int(row["in"]) + int(row["out"])
-            calls += 1
-        except (KeyError, ValueError, TypeError):
-            continue
+    from lingxi.ops import pricing
+
+    for row in pricing.read_ledger(home):
+        # The ledger's keys are "in" and "out" — NOT input_tokens /
+        # output_tokens.  Include managed attempt rows through the same
+        # reader: benchmarks must not silently stop counting real calls.
+        total += int(row["in"]) + int(row["out"])
+        calls += 1
     return (total, calls)
 
 

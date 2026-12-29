@@ -100,7 +100,13 @@ fact beside the estimate; it is never overwritten by a later rate-table edit.
 The endpoint policy refuses plaintext HTTP outside loopback and credentials in
 URLs; custom endpoints still work over HTTPS or a loopback proxy.
 The Spend card and tab lead with one total, "$X total · $Y charged + $Z
-estimated", and the model, treg and memory split adds up to it.
+estimated", and the model, treg and memory split adds up to known dollars.
+New managed attempts never receive a guessed model rate: an unknown model,
+missing cache-write price, inconsistent usage, or a standard rate used above
+its published context threshold yields no quote. Such calls remain visible as
+`unpriced_calls` and are excluded from the dollar sum rather than counted as
+zero. Every computed quote carries the bundled price-book id, its breakdown
+and the rate source; a provider-reported amount still wins as a separate fact.
 
 ## Tracing is always on
 

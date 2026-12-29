@@ -23,13 +23,12 @@ race.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from lingxi.config import load_settings
 from lingxi.ops import compare_history, scoring
 from lingxi.ops import judge as judge_mod
-from lingxi.ops.pricing import cutoff_for, price_for
+from lingxi.ops.pricing import cutoff_for, price_for, read_ledger
 
 
 def compare_stream(message: str, specs: list, emit, judge: bool = False,
@@ -117,14 +116,9 @@ def compare_stream(message: str, specs: list, emit, judge: bool = False,
             result = app.respond(message, source="compare", observer=obs)
             ms = int((time.perf_counter() - t0) * 1000)
             tin = tout = 0
-            ledger = home / "usage.jsonl"
-            if ledger.exists():
-                for line in ledger.read_text(encoding="utf-8").splitlines():
-                    try:
-                        r = json.loads(line)
-                        tin, tout = tin + r.get("in", 0), tout + r.get("out", 0)
-                    except json.JSONDecodeError:
-                        pass
+            for r in read_ledger(home):
+                tin = tin + int(r.get("in") or 0)
+                tout = tout + int(r.get("out") or 0)
             pin, pout = price_for(provider, settings.model)
             cost = round(tin / 1e6 * pin + tout / 1e6 * pout, 4)
             completion = None
