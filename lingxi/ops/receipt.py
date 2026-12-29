@@ -73,7 +73,10 @@ def _json(text) -> dict | None:
     return out if isinstance(out, dict) else None
 
 
-def _status(output) -> str:
+def _status(output, ok: bool | None = None) -> str:
+    """Use the loop's verdict when present; only old events need the text fallback."""
+    if isinstance(ok, bool):
+        return "ok" if ok else "error"
     low = (output if isinstance(output, str) else "").lower()
     return "error" if ("failed" in low or "timed out" in low or low.startswith("error")) else "ok"
 
@@ -202,7 +205,7 @@ def build(events: list[tuple[str, dict]], *, turn_id: str, model: str, provider:
             tools.append({"tool": _name(name) or "tool",
                           "provider": cost[1] if cost else "",
                           "usd": round(cost[0], 6) if cost else None,
-                          "status": _status(ev.get("output"))})
+                          "status": _status(ev.get("output"), ev.get("ok"))})
         elif kind == "consolidation":
             kept = [{"memory_id": _id(k.get("memory_id")),
                      "sent": k.get("sent") if isinstance(k.get("sent"), bool) else None}

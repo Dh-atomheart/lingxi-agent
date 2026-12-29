@@ -118,6 +118,16 @@ def test_persisted_tool_status_uses_explicit_outcome_not_body_words(tmp_path):
         "SELECT meta FROM chat_log WHERE role='assistant' ORDER BY id DESC LIMIT 1").fetchone()
     meta = json.loads(row["meta"])
     assert meta["tools"] == [{"tool": "inspect_report", "status": "ok"}]
+    assert meta["receipt"]["tools"] == [
+        {"tool": "inspect_report", "provider": "", "usd": None, "status": "ok"}]
+
+
+def test_receipt_tool_status_trusts_explicit_verdict():
+    from lingxi.ops.receipt import _status
+
+    assert _status("File: report.md\nfailed builds happened elsewhere", True) == "ok"
+    assert _status("File: report.md", False) == "error"
+    assert _status("Error: legacy output") == "error"
 
 
 def test_dashboard_done_payload_trusts_explicit_tool_verdict():

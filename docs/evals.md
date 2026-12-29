@@ -127,7 +127,8 @@ retry a larger output budget. A live tool event also carries the same explicit
 display text. The persisted chat-log metadata uses the same explicit verdict;
 words like "failed" inside a successfully read document no longer mark that
 tool call as failed. The streaming `done` payload and trace readers use that
-verdict too; the old text heuristic remains only for events without one.
+verdict too; the turn receipt also uses it for the status shown in the
+expanded cost card. The old text heuristic remains only for events without one.
 
 ## Tracing is always on
 
