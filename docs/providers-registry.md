@@ -205,3 +205,10 @@ skill instructions now travel in the same per-turn tail, not in system;
 research context joins them. This keeps per-query retrieval from rewriting
 the system prefix. The conversation window and in-turn trimming still need
 the epoch work described above.
+
+Each managed call records a `cache_epoch`. A turn starts at epoch 1; when the
+existing in-loop trimmer actually cuts an old message, the next call opens a
+new epoch. Attempts and `llm_start`/`llm` events carry that number, so a
+cache hit across a trim is not mistaken for reuse of the same prefix. Marking
+epochs is diagnostic: it does not stop the trimmer from rewriting old
+messages yet.

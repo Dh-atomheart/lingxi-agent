@@ -361,6 +361,7 @@ def run_loop(
     live context layers can split it out of the system prompt."""
     notify = observer or (lambda kind, ev: None)
     result = LoopResult(reply="")
+    cache_epoch = 1
     can_stream = stream and hasattr(client.messages, "stream")
     if model_window is None:
         declared = _registry_window_for(model)
@@ -372,11 +373,14 @@ def run_loop(
         trim_records: list[dict] = []
         if trim is not None and iteration > 1:
             trim_records = _trim_with_diff(trim, messages, iteration)
+            if trim_records:
+                cache_epoch += 1
 
         tool_schemas = tools.schemas()
         ctx = _measure_context(system, messages, tool_schemas, memory_chars=memory_chars,
                                model_window=model_window, window_source=window_source)
         start_ev: dict = {"iteration": iteration, "kind": "loop", "model": model, "context": ctx}
+        start_ev["cache_epoch"] = cache_epoch
         if trim_records:
             start_ev["trimmed"] = trim_records
         notify("llm_start", start_ev)
@@ -386,7 +390,7 @@ def run_loop(
         llm_first = None
         # The stream attempt and a possible non-stream retry are two attempts
         # of ONE logical decision.  The ledger groups them under this call-id.
-        with usage_ledger.model_call("loop"):
+        with usage_ledger.cache_epoch_scope(cache_epoch), usage_ledger.model_call("loop"):
             if can_stream:
                 try:
                     with client.messages.stream(
@@ -425,6 +429,7 @@ def run_loop(
                         "duration_ms": int((llm_done - llm_started) * 1000),
                         "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
                         "context": ctx}
+        llm_ev["cache_epoch"] = cache_epoch
         notify("llm", llm_ev)
 
         # the assistant's turn (text and/or tool requests) joins working memory
@@ -481,14 +486,14 @@ def run_loop(
     result.limit_reached = True
     result.reply = _final_answer(client, model, system, messages, tools, max_tokens,
                                  notify, trim, max_iterations + 1, memory_chars,
-                                 model_window, window_source) or LIMIT_REPLY
+                                 model_window, window_source, cache_epoch) or LIMIT_REPLY
     return result
 
 
 def _final_answer(client, model: str, system: str, messages: list[dict], tools: ToolRegistry,
                   max_tokens: int, notify: Observer, trim, iteration: int,
                   memory_chars: int | None = None, model_window: int | None = None,
-                  window_source: str | None = None) -> str:
+                  window_source: str | None = None, cache_epoch: int = 1) -> str:
     """The one tools-off call after max_iterations: its text, or "" when it
     failed or wrote none. The tool definitions are still sent, because
     Anthropic refuses a history with tool_use blocks and no tools; tool_choice
@@ -496,17 +501,20 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     trim_records: list[dict] = []
     if trim is not None:
         trim_records = _trim_with_diff(trim, messages, iteration)
+        if trim_records:
+            cache_epoch += 1
     final_system = f"{system}\n\n{LIMIT_NOTE}"
     tool_schemas = tools.schemas()
     ctx = _measure_context(final_system, messages, tool_schemas, memory_chars=memory_chars,
                            model_window=model_window, window_source=window_source)
     start_ev: dict = {"iteration": iteration, "kind": "final", "model": model, "context": ctx}
+    start_ev["cache_epoch"] = cache_epoch
     if trim_records:
         start_ev["trimmed"] = trim_records
     notify("llm_start", start_ev)
     started = time.perf_counter()
     try:
-        with usage_ledger.model_call("final"):
+        with usage_ledger.cache_epoch_scope(cache_epoch), usage_ledger.model_call("final"):
             response = client.messages.create(
                 model=model, system=final_system, messages=messages,
                 tools=tool_schemas, tool_choice={"type": "none"}, max_tokens=max_tokens)
@@ -522,6 +530,7 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
                       "duration_ms": int((time.perf_counter() - started) * 1000),
                       "ttft_ms": None,
                       "context": ctx}
+    final_ev["cache_epoch"] = cache_epoch
     notify("llm", final_ev)
     text = [b for b in response.content if b.type == "text"]
     if text:

@@ -229,3 +229,11 @@ def test_loop_will_not_fallback_after_the_reader_has_seen_text(tmp_path):
                  observer=lambda kind, ev: seen.append((kind, ev)))
     assert [kind for kind, _ in seen].count("text") == 1
     assert usage_ledger.read_attempts(tmp_path)[0]["output_committed"] is True
+
+
+def test_trim_epoch_reaches_the_attempt_row(tmp_path):
+    inner = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: SimpleNamespace(
+        content=[], stop_reason="end_turn", usage=_usage(1, 1))))
+    with usage_ledger.cache_epoch_scope(4):
+        _client(tmp_path, inner).messages.create(model="requested")
+    assert usage_ledger.read_attempts(tmp_path)[0]["cache_epoch"] == 4

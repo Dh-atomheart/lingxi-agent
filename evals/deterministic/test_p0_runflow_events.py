@@ -184,6 +184,7 @@ def test_long_tool_result_is_trim_reported_only_on_llm_start():
     starts = [ev for kind, ev in events if kind == "llm_start"]
     assert len(starts) == 3
     assert "trimmed" not in starts[0] and "trimmed" not in starts[1]
+    assert [s["cache_epoch"] for s in starts] == [1, 1, 2]
     expected_after = len(big[:trim.KEEP_CHARS] + trim.NOTE.format(total=len(big)))
     assert starts[2]["trimmed"] == [{
         "reason": "shrink_seen",
@@ -198,6 +199,7 @@ def test_long_tool_result_is_trim_reported_only_on_llm_start():
     assert len(llms) == 3
     assert all("trimmed" not in ev for ev in llms), (
         "the completion event must not repeat trim records")
+    assert [ev["cache_epoch"] for ev in llms] == [1, 1, 2]
 
 
 def test_metered_llm_event_keeps_call_kind_when_kind_is_overwritten():

@@ -30,6 +30,7 @@ LEDGER_NAME = "model-attempts.jsonl"
 _LOCK = threading.RLock()
 _CALL: ContextVar[_CallState | None] = ContextVar("lingxi_model_call", default=None)
 _TURN: ContextVar[str] = ContextVar("lingxi_model_turn", default="")
+_CACHE_EPOCH: ContextVar[int | None] = ContextVar("lingxi_cache_epoch", default=None)
 
 
 def now_iso() -> str:
@@ -94,6 +95,20 @@ def current_call_id() -> str:
 
 def current_turn_id() -> str:
     return _TURN.get()
+
+
+@contextmanager
+def cache_epoch_scope(epoch: int | None):
+    """Stamp attempts made under one immutable prompt-prefix epoch.
+
+    A trim opens a new epoch: earlier attempts and later ones are deliberately
+    not cache-equivalent.  The scope is metadata, not a request cache key.
+    """
+    token = _CACHE_EPOCH.set(epoch)
+    try:
+        yield
+    finally:
+        _CACHE_EPOCH.reset(token)
 
 
 def _ledger_path(home: Path) -> Path:
@@ -166,6 +181,7 @@ def begin_attempt(
             "started_at": started_at,
             "turn_id": _TURN.get(),
             "purpose": state.purpose,
+            "cache_epoch": _CACHE_EPOCH.get(),
             "provider": provider,
             "model": model,
             "endpoint": safe_endpoint(endpoint),
