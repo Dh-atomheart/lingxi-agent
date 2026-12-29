@@ -110,6 +110,21 @@ def test_openrouter_metadata_labels_tool_less_and_tool_capable_models(monkeypatc
     assert cap.block_reason("main")
 
 
+def test_catalog_keeps_context_output_limits_and_input_modalities(monkeypatch):
+    _fake_catalog(monkeypatch, "openrouter", {"data": [{
+        "id": "vendor/rich", "supported_parameters": ["tools"],
+        "context_length": 128000, "top_provider": {"max_completion_tokens": 8192},
+        "architecture": {"input_modalities": ["text", "image"]},
+    }]})
+    entry = catalog.list_models("openrouter", use_cache=False)["models"][0]
+    assert entry["context_window"] == 128000
+    assert entry["max_output_tokens"] == 8192
+    assert entry["input_modalities"] == ["text", "image"]
+    cap = catalog.capability_for("openrouter", "vendor/rich", fetch=False)
+    assert cap.context_window == 128000 and cap.max_output_tokens == 8192
+    assert cap.input_modalities == ("text", "image")
+
+
 def test_get_client_refuses_statically_known_unusable_models(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fake-key-for-tests")
     with pytest.raises(SystemExit, match="not a chat model"):

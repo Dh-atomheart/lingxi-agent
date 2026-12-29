@@ -39,8 +39,14 @@ _known_capabilities: dict[tuple[str, str], dict] = {}
 
 
 def _capability_fields(provider: str, model: str, *, tools: bool | None = None,
-                       reasoning: bool | None = None) -> dict:
-    capability = classify_model(provider, model, tools=tools, reasoning=reasoning)
+                       reasoning: bool | None = None,
+                       context_window: int | None = None,
+                       max_output_tokens: int | None = None,
+                       input_modalities: tuple[str, ...] = ()) -> dict:
+    capability = classify_model(
+        provider, model, tools=tools, reasoning=reasoning,
+        context_window=context_window, max_output_tokens=max_output_tokens,
+        input_modalities=input_modalities)
     blocked = capability.block_reason("main")
     return {
         "chat": capability.chat,
@@ -49,6 +55,9 @@ def _capability_fields(provider: str, model: str, *, tools: bool | None = None,
         "blocked_for_main": bool(blocked),
         "blocked_reason": blocked,
         "capability_source": capability.source,
+        "context_window": capability.context_window,
+        "max_output_tokens": capability.max_output_tokens,
+        "input_modalities": list(capability.input_modalities),
     }
 
 
@@ -225,6 +234,16 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
                    or m.get("inputTokenLimit"))
         tools = (m.get("capabilities") or {}).get("tools")
         reasoning_cap = capabilities.get("reasoning")
+        raw_max = (m.get("max_output_tokens")
+                   or (m.get("limit") or {}).get("output")
+                   or (m.get("top_provider") or {}).get("max_completion_tokens")
+                   or m.get("outputTokenLimit"))
+        max_out = raw_max if isinstance(raw_max, int) and not isinstance(raw_max, bool) \
+            and raw_max > 0 else None
+        raw_modalities = (m.get("input_modalities")
+                          or (m.get("architecture") or {}).get("input_modalities"))
+        modalities = tuple(str(x) for x in raw_modalities
+                           if isinstance(x, str)) if isinstance(raw_modalities, list) else ()
         if params is not None:
             tool_flag = "tools" in params
             reasoning_flag = "reasoning" in params
@@ -240,13 +259,17 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
         oc_in = text_cost.get("input") if isinstance(text_cost, dict) else None
         oc_out = text_cost.get("output") if isinstance(text_cost, dict) else None
         capability_fields = _capability_fields(
-            name, mid, tools=tool_flag, reasoning=reasoning_flag)
+            name, mid, tools=tool_flag, reasoning=reasoning_flag,
+            context_window=context if isinstance(context, int) and context > 0 else None,
+            max_output_tokens=max_out, input_modalities=modalities)
         _known_capabilities[(name, mid)] = capability_fields
         entry = {
             "id": mid,
             "free": (mid.endswith(":free") or pricing.get("prompt") == "0"
                      or (isinstance(oc_in, dict) and oc_in.get("price") == 0)),
             "context": context if isinstance(context, int) and context > 0 else None,
+            "max_output_tokens": max_out,
+            "input_modalities": list(modalities),
             **capability_fields,
             "probe": None,
         }
@@ -394,13 +417,21 @@ def capability_for(provider: str, model: str, *, use_cache: bool = True,
         fields = _known_capabilities.get((provider, model))
         return classify_model(provider, model,
                               tools=fields.get("tools") if fields else None,
-                              reasoning=fields.get("reasoning") if fields else None)
+                              reasoning=fields.get("reasoning") if fields else None,
+                              context_window=fields.get("context_window") if fields else None,
+                              max_output_tokens=(fields.get("max_output_tokens")
+                                                 if fields else None),
+                              input_modalities=tuple(fields.get("input_modalities") or ())
+                              if fields else ())
     listing = list_models(provider, use_cache=use_cache)
     for entry in listing.get("models", []):
         if entry.get("id") != model:
             continue
         return classify_model(
-            provider, model, tools=entry.get("tools"), reasoning=entry.get("reasoning"))
+            provider, model, tools=entry.get("tools"), reasoning=entry.get("reasoning"),
+            context_window=entry.get("context_window"),
+            max_output_tokens=entry.get("max_output_tokens"),
+            input_modalities=tuple(entry.get("input_modalities") or ()))
     return classify_model(provider, model)
 
 

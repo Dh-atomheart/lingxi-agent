@@ -180,15 +180,22 @@ session-scoped draft key is offered for a real conversation id, never a new
 random key per process. These are capability facts and plans, not a claim that
 every request carries cache markers. Where the provider is Anthropic and the
 data policy allows explicit caching, the runtime currently adds one ephemeral
-`cache_control` breakpoint to the last tool declaration. It deliberately does
-not mark the system prompt or message tail yet: today those contain a minute
-clock and per-turn memory, so a marker would pay for a cache write that cannot
-be reused. Stable context epochs remain follow-up work.
+`cache_control` breakpoint to the last tool declaration. The system prefix is
+now stable after moving the clock and retrieved memory to the user tail, but
+only tool declarations are marked here; the conversation tail still changes
+with history and in-turn trimming, so stable context epochs remain follow-up
+work.
 
 For the OpenAI provider (not compatible gateways), the current conversation id
 is hashed into a stable `prompt_cache_key` passed through the Chat Completions
 adapter. It survives process restarts for the same saved session and differs
 per conversation. Gemini and DeepSeek are not sent this OpenAI-only field.
+
+Catalog entries also carry declared context window, max output tokens and
+input modalities when the provider supplies them. They remain nullable
+metadata, not verified guarantees: the capability cache and `capability_for`
+preserve the same values, the context-window preflight guard consumes the
+window, and missing values are never filled from a sibling model.
 
 The runtime clock is no longer inserted at the top of the system prompt. The
 application appends it as `<runtime_clock>` at the end of the current user

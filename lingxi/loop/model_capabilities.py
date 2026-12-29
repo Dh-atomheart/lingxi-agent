@@ -32,6 +32,9 @@ class ModelCapability:
     reason: str = ""
     source: str = "unknown"          # catalog | known | unknown
     blocked_for_main: bool = False
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    input_modalities: tuple[str, ...] = ()
 
     def block_reason(self, slot: str = "main") -> str:
         """Why this model cannot fill ``slot`` (main/gate), or "" if allowed."""
@@ -47,7 +50,10 @@ class ModelCapability:
 
 
 def classify_model(provider: str, model: str, *, tools: bool | None = None,
-                   reasoning: bool | None = None) -> ModelCapability:
+                   reasoning: bool | None = None,
+                   context_window: int | None = None,
+                   max_output_tokens: int | None = None,
+                   input_modalities: tuple[str, ...] = ()) -> ModelCapability:
     """Combine provider-declared metadata with only the static rules we know.
 
     Unknown stays unknown: a model name with none of the known non-chat tokens
@@ -56,13 +62,19 @@ def classify_model(provider: str, model: str, *, tools: bool | None = None,
     """
     model = str(model or "").strip()
     provider = str(provider or "").strip().lower()
+    context_window = (context_window if isinstance(context_window, int)
+                      and not isinstance(context_window, bool) and context_window > 0 else None)
+    max_output_tokens = (max_output_tokens if isinstance(max_output_tokens, int)
+                         and not isinstance(max_output_tokens, bool) and max_output_tokens > 0 else None)
+    input_modalities = tuple(str(item) for item in input_modalities if isinstance(item, str))
     if not model:
         return ModelCapability()
     if _NON_CHAT.search(model):
         return ModelCapability(
             chat=False, tools=False, reasoning=reasoning,
             reason="This is not a chat model (embedding/audio/image/video/etc.).",
-            source="known", blocked_for_main=True)
+            source="known", blocked_for_main=True, context_window=context_window,
+            max_output_tokens=max_output_tokens, input_modalities=input_modalities)
     if provider == "openai" and _RESPONSES_ONLY.match(model):
         return ModelCapability(
             chat=True, tools=None, reasoning=True,
@@ -79,6 +91,8 @@ def classify_model(provider: str, model: str, *, tools: bool | None = None,
         chat=None, tools=tools, reasoning=reasoning, reason=reason,
         source="catalog" if has_catalog else "unknown",
         blocked_for_main=blocked,
+        context_window=context_window, max_output_tokens=max_output_tokens,
+        input_modalities=input_modalities,
     )
 
 
