@@ -18,7 +18,7 @@ from typing import Any
 
 from lingxi.loop.model_budget import check_before_request
 from lingxi.loop.model_contracts import classify_error, response_identity
-from lingxi.loop.prompt_cache import apply_anthropic_hints
+from lingxi.loop.prompt_cache import apply_request_hints
 from lingxi.loop.usage import normalize_usage
 from lingxi.ops import usage_ledger
 
@@ -133,7 +133,7 @@ class _ManagedMessages:
         attempts = _max_attempts()
         with usage_ledger.model_call("model") as call:
             while True:
-                request = apply_anthropic_hints(kwargs, owner._lingxi_provider)
+                request = apply_request_hints(kwargs, owner._lingxi_provider)
                 check_before_request(owner._lingxi_home, provider=owner._lingxi_provider,
                                      model=owner._lingxi_model, request=request)
                 started, began = owner._begin(False)
@@ -190,7 +190,7 @@ class _ManagedStream:
         self._call_scope = usage_ledger.model_call("model")
         self._call_scope.__enter__()
         try:
-            self._request = apply_anthropic_hints(self._kwargs, owner._lingxi_provider)
+            self._request = apply_request_hints(self._kwargs, owner._lingxi_provider)
             check_before_request(owner._lingxi_home, provider=owner._lingxi_provider,
                                  model=owner._lingxi_model, request=self._request)
             self._started, self._began = owner._begin(True)

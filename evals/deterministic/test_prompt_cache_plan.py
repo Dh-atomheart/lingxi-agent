@@ -55,3 +55,26 @@ def test_anthropic_cache_marker_only_marks_the_stable_tool_prefix(monkeypatch):
     assert got["system"] == "dynamic"
     assert got["messages"] == request["messages"], "dynamic message tail is not marked yet"
     assert prompt_cache.apply_anthropic_hints(got, "demo") == got
+
+
+def test_openai_gets_only_a_stable_session_cache_key():
+    session = prompt_cache.session_scope("conversation-42")
+    with session:
+        request = prompt_cache.apply_request_hints({"model": "gpt-5.5"}, "openai")
+        again = prompt_cache.apply_request_hints({"model": "gpt-5.5"}, "openai")
+    assert request["prompt_cache_key"] == again["prompt_cache_key"]
+    assert len(request["prompt_cache_key"]) == 32
+    assert "prompt_cache_key" not in prompt_cache.apply_request_hints({}, "gemini")
+    assert "prompt_cache_key" not in prompt_cache.apply_request_hints({}, "openai")
+
+
+def test_openai_adapter_accepts_the_optional_cache_key_without_changing_body():
+    from lingxi.loop.models import OpenAICompatClient
+
+    client = OpenAICompatClient.__new__(OpenAICompatClient)
+    plain = client._to_openai(model="m", messages=[{"role": "user", "content": "hi"}], max_tokens=8)
+    hinted = client._to_openai(model="m", messages=[{"role": "user", "content": "hi"}],
+                               max_tokens=8, prompt_cache_key="abc")
+    assert "prompt_cache_key" not in plain
+    assert hinted["prompt_cache_key"] == "abc"
+    assert hinted["messages"] == plain["messages"]

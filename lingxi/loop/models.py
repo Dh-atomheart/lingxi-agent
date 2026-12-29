@@ -563,7 +563,7 @@ class OpenAICompatClient:
         self.messages = SimpleNamespace(create=self._create, stream=self._stream)
 
     def _to_openai(self, *, model, messages, max_tokens, system=None, tools=None,
-                   tool_choice=None) -> dict:
+                   tool_choice=None, prompt_cache_key=None) -> dict:
         oai_messages = []
         if system:
             oai_messages.append({"role": "system", "content": system})
@@ -623,6 +623,8 @@ class OpenAICompatClient:
 
         kwargs: dict = {"model": model, "messages": oai_messages,
                         "max_completion_tokens": max_tokens}
+        if prompt_cache_key:
+            kwargs["prompt_cache_key"] = prompt_cache_key
         if tools:
             kwargs["tools"] = [
                 {"type": "function",
@@ -653,10 +655,11 @@ class OpenAICompatClient:
             k["max_tokens"] = k.pop("max_completion_tokens", None)
             return self._client.chat.completions.create(**k, **extra)
 
-    def _create(self, *, model, messages, max_tokens, system=None, tools=None, tool_choice=None):
+    def _create(self, *, model, messages, max_tokens, system=None, tools=None, tool_choice=None,
+                prompt_cache_key=None):
         response = self._call(self._to_openai(
             model=model, messages=messages, max_tokens=max_tokens, system=system, tools=tools,
-            tool_choice=tool_choice))
+            tool_choice=tool_choice, prompt_cache_key=prompt_cache_key))
         if not getattr(response, "choices", None):
             # some OpenAI-compatible endpoints (e.g. OpenRouter on a rate
             # limit) return 200 with an error body and no choices: surface
@@ -688,12 +691,14 @@ class OpenAICompatClient:
             content=blocks,
         )
 
-    def _stream(self, *, model, messages, max_tokens, system=None, tools=None):
+    def _stream(self, *, model, messages, max_tokens, system=None, tools=None,
+                prompt_cache_key=None):
         """Anthropic-shaped streaming over an OpenAI chat.completions stream —
         same two-format bridge as _create, but yielding text as it arrives.
         Used by the loop when stream=True (e.g. the dashboard's live chat)."""
         kwargs = self._to_openai(
-            model=model, messages=messages, max_tokens=max_tokens, system=system, tools=tools)
+            model=model, messages=messages, max_tokens=max_tokens, system=system, tools=tools,
+            prompt_cache_key=prompt_cache_key)
         return _OpenAIStream(self, kwargs)
 
 

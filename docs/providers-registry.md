@@ -179,6 +179,11 @@ not mark the system prompt or message tail yet: today those contain a minute
 clock and per-turn memory, so a marker would pay for a cache write that cannot
 be reused. Stable context epochs remain follow-up work.
 
+For the OpenAI provider (not compatible gateways), the current conversation id
+is hashed into a stable `prompt_cache_key` passed through the Chat Completions
+adapter. It survives process restarts for the same saved session and differs
+per conversation. Gemini and DeepSeek are not sent this OpenAI-only field.
+
 The runtime clock is no longer inserted at the top of the system prompt. The
 application appends it as `<runtime_clock>` at the end of the current user
 input, so calls within a turn share a stable system prefix while the model

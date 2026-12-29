@@ -12,7 +12,7 @@ import threading
 
 from lingxi.config import Settings, load_settings
 from lingxi.db import connect
-from lingxi.loop import trim
+from lingxi.loop import prompt_cache, trim
 from lingxi.loop.agent import LoopResult, Observer, run_loop
 from lingxi.loop.models import get_client
 from lingxi.memory import brain, reports
@@ -174,7 +174,7 @@ class Lingxi:
         # 会话可能刚被 switch 过；工具要读的是这一轮真正在用的那个。
         self.tools.session_id = self.session.session_id
 
-        with self.tracer.turn(user_message):
+        with prompt_cache.session_scope(self.session.session_id), self.tracer.turn(user_message):
             if hasattr(self.client, "turn_id"):   # lingxi-platform: spec 011 B1
                 self.client.turn_id = self.tracer.turn_id
             try:

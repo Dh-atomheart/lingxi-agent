@@ -8,11 +8,15 @@ unknown provider behaviour and is not represented as a controllable cache.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import Any
 
 from lingxi.loop import data_policy
+
+_SESSION: ContextVar[str] = ContextVar("lingxi_prompt_cache_session", default="")
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,7 @@ def plan_for(provider_name: str, *, session_id: str = "", requested: str = "auto
     """Decide the cache mode without sending any wire markers yet."""
     if requested == "off":
         return CachePlan("none", reason="caller turned cache hints off")
+    session_id = session_id or _SESSION.get()
     from lingxi.loop.models import REGISTRY
 
     row = REGISTRY.get(provider_name)
@@ -53,6 +58,32 @@ def plan_for(provider_name: str, *, session_id: str = "", requested: str = "auto
         return CachePlan("implicit", key=session_key(session_id) or None,
                          reason="provider controls automatic prefix caching")
     return CachePlan("unknown", reason="provider cache behaviour is not verified")
+
+
+@contextmanager
+def session_scope(session_id: str):
+    """Expose the current conversation id to request builders."""
+    token = _SESSION.set(str(session_id or ""))
+    try:
+        yield
+    finally:
+        _SESSION.reset(token)
+
+
+def apply_request_hints(request: dict[str, Any], provider_name: str) -> dict[str, Any]:
+    """Apply only the wire hints implemented for this provider.
+
+    OpenAI Chat Completions accepts a request-level cache key; Gemini and
+    DeepSeek use provider-controlled prefix caching and must not receive this
+    OpenAI-only field.
+    """
+    hinted = apply_anthropic_hints(request, provider_name)
+    if provider_name != "openai":
+        return hinted
+    plan = plan_for(provider_name)
+    if plan.mode != "implicit" or not plan.key or "prompt_cache_key" in hinted:
+        return hinted
+    return {**hinted, "prompt_cache_key": plan.key}
 
 
 def apply_anthropic_hints(request: dict[str, Any], provider_name: str) -> dict[str, Any]:
