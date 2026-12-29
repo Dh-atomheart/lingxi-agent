@@ -8,4 +8,4 @@ Four pillars, one module each:
   ops      → lingxi/ops + evals/              (trace → eval → gate → release)
 """
 
-__version__ = "0.1.11"
+__version__ = "desktop-v0.1.12"
