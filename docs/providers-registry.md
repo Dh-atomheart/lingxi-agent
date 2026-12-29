@@ -145,3 +145,16 @@ only on loopback; userinfo and credential-bearing query parameters are
 refused. Custom providers remain available through HTTPS or an explicit
 loopback proxy. Directory responses are untrusted input: error text is
 redacted before display and catalog numbers will be validated before use.
+
+Provider rows may also carry an evidence-backed `data_policy`: region,
+retention, training, zero-data-retention, prompt-cache permission and
+automatic-fallback permission, each with source and check time. Missing fields
+are unknown, not safe; unknown does not block a provider the person explicitly
+chose, but it does not enable automatic fallback or explicit prompt caching.
+
+`LINGXI_TURN_BUDGET_USD` is an optional preflight ceiling. Before a turn's next
+request, the managed client prices the largest prompt it can estimate plus the
+requested output. An unknown price, an earlier attempt without settled usage,
+or a maximum that could cross the ceiling refuses before dispatch. Actual
+provider usage remains the billing fact; the local estimate only decides
+whether trying is allowed.

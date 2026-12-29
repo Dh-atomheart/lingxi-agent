@@ -92,6 +92,10 @@ def current_call_id() -> str:
     return state.call_id if state is not None else ""
 
 
+def current_turn_id() -> str:
+    return _TURN.get()
+
+
 def _ledger_path(home: Path) -> Path:
     return home / LEDGER_NAME
 
