@@ -26,6 +26,8 @@ def test_quote_carries_breakdown_and_price_book():
         "output": pytest.approx(1.0),
     }
     assert sum(quote["breakdown"].values()) == pytest.approx(quote["amount"])
+    assert quote["no_cache_amount"] == pytest.approx(3.0)
+    assert quote["cache_savings"] == pytest.approx(1.39)
 
 
 def test_unknown_model_has_no_quote_not_a_provider_average():
@@ -84,3 +86,20 @@ def test_untrusted_catalog_numbers_are_rejected_before_pricing():
     for bad in (float("nan"), float("inf"), -1.0, True):
         with pytest.raises(ValueError):
             pricing.remember_price("m", 1.0, bad, provider="p")
+
+
+def test_summary_reports_net_cache_savings_only_for_priced_reported_rows(monkeypatch):
+    monkeypatch.setattr(pricing, "_rate_cache", {})
+    row = {"ledger": "attempts", "provider": "anthropic", "model": "claude-sonnet-5",
+           "in": 1_000_000, "out": 100_000, "cache_read": 800_000,
+           "cache_write": 100_000, "ts": "2026-12-29T00:00:00Z"}
+    got = pricing.summarize_rows([row])
+    assert got["cache_priced_calls"] == 1
+    assert got["cache_savings"] == pytest.approx(1.39)
+
+
+def test_unreported_cache_is_not_counted_as_a_saving():
+    row = {"ledger": "attempts", "provider": "anthropic", "model": "claude-sonnet-5",
+           "in": 1000, "out": 100, "ts": "2026-12-29T00:00:00Z"}
+    got = pricing.summarize_rows([row])
+    assert got["cache_priced_calls"] == 0 and got["cache_savings"] == 0

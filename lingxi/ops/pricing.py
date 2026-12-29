@@ -488,8 +488,11 @@ def cost_quote(provider: str, model: str, usage: dict, ts: Any = None, *,
         "output": out * pout / 1_000_000,
     }
     total = round(sum(parts.values()), 8)
+    no_cache_amount = round((total_in * pin + out * pout) / 1_000_000, 8)
     return {
         "amount": total,
+        "no_cache_amount": no_cache_amount,
+        "cache_savings": round(no_cache_amount - total, 8),
         "currency": "USD",
         "breakdown": {k: round(v, 10) for k, v in parts.items()},
         "price_book": rate.price_book,
@@ -559,12 +562,12 @@ def row_cost_details(row: dict) -> dict:
     stored_list = _number(row.get("list_cost_usd"))
     quote = None
     if row.get("ledger") == "attempts":
+        quote = cost_quote(provider, model, usage, row.get("ts"))
         # New rows use the strict quote: absence is unknown, never a guess
         # from another model in the same provider.
         if stored_list is not None:
             listed = stored_list
         else:
-            quote = cost_quote(provider, model, usage, row.get("ts"))
             listed = quote["amount"] if quote is not None else None
         source_of_amount = ("provider_reported" if stored_list is not None else
                             (quote["source"] if quote is not None else "unknown"))
@@ -592,7 +595,8 @@ def row_cost_details(row: dict) -> dict:
             "list_reported": stored_list is not None,
             "list_source": source_of_amount, "price_book": book,
             "coverage": ("provider_reported" if stored_list is not None else
-                         "estimated" if listed is not None else "unknown")}
+                         "estimated" if listed is not None else "unknown"),
+            "cache_savings": (quote.get("cache_savings") if quote is not None else None)}
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -654,6 +658,8 @@ def summarize_rows(rows: list[dict]) -> dict:
     list_sum = billed_sum = allowance_sum = effective_sum = 0.0
     billed_calls = allowance_calls = 0
     priced_calls = unpriced_calls = 0
+    cache_savings = 0.0
+    cache_priced_calls = 0
     by_day: dict[str, dict] = {}
     by_provider: dict[str, dict] = {}
 
@@ -699,6 +705,9 @@ def summarize_rows(rows: list[dict]) -> dict:
         if allowance is not None:
             allowance_sum += allowance
             allowance_calls += 1
+        if reported_cache and details.get("cache_savings") is not None:
+            cache_savings += details["cache_savings"]
+            cache_priced_calls += 1
         day = str(r.get("ts") or "")[:10] or "unknown"
         provider = str(r.get("provider") or "?")
         for b in (bucket(by_day, day, {"date": day}),
@@ -740,6 +749,8 @@ def summarize_rows(rows: list[dict]) -> dict:
         "total_cost": round(list_sum, 6),
         "priced_calls": priced_calls,
         "unpriced_calls": unpriced_calls,
+        "cache_savings": round(cache_savings, 8),
+        "cache_priced_calls": cache_priced_calls,
         "total_billed": round(billed_sum, 6),
         "billed_calls": billed_calls,
         "total_allowance": round(allowance_sum, 6),

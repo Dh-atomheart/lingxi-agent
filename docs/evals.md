@@ -107,6 +107,11 @@ its published context threshold yields no quote. Such calls remain visible as
 `unpriced_calls` and are excluded from the dollar sum rather than counted as
 zero. Every computed quote carries the bundled price-book id, its breakdown
 and the rate source; a provider-reported amount still wins as a separate fact.
+For priced attempts with a reported cache breakdown, summaries also expose
+`cache_savings`: the no-cache list cost minus the cache-aware list cost,
+including write premiums. Calls with no cache report or no complete quote are
+not counted as savings; the dashboard shows the cache-report count beside the
+percentage so a high hit rate on three calls cannot look like a blanket claim.
 
 ## Tracing is always on
 

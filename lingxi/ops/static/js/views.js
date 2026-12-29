@@ -1317,7 +1317,8 @@ const VIEWS = {
         ? (zh ? `实扣 ${money(u.total_billed || 0)} · 标价 ${money(u.total_cost || 0)}`
               : `billed ${money(u.total_billed || 0)} · list ${money(u.total_cost || 0)}`)
         : (u.cache_hit_pct != null
-          ? (zh ? `缓存命中 ${u.cache_hit_pct}% · 按标价估算` : `cache ${u.cache_hit_pct}% hit · list estimate`)
+          ? (zh ? `缓存命中 ${u.cache_hit_pct}%（${Number(u.cache_reported_calls) || 0} 次有报告）· 净省 ${money(u.cache_savings || 0)}`
+                : `cache ${u.cache_hit_pct}% (${Number(u.cache_reported_calls) || 0} reported) · net saved ${money(u.cache_savings || 0)}`)
           : (zh ? "全部时间 · 按标价估算" : "all-time · list estimate")));
     const unpriced = Number(u.unpriced_calls) || 0;
     const spendSub = unpriced
