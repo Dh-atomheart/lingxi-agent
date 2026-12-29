@@ -166,11 +166,12 @@ def begin_attempt(
     wire: str = "",
     streamed: bool = False,
     purpose: str | None = None,
+    ts: str | None = None,
 ) -> dict:
     """Persist an intent before a provider request.  Raises if it cannot."""
     with model_call(purpose or "model") as state:
         state.attempts += 1
-        started_at = now_iso()
+        started_at = ts or now_iso()
         record = {
             "schema": SCHEMA_VERSION,
             "event": "attempt_started",
@@ -210,10 +211,15 @@ def finish_attempt(
 ) -> dict:
     """Close an attempt.  Failure to write leaves the start row as evidence."""
     issues: list[str] = []
+    warnings: list[str] = []
+    priceable = True
     if isinstance(usage, dict):
-        from lingxi.loop.usage import usage_problems
+        from lingxi.loop.usage import inspect_usage
 
-        issues = usage_problems(usage)
+        inspection = inspect_usage(usage)
+        issues = inspection.messages
+        warnings = list(inspection.warnings)
+        priceable = inspection.priceable
     record = {
         "schema": SCHEMA_VERSION,
         "event": "attempt_finished",
@@ -225,6 +231,8 @@ def finish_attempt(
         "usage": usage,
         "usage_source": "provider" if usage is not None else "unavailable",
         "usage_issues": issues,
+        "usage_warnings": warnings,
+        "usage_priceable": priceable,
         "error_kind": error_kind,
         "http_status": http_status,
         "response_model": response_model,
@@ -293,13 +301,14 @@ def spend_rows(home: Path) -> list[dict]:
     attempt without usage spent zero tokens.  Such attempts stay visible in
     ``read_attempts`` and are counted separately by the new summary.
     """
+    from lingxi.loop.usage import inspect_usage
+
     rows: list[dict] = []
     for a in read_attempts(home):
         if not a.get("finished") or not isinstance(a.get("usage"), dict):
             continue
-        if a.get("usage_issues"):
-            continue
         usage = a["usage"]
+        inspection = inspect_usage(usage)
         row = {
             "ts": a.get("started_at") or a.get("ts") or "",
             "provider": a.get("provider") or "?",
@@ -311,6 +320,8 @@ def spend_rows(home: Path) -> list[dict]:
             "attempt_id": a.get("attempt_id"),
             "call_id": a.get("call_id"),
             "ledger": "attempts",
+            "usage_priceable": inspection.priceable,
+            "usage_warnings": list(inspection.warnings),
         }
         for key in ("cache_read", "cache_write", "cache_write_1h", "cache_write_5m",
                     "reasoning"):
@@ -330,8 +341,12 @@ def spend_rows(home: Path) -> list[dict]:
 
 def attempt_summary(home: Path) -> dict[str, Any]:
     """Small honest coverage summary for the dashboard and tests."""
+    from lingxi.loop.usage import inspect_usage
+
     rows = read_attempts(home)
     usage_known = sum(1 for r in rows if r.get("finished") and isinstance(r.get("usage"), dict))
+    inspections = [inspect_usage(r["usage"]) for r in rows
+                   if r.get("finished") and isinstance(r.get("usage"), dict)]
     return {
         "attempts": len(rows),
         "finished": sum(1 for r in rows if r.get("finished")),
@@ -341,5 +356,7 @@ def attempt_summary(home: Path) -> dict[str, Any]:
             1 for r in rows
             if r.get("finished") and not isinstance(r.get("usage"), dict)),
         "usage_invalid": sum(
-            1 for r in rows if r.get("usage_issues")),
+            1 for item in inspections if not item.priceable),
+        "usage_warnings": sum(
+            1 for item in inspections if item.warnings),
     }

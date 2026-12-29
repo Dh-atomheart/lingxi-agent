@@ -550,13 +550,16 @@ function runFlowOnEvent(ev){
     RUNFLOW.stage = "llm";
     RUNFLOW.inFlight = null;
     const output = String(ev.output == null ? "" : ev.output);
-    const structured = ev.status != null || ev.denied === true || ev.timed_out === true || ev.error != null;
+    const structured = ev.status != null || ev.ok === true || ev.ok === false
+      || ev.denied === true || ev.timed_out === true || ev.error != null;
     let status;
-    if (ev.status === "error" || ev.status === "denied" || ev.denied === true || ev.timed_out === true || ev.error)
-      status = ev.denied === true || ev.status === "denied" ? "denied" : "error";
+    if (ev.status === "denied" || ev.denied === true)
+      status = "denied";
+    else if (ev.status === "error" || ev.ok === false || ev.timed_out === true || ev.error)
+      status = "error";
     else if (ev.status === "stopped" || ev.status === "cancelled" || ev.status === "interrupted")
       status = "error";
-    else if (ev.status === "ok" || ev.status === "done" || ev.status === "success")
+    else if (ev.ok === true || ev.status === "ok" || ev.status === "done" || ev.status === "success")
       status = "ok";
     else if (!structured && output.toLowerCase().startsWith("error"))
       status = "error";

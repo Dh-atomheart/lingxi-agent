@@ -44,8 +44,11 @@ def test_unknown_cache_price_is_not_silently_the_input_price():
 def test_usage_that_contradicts_itself_is_not_priced():
     assert pricing.cost_quote("anthropic", "claude-sonnet-5",
                               {"in": 100, "out": 10, "cache_read": 200}) is None
-    assert pricing.cost_quote("anthropic", "claude-sonnet-5",
-                              {"in": 100, "out": 10, "reasoning": 20}) is None
+    quote = pricing.cost_quote("anthropic", "claude-sonnet-5",
+                               {"in": 100, "out": 10, "reasoning": 20})
+    assert quote is not None
+    assert quote["warnings"] == ["reasoning exceeds output tokens"]
+    assert quote["amount"] == pytest.approx(0.0003)
 
 
 def test_standard_rate_is_refused_above_its_published_threshold():

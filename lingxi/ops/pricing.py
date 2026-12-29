@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from lingxi.loop.models import REGISTRY
-from lingxi.loop.usage import usage_problems
+from lingxi.loop.usage import inspect_usage
 
 # Rough $/million tokens (in, out) for a provider-level estimate. Per-model
 # tables below win; a live catalog wins over both.
@@ -447,7 +447,10 @@ def cost_quote(provider: str, model: str, usage: dict, ts: Any = None, *,
     and refuses a standard rate after a context threshold whose higher tier
     is not in the book.  Callers must keep "no quote" separate from a zero.
     """
-    if not isinstance(usage, dict) or usage_problems(usage):
+    if not isinstance(usage, dict):
+        return None
+    inspection = inspect_usage(usage)
+    if not inspection.priceable:
         return None
     rate = rate_for(provider, model)
     if rate.source == "provider-fallback":
@@ -499,6 +502,7 @@ def cost_quote(provider: str, model: str, usage: dict, ts: Any = None, *,
         "source": rate.source,
         "rate_source": rate.source,
         "context_factor": factor,
+        "warnings": list(inspection.warnings),
     }
 
 

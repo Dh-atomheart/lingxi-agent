@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -206,17 +207,35 @@ def normalize_usage(raw: Any) -> dict:
     return usage
 
 
-def usage_problems(usage: Any) -> list[str]:
-    """Why a usage record cannot safely be priced (empty means coherent).
+@dataclass(frozen=True)
+class UsageInspection:
+    """What is wrong with a provider's usage report, and can it price?
 
-    Providers occasionally report counts that contradict their own documented
-    inclusion rules (or a gateway merges two variants).  Clamping those values
-    makes a wrong bill look authoritative.  Keep the raw reading for display,
-    refuse to use it as a price basis, and let the next report be corrected.
+    ``blocking`` means a number the cost formula actually depends on is
+    unusable.  ``warnings`` means a breakdown is inconsistent while the
+    billable totals are still usable (for example reasoning > output by two
+    tokens, observed from OpenCode Go).  A warning is not permission to invent
+    a corrected value; raw fields stay as reported.
     """
+
+    blocking: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def priceable(self) -> bool:
+        return not self.blocking
+
+    @property
+    def messages(self) -> list[str]:
+        return [*self.blocking, *self.warnings]
+
+
+def inspect_usage(usage: Any) -> UsageInspection:
+    """Classify usage problems by whether pricing actually depends on them."""
     if not isinstance(usage, Mapping):
-        return ["usage is not an object"]
-    problems: list[str] = []
+        return UsageInspection(blocking=("usage is not an object",))
+    blocking: list[str] = []
+    warnings: list[str] = []
     ints: dict[str, int] = {}
     for key in ("in", "out", "cache_read", "cache_write", "cache_write_5m",
                 "cache_write_1h", "reasoning"):
@@ -224,18 +243,25 @@ def usage_problems(usage: Any) -> list[str]:
         if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            problems.append(f"{key} is not a non-negative integer")
+            message = f"{key} is not a non-negative integer"
+            # The three total/cache buckets are the cost formula's inputs.
+            (warnings if key in ("reasoning", "cache_write_5m") else blocking).append(message)
         else:
             ints[key] = value
     if "in" not in ints or "out" not in ints:
-        problems.append("total input/output tokens are missing")
-        return problems
+        blocking.append("total input/output tokens are missing")
+        return UsageInspection(tuple(blocking), tuple(warnings))
     cached = ints.get("cache_read", 0) + ints.get("cache_write", 0)
     if cached > ints["in"]:
-        problems.append("cache read/write exceeds total input")
+        blocking.append("cache read/write exceeds total input")
     long = ints.get("cache_write_1h", 0)
     if long > ints.get("cache_write", 0):
-        problems.append("1h cache write exceeds total cache write")
+        blocking.append("1h cache write exceeds total cache write")
     if ints.get("reasoning", 0) > ints["out"]:
-        problems.append("reasoning exceeds output tokens")
-    return problems
+        warnings.append("reasoning exceeds output tokens")
+    return UsageInspection(tuple(blocking), tuple(warnings))
+
+
+def usage_problems(usage: Any) -> list[str]:
+    """Flat message view kept for callers that only display the issues."""
+    return inspect_usage(usage).messages

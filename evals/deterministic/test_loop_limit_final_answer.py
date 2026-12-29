@@ -189,3 +189,12 @@ def test_the_rule_reaches_an_assistant_with_an_old_soul(tmp_path):
 
     (tmp_path / "SOUL.md").write_text("You are Lingxi. Old soul.", encoding="utf-8")
     assert "fails twice" in Session(Settings(home=tmp_path)).build_system("hi")
+
+
+def test_final_answer_that_used_all_tokens_on_reasoning_is_not_silent(monkeypatch):
+    from lingxi.loop import agent
+
+    monkeypatch.setattr(agent.lang, "resolve_lang", lambda: "en")
+    _, _, result = _run(response([], stop_reason="max_tokens"))
+    assert result.reply == agent.EMPTY_TRUNCATED_NOTE_EN
+    assert result.truncated is True

@@ -216,6 +216,48 @@ def test_metered_llm_event_keeps_call_kind_when_kind_is_overwritten():
     assert {**event, "kind": "llm"}["call_kind"] == "gate"
 
 
+def test_live_tool_event_and_trace_share_explicit_outcome():
+    registry = ToolRegistry()
+    registry.register(Tool(
+        name="read_like", description="returns a file body",
+        input_schema={"type": "object", "properties": {}},
+        fn=lambda **_: "File: demo.py\nprint('ok')"))
+    call = SimpleNamespace(type="tool_use", id="tu_ok", name="read_like", input={})
+    count = {"n": 0}
+    def create(**kw):
+        n = count["n"]; count["n"] += 1
+        return (_fake_response(text="done") if n else
+                _fake_response(text="", tool_uses=[call]))
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    seen = []
+    run_loop(client, "m", "s", [{"role": "user", "content": "go"}], registry,
+             observer=lambda kind, ev: seen.append(ev) if kind == "tool" else None)
+    ev = seen[0]
+    assert ev["ok"] is True and ev["status"] == "ok" and "error" not in ev
+    tr = observability.trace_record(ev, turn_id="t")
+    assert tr["ok"] is True and not tr.get("error")
+
+
+def test_tool_exception_is_explicitly_failed_in_live_and_trace():
+    registry = ToolRegistry()
+    registry.register(Tool(
+        name="bad", description="fails", input_schema={"type": "object", "properties": {}},
+        fn=lambda **_: (_ for _ in ()).throw(RuntimeError("broken"))))
+    call = SimpleNamespace(type="tool_use", id="tu_bad", name="bad", input={})
+    count = {"n": 0}
+    def create(**kw):
+        n = count["n"]; count["n"] += 1
+        return (_fake_response(text="done") if n else
+                _fake_response(text="", tool_uses=[call]))
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    seen = []
+    run_loop(client, "m", "s", [{"role": "user", "content": "go"}], registry,
+             observer=lambda kind, ev: seen.append(ev) if kind == "tool" else None)
+    ev = seen[0]
+    assert ev["ok"] is False and ev["status"] == "error" and "broken" in ev["error"]
+    assert observability.trace_record(ev, turn_id="t")["ok"] is False
+
+
 def test_measure_context_counts_both_memory_markers_and_explicit_memory():
     base = "system"
     retrieved = "remembered fact"

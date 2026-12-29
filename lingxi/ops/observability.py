@@ -300,6 +300,15 @@ def trace_record(event: dict, *, turn_id: str, servers: tuple[str, ...] = ()) ->
         record["turn_id"] = turn_id
     record["args"] = trace_args(event.get("args"))
     record.update(describe(event, servers))
+    # Callers that executed the tool know its explicit verdict.  Trust that
+    # over re-reading the first line of output; in particular a denied call's
+    # explanation does not start with "Error".
+    if isinstance(event.get("ok"), bool):
+        record["ok"] = event["ok"]
+        if event.get("error"):
+            record["error"] = event["error"]
+        else:
+            record.pop("error", None)
     record["gen_ai.operation.name"] = OPERATION[record["span"]]
     record["gen_ai.tool.type"] = tool_type(record["source"])
     if isinstance(event.get("call_id"), str) and event["call_id"]:

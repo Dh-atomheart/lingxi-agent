@@ -59,6 +59,13 @@ LEAK_MARKER = "DSML"
 LEAK_NOTE = "（这一步没做完：本轮步数已用完，上面是停下来的位置。把任务拆小一点，或者让我继续，我就接着做。）"
 TRUNCATED_NOTE_EN = "The model reached its output limit; this reply may be incomplete."
 TRUNCATED_NOTE_ZH = "回答达到模型输出上限，内容可能不完整。"
+EMPTY_TRUNCATED_NOTE_EN = (
+    "The model used its entire output budget for internal reasoning before writing "
+    "any visible answer. No answer was generated. Raise the output limit or split "
+    "the task, then retry.")
+EMPTY_TRUNCATED_NOTE_ZH = (
+    "模型把本次输出额度全部用于内部推理，尚未生成任何可见回答。"
+    "请提高输出上限或拆分任务后重试。")
 
 
 class ModelOutputTruncated(RuntimeError):
@@ -71,6 +78,11 @@ class ModelOutputTruncated(RuntimeError):
 
 def _truncated_note() -> str:
     return TRUNCATED_NOTE_ZH if lang.resolve_lang() == "zh" else TRUNCATED_NOTE_EN
+
+
+def _empty_truncated_note() -> str:
+    return (EMPTY_TRUNCATED_NOTE_ZH if lang.resolve_lang() == "zh"
+            else EMPTY_TRUNCATED_NOTE_EN)
 
 
 def cut_leaked_call(text: str) -> tuple[str, bool]:
@@ -132,6 +144,9 @@ class LoopResult:
     reply: str
     tool_calls: list[LoopEvent] = field(default_factory=list)
     iterations: int = 0
+    # True when the final model call hit max_tokens (even if it emitted no
+    # visible text).  A clear local note is still part of reply.
+    truncated: bool = False
     # Spec 009 A: the Lingxi Memory searches the harness ran before the loop, on
     # a research turn, and the memories they found (the turn's Used list).
     # Kept apart from tool_calls on purpose: tool_calls are folded into the
@@ -446,8 +461,10 @@ def run_loop(
         if not tool_uses:
             result.reply = "".join(b.text for b in response.content if b.type == "text")
             result.reply, leaked = cut_leaked_call(result.reply)
-            if truncated and result.reply.strip():
-                result.reply += chr(10) * 2 + _truncated_note()
+            result.truncated = truncated
+            if truncated:
+                result.reply = ((result.reply + chr(10) * 2 + _truncated_note())
+                                if result.reply.strip() else _empty_truncated_note())
             if leaked:
                 result.reply += chr(10) * 2 + LEAK_NOTE
                 result.limit_reached = True
@@ -470,9 +487,19 @@ def run_loop(
                 if extra:
                     output = f"{output}\n\n{extra}"
                 _collect_images(result, produced)
+            # The browser and the trace must not each decide independently
+            # whether a tool failed.  The live event carries the same explicit
+            # verdict the trace writes; only very old events need a heuristic.
+            from lingxi.ops.observability import outcome as tool_outcome
+
+            ok, tool_error = ((False, "denied before execution") if deny is not None
+                              else tool_outcome(output))
             event = {"tool": call.name, "args": call.input, "output": output, "call_id": call.id,
                      # spec 012: how long the call took, for the trace
-                     "duration_ms": int((time.perf_counter() - started) * 1000)}
+                     "duration_ms": int((time.perf_counter() - started) * 1000),
+                     "ok": ok, "status": "ok" if ok else "error"}
+            if tool_error:
+                event["error"] = tool_error
             if deny is not None:
                 event["denied"] = True
             result.tool_calls.append(event)
@@ -484,16 +511,20 @@ def run_loop(
     # in `messages`, so ask once more with tools off for an answer from it,
     # rather than throwing it away. If that call fails, say so the old way.
     result.limit_reached = True
+    truncated_flags: list[bool] = []
     result.reply = _final_answer(client, model, system, messages, tools, max_tokens,
                                  notify, trim, max_iterations + 1, memory_chars,
-                                 model_window, window_source, cache_epoch) or LIMIT_REPLY
+                                 model_window, window_source, cache_epoch,
+                                 truncated_flags) or LIMIT_REPLY
+    result.truncated = bool(truncated_flags)
     return result
 
 
 def _final_answer(client, model: str, system: str, messages: list[dict], tools: ToolRegistry,
                   max_tokens: int, notify: Observer, trim, iteration: int,
                   memory_chars: int | None = None, model_window: int | None = None,
-                  window_source: str | None = None, cache_epoch: int = 1) -> str:
+                  window_source: str | None = None, cache_epoch: int = 1,
+                  truncated_out: list[bool] | None = None) -> str:
     """The one tools-off call after max_iterations: its text, or "" when it
     failed or wrote none. The tool definitions are still sent, because
     Anthropic refuses a history with tool_use blocks and no tools; tool_choice
@@ -536,8 +567,13 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     if text:
         messages.append({"role": "assistant", "content": text})
     answer, leaked = cut_leaked_call("".join(b.text for b in text))
-    if getattr(response, "stop_reason", None) == "max_tokens" and answer.strip():
-        answer += chr(10) * 2 + _truncated_note()
+    if getattr(response, "stop_reason", None) == "max_tokens":
+        if truncated_out is not None:
+            truncated_out.append(True)
+        if answer.strip():
+            answer += chr(10) * 2 + _truncated_note()
+        else:
+            answer = _empty_truncated_note()
     if leaked:
         # This is the path that produced a chat message full of angle brackets:
         # the step limit was reached mid-task, so the model wrote the call it

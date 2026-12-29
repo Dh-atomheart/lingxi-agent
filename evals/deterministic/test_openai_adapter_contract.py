@@ -117,6 +117,18 @@ def test_truncated_text_is_kept_but_marked_incomplete(monkeypatch):
                       [{"role": "user", "content": "hi"}], ToolRegistry())
     assert result.reply.startswith("Half an answer")
     assert agent.TRUNCATED_NOTE_EN in result.reply
+    assert result.truncated is True
+
+
+def test_truncated_reasoning_with_no_text_gets_a_visible_explanation(monkeypatch):
+    """The desktop incident: 8192 output tokens, all reasoning, no answer."""
+    monkeypatch.setattr(agent.lang, "resolve_lang", lambda: "en")
+    client = ScriptedClient([response([], stop_reason="max_tokens")])
+    result = run_loop(client, "m", "s",
+                      [{"role": "user", "content": "hi"}], ToolRegistry())
+    assert result.reply == agent.EMPTY_TRUNCATED_NOTE_EN
+    assert result.truncated is True
+    assert client._script == [], "no automatic retry may spend a second call"
 
 
 def test_truncated_tool_request_runs_no_tool_and_reports_plainly():

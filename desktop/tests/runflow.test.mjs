@@ -858,3 +858,25 @@ test("tool: structured status, denied and error win over output text", () => {
   assert.equal(rf.phase, "done");
   assert.match(h.ctx.runFlowCard(), /6 tool call\(s\) · f · 5 failed\/denied/);
 });
+
+test("tool: a backend ok verdict is not mistaken for failure by output text", () => {
+  const h = contractHarness();
+  const on = h.watchers[0];
+  h.ctx.runFlowBegin("read-only", "dashboard");
+  const cases = [
+    [{ kind: "tool", tool: "windows_FileSystem", ok: true, status: "ok",
+       output: "File: D:/repo/a.py", call_id: "o1" }, "ok"],
+    [{ kind: "tool", tool: "windows_FileSystem", ok: true,
+       output: "File: D:/repo/b.py", call_id: "o2" }, "ok"],
+    [{ kind: "tool", tool: "windows_FileSystem", ok: false,
+       output: "File: D:/repo/c.py", call_id: "o3" }, "error"],
+    [{ kind: "tool", tool: "legacy", output: "Error: old-style failure", call_id: "o4" }, "error"],
+  ];
+  for (const [ev] of cases) {
+    on({ kind: "tool_start", tool: ev.tool, call_id: ev.call_id, iteration: 1 });
+    on(ev);
+  }
+  const rf = h.ctx.__runflow;
+  assert.deepEqual(Array.from(rf.tools, (t) => t.status), cases.map(([, status]) => status));
+  assert.match(h.ctx.runFlowCard(), /4 tool call\(s\)/);
+});

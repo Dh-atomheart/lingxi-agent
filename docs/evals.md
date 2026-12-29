@@ -112,6 +112,19 @@ For priced attempts with a reported cache breakdown, summaries also expose
 including write premiums. Calls with no cache report or no complete quote are
 not counted as savings; the dashboard shows the cache-report count beside the
 percentage so a high hit rate on three calls cannot look like a blanket claim.
+Usage validation distinguishes blocking accounting fields from breakdown
+warnings: a provider reporting `reasoning` two tokens above `output` is kept as
+a visible warning, but its total input/output/cache counts and reported money
+are still counted. An attempt is never dropped from every summary merely
+because one optional subset is inconsistent; when local pricing is impossible,
+provider-reported amounts remain and the call stays visible as unpriced.
+
+When a model reaches `max_tokens` before emitting any visible text, the loop
+returns a local message explaining that the output budget was consumed by
+internal reasoning and records `LoopResult.truncated`. It does not silently
+retry a larger output budget. A live tool event also carries the same explicit
+`ok`/`status` verdict as its trace, so the browser does not infer failure from
+display text.
 
 ## Tracing is always on
 
