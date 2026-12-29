@@ -204,3 +204,38 @@ def normalize_usage(raw: Any) -> dict:
     if isinstance(source, str) and source:
         usage["billing_source"] = source
     return usage
+
+
+def usage_problems(usage: Any) -> list[str]:
+    """Why a usage record cannot safely be priced (empty means coherent).
+
+    Providers occasionally report counts that contradict their own documented
+    inclusion rules (or a gateway merges two variants).  Clamping those values
+    makes a wrong bill look authoritative.  Keep the raw reading for display,
+    refuse to use it as a price basis, and let the next report be corrected.
+    """
+    if not isinstance(usage, Mapping):
+        return ["usage is not an object"]
+    problems: list[str] = []
+    ints: dict[str, int] = {}
+    for key in ("in", "out", "cache_read", "cache_write", "cache_write_5m",
+                "cache_write_1h", "reasoning"):
+        value = usage.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            problems.append(f"{key} is not a non-negative integer")
+        else:
+            ints[key] = value
+    if "in" not in ints or "out" not in ints:
+        problems.append("total input/output tokens are missing")
+        return problems
+    cached = ints.get("cache_read", 0) + ints.get("cache_write", 0)
+    if cached > ints["in"]:
+        problems.append("cache read/write exceeds total input")
+    long = ints.get("cache_write_1h", 0)
+    if long > ints.get("cache_write", 0):
+        problems.append("1h cache write exceeds total cache write")
+    if ints.get("reasoning", 0) > ints["out"]:
+        problems.append("reasoning exceeds output tokens")
+    return problems

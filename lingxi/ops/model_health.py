@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import tempfile
 import threading
 import time
@@ -26,10 +25,6 @@ MAX_ERROR_CHARS = 400
 _store_lock = threading.RLock()
 _probe_lock = threading.Lock()
 _in_flight: set[tuple[str, str]] = set()
-_SECRET_NAME = re.compile(r"(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$", re.IGNORECASE)
-_SECRET_VALUE = re.compile(
-    r"(?i)(bearer|api[-_ ]?key|x-api-key)(\s*[:=]?\s*)[A-Za-z0-9._\-]{6,}")
-
 PROBE_TOOL = {
     "name": "lingxi_probe",
     "description": "Connectivity probe. Reply by calling this tool with {\"ok\": true}.",
@@ -140,13 +135,9 @@ def record_probe(provider: str, model: str, record: dict) -> dict:
 
 
 def _redact(text: str) -> str:
-    value = str(text or "")
-    for name, secret in os.environ.items():
-        if (secret and len(secret) >= 6 and _SECRET_NAME.search(name)
-                and secret in value):
-            value = value.replace(secret, "***")
-    value = _SECRET_VALUE.sub(r"\1\2***", value)
-    return " ".join(value.split())[:MAX_ERROR_CHARS]
+    from lingxi.ops.redaction import redact
+
+    return " ".join(redact(text).split())[:MAX_ERROR_CHARS]
 
 
 def _error_summary(exc: BaseException) -> str:
@@ -183,13 +174,16 @@ def probe_model(provider: str, model: str) -> dict:
                 base_url=(current.base_url if current.provider == provider else None),
             )
             client = get_client(settings, timeout=PROBE_TIMEOUT)
-            response = client.messages.create(
-                model=model,
-                system="You are a connectivity probe. Reply with OK.",
-                messages=[{"role": "user", "content": "Reply with OK."}],
-                tools=[PROBE_TOOL],
-                max_tokens=PROBE_MAX_TOKENS,
-            )
+            from lingxi.ops import usage_ledger
+
+            with usage_ledger.model_call("probe"):
+                response = client.messages.create(
+                    model=model,
+                    system="You are a connectivity probe. Reply with OK.",
+                    messages=[{"role": "user", "content": "Reply with OK."}],
+                    tools=[PROBE_TOOL],
+                    max_tokens=PROBE_MAX_TOKENS,
+                )
             if not getattr(response, "content", None):
                 raise RuntimeError("the model returned no content blocks")
             ok = True

@@ -884,7 +884,8 @@ def judge_turn(home: Path, turn_id: str, client, model: str, provider: str,
     charged = client.charges(call_id) if hasattr(client, "charges") else None
     if isinstance(charged, dict) and isinstance(charged.get("model_usd"), int | float):
         cost = round(float(charged["model_usd"]), 6)
-    _record_usage(home, provider, model, call_id, n_in, n_out, usage=usage)
+    if not getattr(resp, "_lingxi_attempt_id", None):
+        _record_usage(home, provider, model, call_id, n_in, n_out, usage=usage)
     verdict = parse_verdict(text)
     if verdict is None:
         raise JudgeRefused(f"The judge answered without a readable score ({money(cost)} spent).")

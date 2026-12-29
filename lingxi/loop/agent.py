@@ -31,6 +31,7 @@ import anthropic
 from lingxi import lang
 from lingxi.loop.models import ModelProtocolError
 from lingxi.loop.usage import normalize_usage
+from lingxi.ops import usage_ledger
 from lingxi.tools.registry import Attachment, ToolOutput, ToolRegistry
 
 # Observers let the gateway show tool calls live and let ops/tracing record
@@ -96,9 +97,11 @@ def error_text(exc: BaseException) -> str:
     entry in a run's `errors` map — and two copies of this would drift the
     way the dashboard's two chat implementations once did.
     """
+    from lingxi.ops.redaction import redact
+
     user_message = getattr(exc, "user_message", "")
     if user_message:
-        return str(user_message)
+        return redact(str(user_message))
     message = getattr(exc, "message", "")
     status = getattr(exc, "status_code", 0) or 0
     if message and status:
@@ -120,8 +123,8 @@ def error_text(exc: BaseException) -> str:
                           if retry_after else
                           " Rate limited; retry later or switch models.")
                 text += suffix
-        return text
-    return f"{type(exc).__name__}: {exc}"
+        return redact(text)
+    return redact(f"{type(exc).__name__}: {exc}")
 
 
 @dataclass
@@ -381,38 +384,44 @@ def run_loop(
         response = None
         llm_started = time.perf_counter()
         llm_first = None
-        if can_stream:
-            try:
-                with client.messages.stream(
-                    model=model, system=system, messages=messages,
-                    tools=tool_schemas, max_tokens=max_tokens,
-                ) as s:
-                    for delta in s.text_stream:
-                        if llm_first is None:
-                            llm_first = time.perf_counter()
-                        notify("text", {"delta": delta})
-                    response = s.get_final_message()
-            except Exception as exc:
-                # A 4xx is a decision, not a transport fault: the provider
-                # looked at the request and refused it. Retrying without
-                # streaming asks the same question and gets the same answer,
-                # which doubles what a metered tenant spends on being told no.
-                # A malformed response is also definite: retrying it would pay
-                # for the same unusable tool arguments a second time.
-                if isinstance(exc, ModelProtocolError) or 400 <= getattr(exc, "status_code", 0) < 500:
-                    raise
-                response = None  # any other streaming hiccup → fall back to one call
-        if response is None:
-            response = client.messages.create(
-                model=model,
-                system=system,
-                messages=messages,
-                tools=tool_schemas,
-                max_tokens=max_tokens,
-            )
+        # The stream attempt and a possible non-stream retry are two attempts
+        # of ONE logical decision.  The ledger groups them under this call-id.
+        with usage_ledger.model_call("loop"):
+            if can_stream:
+                try:
+                    with client.messages.stream(
+                        model=model, system=system, messages=messages,
+                        tools=tool_schemas, max_tokens=max_tokens,
+                    ) as s:
+                        for delta in s.text_stream:
+                            if llm_first is None:
+                                llm_first = time.perf_counter()
+                            notify("text", {"delta": delta})
+                        response = s.get_final_message()
+                except Exception as exc:
+                    # A 4xx is a decision, not a transport fault: the provider
+                    # looked at the request and refused it. Retrying without
+                    # streaming asks the same question and gets the same answer,
+                    # which doubles what a metered tenant spends on being told no.
+                    # A malformed response is also definite: retrying it would pay
+                    # for the same unusable tool arguments a second time.
+                    if (isinstance(exc, ModelProtocolError)
+                            or getattr(exc, "_lingxi_output_committed", False)
+                            or 400 <= getattr(exc, "status_code", 0) < 500):
+                        raise
+                    response = None  # any other streaming hiccup → fall back to one call
+            if response is None:
+                response = client.messages.create(
+                    model=model,
+                    system=system,
+                    messages=messages,
+                    tools=tool_schemas,
+                    max_tokens=max_tokens,
+                )
         llm_done = time.perf_counter()
         llm_ev: dict = {"iteration": iteration, "stop_reason": response.stop_reason,
                         "usage": normalize_usage(getattr(response, "usage", None)),
+                        "attempt_id": getattr(response, "_lingxi_attempt_id", None),
                         "duration_ms": int((llm_done - llm_started) * 1000),
                         "ttft_ms": int((llm_first - llm_started) * 1000) if llm_first is not None else None,
                         "context": ctx}
@@ -497,9 +506,10 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     notify("llm_start", start_ev)
     started = time.perf_counter()
     try:
-        response = client.messages.create(
-            model=model, system=final_system, messages=messages,
-            tools=tool_schemas, tool_choice={"type": "none"}, max_tokens=max_tokens)
+        with usage_ledger.model_call("final"):
+            response = client.messages.create(
+                model=model, system=final_system, messages=messages,
+                tools=tool_schemas, tool_choice={"type": "none"}, max_tokens=max_tokens)
     except Exception as exc:
         log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
         return ""
@@ -508,6 +518,7 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
     final_ev: dict = {"iteration": iteration, "kind": "final", "final_answer": True,
                       "stop_reason": response.stop_reason,
                       "usage": normalize_usage(getattr(response, "usage", None)),
+                      "attempt_id": getattr(response, "_lingxi_attempt_id", None),
                       "duration_ms": int((time.perf_counter() - started) * 1000),
                       "ttft_ms": None,
                       "context": ctx}

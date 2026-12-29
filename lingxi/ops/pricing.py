@@ -491,7 +491,14 @@ def _public_row(row: dict) -> dict:
 
 
 def read_ledger(home: Path) -> list[dict]:
-    """Read usage.jsonl, skipping malformed lines rather than failing a page."""
+    """Read legacy rows plus projected managed attempts.
+
+    ``usage.jsonl`` is never rewritten: it is the permanent historical log.
+    Calls made through the managed model client live in
+    ``model-attempts.jsonl`` as start/finish events; finished attempts with a
+    reported usage project into exactly the row shape below.  An attempt
+    without usage is deliberately not projected as zero tokens.
+    """
     rows: list[dict] = []
     try:
         with (home / "usage.jsonl").open("r", encoding="utf-8") as fh:
@@ -502,6 +509,12 @@ def read_ledger(home: Path) -> list[dict]:
                     continue
                 if isinstance(row, dict):
                     rows.append(row)
+    except OSError:
+        pass
+    try:
+        from lingxi.ops.usage_ledger import spend_rows
+
+        rows.extend(spend_rows(home))
     except OSError:
         pass
     return rows

@@ -57,7 +57,7 @@ def test_client_uses_provider_specific_base_url(
     captured = {}
 
     class StubAnthropicClient:
-        def __init__(self, *, api_key, base_url, timeout):
+        def __init__(self, *, api_key, base_url, timeout, max_retries=0):
             captured.update(api_key=api_key, base_url=base_url, timeout=timeout)
 
     provider = PROVIDERS[provider_name]
@@ -75,7 +75,7 @@ def test_client_uses_provider_specific_base_url(
         small_model="", home=tmp_path,
     ))
 
-    assert isinstance(client, StubAnthropicClient)
+    assert isinstance(client._inner, StubAnthropicClient)
     assert captured["base_url"] == selected_url
 
 

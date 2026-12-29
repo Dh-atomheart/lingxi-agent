@@ -29,7 +29,7 @@ def local(tmp_path, monkeypatch):
 def hosted(tmp_path, monkeypatch):
     """A tenant container: every platform variable set."""
     monkeypatch.setenv("LINGXI_HOME", str(tmp_path))
-    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "http://proxy.local:8080")
+    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "https://proxy.local:8080")
     monkeypatch.setenv("LINGXI_PLATFORM_TOKEN", "tenant-token-abc")
     monkeypatch.setenv("LINGXI_PLATFORM_MODEL", "claude-sonnet-5")
     monkeypatch.setenv("LINGXI_PLATFORM_SMALL_MODEL", "claude-haiku-4-5-20251001")
@@ -160,7 +160,7 @@ def test_scoped_credentials_ignore_a_leftover_custom_key(hosted, monkeypatch):
                         api_key="a-user-key", base_url="https://api.anthropic.com")
     client = get_client(settings)
     assert client.api_key == "tenant-token-abc"
-    assert str(client.base_url).rstrip("/") == "http://proxy.local:8080"
+    assert str(client.base_url).rstrip("/") == "https://proxy.local:8080"
 
     # --- model listing: same rule, checked on the wire request itself ---
     captured = {}
@@ -177,7 +177,7 @@ def test_scoped_credentials_ignore_a_leftover_custom_key(hosted, monkeypatch):
     catalog.list_models(PLATFORM, use_cache=False)
     catalog._models_cache.clear()
 
-    assert captured["url"] == "http://proxy.local:8080/v1/models"
+    assert captured["url"] == "https://proxy.local:8080/v1/models"
     assert captured["headers"]["authorization"] == "Bearer tenant-token-abc"
     assert captured["headers"]["x-api-key"] == "tenant-token-abc"
 

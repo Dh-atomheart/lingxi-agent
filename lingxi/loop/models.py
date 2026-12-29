@@ -27,7 +27,9 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from lingxi.config import Settings
+from lingxi.loop.endpoint_policy import EndpointPolicyError, validate_endpoint
 from lingxi.loop.model_capabilities import blocking_reason
+from lingxi.loop.model_runtime import ManagedClient
 from lingxi.loop.usage import normalize_usage
 
 
@@ -396,6 +398,10 @@ def get_client(settings: Settings, *, timeout: float | None = None):
     # and must not leak into a scoped_credentials row's own endpoint.
     base_url = (provider.configured_base_url() if provider.scoped_credentials
                else settings.base_url or provider.configured_base_url())
+    try:
+        base_url = validate_endpoint(base_url)
+    except EndpointPolicyError as exc:
+        raise SystemExit(f"Provider '{settings.provider}': {exc}.") from exc
 
     # a hung network call must never freeze a turn silently
     if timeout is None:
@@ -404,15 +410,28 @@ def get_client(settings: Settings, *, timeout: float | None = None):
     if provider.kind == "anthropic":
         import anthropic
 
-        kwargs: dict = {"api_key": api_key, "timeout": timeout}
+        # Retries are model-runtime policy, not an SDK side effect.  The
+        # default SDK retry would spend quota without an attempt record.
+        kwargs: dict = {"api_key": api_key, "timeout": timeout, "max_retries": 0}
         if base_url:
             kwargs["base_url"] = base_url
         client = anthropic.Anthropic(**kwargs)
         # Spec 011 B1: the hosted free tier's proxy is told which turn each
         # call belongs to, and answers what the turn was charged.
-        return TurnTagged(client) if settings.provider == PLATFORM else client
-    headers = _provider_headers(settings.provider, base_url)
-    return OpenAICompatClient(api_key=api_key, base_url=base_url, timeout=timeout, headers=headers)
+        inner = TurnTagged(client) if settings.provider == PLATFORM else client
+        wire = "anthropic_messages"
+    else:
+        headers = _provider_headers(settings.provider, base_url)
+        inner = OpenAICompatClient(
+            api_key=api_key, base_url=base_url, timeout=timeout, headers=headers)
+        wire = "openai_chat"
+    credential_ref = (
+        "settings:LINGXI_API_KEY"
+        if not provider.scoped_credentials and settings.api_key.strip()
+        else f"env:{provider.key_env}")
+    return ManagedClient(
+        inner, home=settings.home, provider=settings.provider, model=settings.model,
+        endpoint=base_url or "", credential_ref=credential_ref, wire=wire)
 
 
 # OpenCode's endpoints (Go and Zen) are the one place on this list that asks the
@@ -536,8 +555,9 @@ class OpenAICompatClient:
                  headers: dict | None = None):
         import openai
 
-        self._client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=timeout,
-                                     default_headers=headers or None)
+        self._client = openai.OpenAI(
+            api_key=api_key, base_url=base_url, timeout=timeout,
+            default_headers=headers or None, max_retries=0)
         self.messages = SimpleNamespace(create=self._create, stream=self._stream)
 
     def _to_openai(self, *, model, messages, max_tokens, system=None, tools=None,
@@ -658,6 +678,8 @@ class OpenAICompatClient:
         usage = getattr(response, "usage", None)
         adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
+            id=getattr(response, "id", None),
+            model=getattr(response, "model", None),
             stop_reason=_stop_reason(getattr(response.choices[0], "finish_reason", None),
                                      bool(choice.tool_calls)),
             usage=adapted_usage,
@@ -685,6 +707,8 @@ class _OpenAIStream:
         self._tools: dict[int, dict] = {}   # index → {id, name, args, extra}
         self._usage = None
         self._finish_reason = None
+        self._id = None
+        self._model = None
 
     def __enter__(self):
         return self
@@ -697,6 +721,10 @@ class _OpenAIStream:
         stream = self._client._call(
             self._kwargs, stream=True, stream_options={"include_usage": True})
         for chunk in stream:
+            if self._id is None and getattr(chunk, "id", None):
+                self._id = chunk.id
+            if self._model is None and getattr(chunk, "model", None):
+                self._model = chunk.model
             if getattr(chunk, "usage", None):
                 self._usage = chunk.usage
             if not chunk.choices:
@@ -733,6 +761,8 @@ class _OpenAIStream:
         usage = self._usage
         adapted_usage = _adapted_usage(usage)
         return SimpleNamespace(
+            id=self._id,
+            model=self._model,
             stop_reason=_stop_reason(self._finish_reason, bool(self._tools)),
             usage=adapted_usage,
             content=blocks,
@@ -751,7 +781,8 @@ def _adapted_usage(raw):
     if raw is None:
         return SimpleNamespace(
             input_tokens=0, output_tokens=0, cache_read_input_tokens=0,
-            cache_creation_input_tokens=0, _lingxi_usage={"in": 0, "out": 0})
+            cache_creation_input_tokens=0, _lingxi_usage={"in": 0, "out": 0},
+            _lingxi_usage_known=False)
     canonical = normalize_usage(raw)
     cache_read = canonical.get("cache_read")
     cache_write = canonical.get("cache_write")
@@ -763,6 +794,7 @@ def _adapted_usage(raw):
         "cache_read_input_tokens": cache_read or 0,
         "cache_creation_input_tokens": cache_write or 0,
         "_lingxi_usage": canonical,
+        "_lingxi_usage_known": True,
     }
     if canonical.get("cache_write_5m") is not None or canonical.get("cache_write_1h") is not None:
         fields["cache_creation"] = SimpleNamespace(

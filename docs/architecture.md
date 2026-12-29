@@ -286,10 +286,15 @@ the AI judge's, written once when someone presses "Judge this turn" (spec
 own, so the metering proxy answers its exact charge.
 
 Every turn has a `turn_id`, written on the trace's `turn_start` and
-`turn_end`, on each `usage.jsonl` row and in the chat log's meta. Every model
-call writes a `usage.jsonl` row and an `llm` event: the loop's with `kind`
-`loop`, and the small-model calls around it with `gate`, `consolidation`,
-`report`, `triage` or `quick` (`metered()` in `lingxi/ops/tracing.py`). When a
+`turn_end`, on each attempt and in the chat log's meta. The managed client
+(`lingxi/loop/model_runtime.py`) writes an `attempt_started` row before each
+provider request and an `attempt_finished` row with the actual usage. These
+live in `model-attempts.jsonl`; SDK automatic retries are disabled so a retry
+cannot spend money without its own attempt. Older `usage.jsonl` rows remain
+readable and are included in summaries. Every model call still emits an `llm`
+event: the loop's with `kind` `loop`, and the small-model calls around it with
+`gate`, `consolidation`, `report`, `triage` or `quick` (`metered()` in
+`lingxi/ops/tracing.py`). When a
 turn hits `max_iterations`, the loop makes one more call with tools off and
 its `llm` event has `kind` `final` and `final_answer: true`; the waterfall's story line shows
 it as "limit reached → final answer".

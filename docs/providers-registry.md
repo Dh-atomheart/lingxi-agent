@@ -118,3 +118,25 @@ OpenCode.
 A provider that speaks neither wire format still needs code, and still needs a
 proposal. This lowers the cost of the common case; it does not remove the
 review from the uncommon one.
+
+## Managed attempts and endpoints
+
+`get_client` returns a managed client, not a raw SDK object. It records each
+provider request as an attempt in `<home>/model-attempts.jsonl`: the start row
+is written before dispatch, and a finish row carries the status, error class,
+response identity and whatever usage the provider reported. Missing usage is
+not stored as zero. A stream that already showed text is recorded with
+`output_committed: true` and is never silently replayed by the wrapper. The
+legacy `usage.jsonl` remains readable; existing rows are not migrated or
+deleted.
+
+SDK retries are disabled. The managed create path has a bounded retry policy
+(two total attempts by default, `LINGXI_LLM_MAX_ATTEMPTS`) that honours
+`Retry-After` and only retries typed transient failures. Every retry has its
+own attempt row.
+
+An endpoint is part of the credential boundary. URLs must be HTTPS, or HTTP
+only on loopback; userinfo and credential-bearing query parameters are
+refused. Custom providers remain available through HTTPS or an explicit
+loopback proxy. Directory responses are untrusted input: error text is
+redacted before display and catalog numbers will be validated before use.

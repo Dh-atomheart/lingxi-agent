@@ -30,7 +30,7 @@ def fake_keys(monkeypatch):
     # where LINGXI_PLATFORM_MODEL happens to be set, test_get_client_builds_the_
     # right_wire's `settings.model == provider.model` would fail for exactly
     # the reason models_now() exists — the override IS meant to win there.
-    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "http://platform.test")
+    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "https://platform.test")
     monkeypatch.delenv("LINGXI_PLATFORM_MODEL", raising=False)
     monkeypatch.delenv("LINGXI_PLATFORM_SMALL_MODEL", raising=False)
 
@@ -40,6 +40,8 @@ def test_get_client_builds_the_right_wire(name):
     provider = PROVIDERS[name]
     settings = Settings(provider=name, model="", small_model="", api_key="", base_url=None)
     client = get_client(settings)
+    # get_client returns the managed attempt boundary; the wire SDK is inside.
+    client = client._inner
     expected = anthropic.Anthropic if provider.kind == "anthropic" else OpenAICompatClient
     if name == PLATFORM:
         # spec 011 B1: the free tier's client tags each call with its turn

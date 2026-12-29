@@ -423,12 +423,13 @@ def test_on_hosted_the_judge_is_the_platform_small_model_tagged_with_its_own_tur
     from lingxi.config import Settings
     from lingxi.loop.models import TurnTagged
 
-    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "http://proxy.invalid")
+    monkeypatch.setenv("LINGXI_PLATFORM_BASE_URL", "https://proxy.invalid")
     monkeypatch.setenv("LINGXI_PLATFORM_TOKEN", "platform-token-for-test")
     monkeypatch.delenv("LINGXI_PLATFORM_SMALL_MODEL", raising=False)
     monkeypatch.delenv("LINGXI_SMALL_MODEL", raising=False)
     client, model, provider = te.judge_client(Settings(home=tmp_path, provider="lingxi-platform"))
-    assert isinstance(client, TurnTagged) and provider == "lingxi-platform"
+    # get_client adds the managed attempt boundary outside the hosting tag.
+    assert isinstance(client._inner, TurnTagged) and provider == "lingxi-platform"
     assert model == "claude-haiku-4-5-20251001"
 
     # the call carries an X-Lingxi-Turn id of its own, and its exact charge wins

@@ -101,6 +101,14 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
     else:
         base = ((s.base_url if name == s.provider else None)
                 or (prov.configured_base_url() if prov else None))
+    from lingxi.loop.endpoint_policy import EndpointPolicyError, validate_endpoint
+
+    try:
+        base = validate_endpoint(base)
+    except EndpointPolicyError as exc:
+        known = _known_default_ids(name, prov, {"model": "", "small_model": ""}, name == s.provider)
+        return {"provider": name, "model": s.model, "small_model": s.small_model,
+                "endpoint": "", "listed": False, "models": known, "error": str(exc)}
     # Same resolution get_client runs, so the picker names the model a turn on
     # this provider would actually use — not the leftover LINGXI_MODEL that
     # get_client would drop.
@@ -173,9 +181,11 @@ def list_models(provider: str | None = None, *, use_cache: bool = True) -> dict:
     except Exception as exc:
         # Surface the server's actual reason (e.g. xAI's 403 "no credits"), not
         # just "HTTP Error 403" — an HTTPError carries the body on .read().
-        msg = str(exc)
+        from lingxi.ops.redaction import redact
+
+        msg = redact(str(exc))
         try:
-            msg = f"{msg} — {exc.read().decode()[:160]}"
+            msg = redact(f"{msg} — {exc.read().decode()[:160]}")
         except Exception:
             pass
         # still offer the provider's known defaults so the picker isn't empty

@@ -86,8 +86,10 @@ it in. Run `make gate` → green → the eval history records the run.
 
 ## Spend is permanent
 
-Every LLM call's tokens are appended to `~/.lingxi-agent/usage.jsonl`, an append-only
-ledger that a demo reset never wipes. The **Spend** tab of the
+Every managed model call writes a start and finish event to
+`~/.lingxi-agent/model-attempts.jsonl`; older rows in `usage.jsonl` are still
+read and never rewritten. A demo reset never wipes either ledger. An attempt
+with no usage stays visibly unknown rather than contributing a zero. The **Spend** tab of the
 **Observability** page shows the all-time cost and tokens, broken down per
 model and per day. Rows carry the cache-read, cache-write and reasoning subsets
 when the provider reports them; providers that report none stay visibly
@@ -95,6 +97,8 @@ when the provider reports them; providers that report none stay visibly
 current list rates (live catalog rates win when a provider publishes them). A
 provider-reported charge, list value or subscription allowance is kept as a
 fact beside the estimate; it is never overwritten by a later rate-table edit.
+The endpoint policy refuses plaintext HTTP outside loopback and credentials in
+URLs; custom endpoints still work over HTTPS or a loopback proxy.
 The Spend card and tab lead with one total, "$X total · $Y charged + $Z
 estimated", and the model, treg and memory split adds up to it.
 

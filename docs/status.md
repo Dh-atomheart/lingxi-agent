@@ -6,7 +6,7 @@
 Read this before opening a PR or filing an issue: most of what is already
 known-broken is below.
 
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-29
 
 ---
 
@@ -19,7 +19,7 @@ a retrieval gate), tools, and both eval tiers. `lingxi`, `lingxi dashboard`,
 their `mcp_tool` hooks run at SessionStart, UserPromptSubmit, PreToolUse and
 Stop. `command` hooks, which run a program on this machine, are not built.
 
-**2121 deterministic evals are collected, and none of them needs an API key or
+**2137 deterministic evals are collected, and none of them needs an API key or
 a network.** The suite passes on Linux and on Windows; the pass/skip split
 differs by a couple of tests per platform, because a few dozen evals skip
 themselves when the key, the optional extra or the platform binary they
@@ -83,7 +83,7 @@ OpenCode Go is the recommended OpenCode route; Zen's free models remain
 rate-limited. Failures are reported honestly without automatic model/provider
 switching. On 2026-12-29 a single manual probe of `opencode_go` /
 `deepseek-v4.1-flash` passed; Anthropic, OpenAI, DeepSeek and the other
-providers were verified only by offline contract tests here.
+providers were verified only by offline tests here. Managed calls write attempt rows, missing usage is not zero.
 
 ## What is deliberately not built
 

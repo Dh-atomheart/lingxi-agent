@@ -1557,7 +1557,8 @@ def _call_active_model(prompt: str, *, call_kind: str, system: str,
     usage = normalize_usage(getattr(response, "usage", None))
     annotate_usage(settings.provider, settings.model or "", usage)
     tin, tout = int(usage.get("in") or 0), int(usage.get("out") or 0)
-    _record_bypass_usage(settings, call_kind, tin, tout, usage=usage)
+    if not getattr(response, "_lingxi_attempt_id", None):
+        _record_bypass_usage(settings, call_kind, tin, tout, usage=usage)
     if not text:
         raise WorkbenchError(502, "model_error", "The model returned no text")
     return text

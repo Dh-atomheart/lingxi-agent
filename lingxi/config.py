@@ -205,7 +205,9 @@ class Settings:
     provider: str = field(default_factory=lambda: os.getenv("LINGXI_PROVIDER", "anthropic"))
     # Explicit overrides (optional): key, endpoint, and model ids. Left empty,
     # the provider's own key env var and default models are used.
-    api_key: str = field(default_factory=lambda: os.getenv("LINGXI_API_KEY", ""))
+    # Keep credentials out of dataclass repr()/logs. Code that needs the key
+    # passes the attribute to a transport explicitly.
+    api_key: str = field(default_factory=lambda: os.getenv("LINGXI_API_KEY", ""), repr=False)
     base_url: str | None = field(default_factory=lambda: os.getenv("LINGXI_BASE_URL") or None)
     model: str = field(default_factory=lambda: os.getenv("LINGXI_MODEL", ""))
     # Cheap model used by the retrieval gate and the consolidation summarizer.

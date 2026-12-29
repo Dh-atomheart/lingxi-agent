@@ -42,7 +42,7 @@ from pathlib import Path
 
 from lingxi.config import Settings
 from lingxi.loop.usage import normalize_usage
-from lingxi.ops import observability
+from lingxi.ops import observability, usage_ledger
 
 
 def _now() -> str:
@@ -140,6 +140,12 @@ class Tracer:
         own (`kind` "loop"), and the side calls `metered()` reports with
         their own `kind` and model: "gate", "consolidation", "report",
         "triage" and "quick". Each row carries the turn's `turn_id`."""
+        # Providers reached through the managed client already have a
+        # start/finish attempt row.  Writing this row too would double every
+        # looked-up number in the spend chart.  Fake clients in older callers
+        # have no attempt_id and keep the legacy path.
+        if event.get("attempt_id"):
+            return
         usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
         if "cost_reported" not in usage:
             from lingxi.ops import pricing  # local: pricing imports loop.models
@@ -212,18 +218,20 @@ class Tracer:
         self.turn_id = "t_" + secrets.token_hex(8)
         self._write({"type": "turn_start", "turn_id": self.turn_id,
                      "user_message": user_message})
-        if self._otel_tracer:
-            with self._otel_tracer.start_as_current_span(
-                "agent_run",
-                attributes={"openinference.span.kind": "AGENT", "lingxi.user_message": user_message},
-            ) as span:
-                self._span_ctx = span
-                try:
-                    yield self
-                finally:
-                    self._span_ctx = None
-        else:
-            yield self
+        with usage_ledger.turn_scope(self.turn_id):
+            if self._otel_tracer:
+                with self._otel_tracer.start_as_current_span(
+                    "agent_run",
+                    attributes={"openinference.span.kind": "AGENT",
+                                "lingxi.user_message": user_message},
+                ) as span:
+                    self._span_ctx = span
+                    try:
+                        yield self
+                    finally:
+                        self._span_ctx = None
+            else:
+                yield self
 
     def end_turn(self, reply: str, iterations: int) -> None:
         self._write({"type": "turn_end", "turn_id": self.turn_id, "reply": reply,
@@ -248,9 +256,11 @@ class _MeteredMessages:
         self._client, self._kind, self._notify = client, kind, notify
 
     def create(self, **kwargs):
-        response = self._client.messages.create(**kwargs)
+        with usage_ledger.model_call(self._kind):
+            response = self._client.messages.create(**kwargs)
         usage = getattr(response, "usage", None)
         self._notify("llm", {"kind": self._kind, "call_kind": self._kind,
+                             "attempt_id": getattr(response, "_lingxi_attempt_id", None),
                              "model": kwargs.get("model", ""),
                              "usage": normalize_usage(usage)})
         return response

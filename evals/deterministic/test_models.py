@@ -25,7 +25,7 @@ def test_xai_grok_provider_uses_expected_key_endpoint_and_models(monkeypatch, tm
 
     client = models.get_client(settings)
 
-    assert isinstance(client, StubOpenAICompatClient)
+    assert isinstance(client._inner, StubOpenAICompatClient)
     assert captured["api_key"] == "test-xai-key"
     assert captured["base_url"] == "https://api.x.ai/v1"
     assert settings.model == "grok-4"
@@ -135,7 +135,7 @@ def test_deepseek_provider_uses_expected_key_endpoint_and_models(monkeypatch, tm
 
     client = models.get_client(settings)
 
-    assert isinstance(client, StubOpenAICompatClient)
+    assert isinstance(client._inner, StubOpenAICompatClient)
     assert captured["api_key"] == "test-deepseek-key"
     assert captured["base_url"] == "https://api.deepseek.com"
     assert settings.model == "deepseek-v4-pro"
@@ -146,7 +146,7 @@ def test_minimax_provider_uses_expected_key_endpoint_and_models(monkeypatch, tmp
     captured = {}
 
     class StubAnthropicClient:
-        def __init__(self, *, api_key, base_url, timeout, headers=None):
+        def __init__(self, *, api_key, base_url, timeout, headers=None, max_retries=0):
             captured.update(api_key=api_key, base_url=base_url, timeout=timeout,
                             headers=headers)
             self.messages = None
@@ -170,7 +170,7 @@ def test_minimax_provider_uses_expected_key_endpoint_and_models(monkeypatch, tmp
 
     client = models.get_client(settings)
 
-    assert isinstance(client, StubAnthropicClient)
+    assert isinstance(client._inner, StubAnthropicClient)
     assert captured["api_key"] == "test-minimax-key"
     assert captured["base_url"] == "https://api.minimaxi.com/anthropic"
     assert captured["timeout"] == 120.0
