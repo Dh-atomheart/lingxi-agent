@@ -45,6 +45,12 @@
 #   small_model_env       env var that overrides `small_model` at call time
 #   scoped_credentials    ignore LINGXI_API_KEY / LINGXI_BASE_URL; use only this
 #                         row's own key_env / base_url_env
+#   data_policy           optional evidence-backed facts: region, retention,
+#                         training, zero_data_retention, prompt_cache,
+#                         auto_fallback, source, checked_at. Missing means
+#                         unknown — never "safe". Unknown blocks automatic
+#                         fallback and explicit prompt caching, not a manually
+#                         chosen call.
 #
 # Model ids age. When one 404s, fix the row -- every past race and spend figure
 # is derived at read time, so a correction here fixes history too.
