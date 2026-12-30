@@ -15,7 +15,7 @@ from lingxi.db import connect
 from lingxi.gateway import sources as gateway_sources
 from lingxi.gateway.sources import hooks_allowed
 from lingxi.loop import prompt_cache, trim
-from lingxi.loop.agent import LoopResult, Observer, run_loop
+from lingxi.loop.agent import LoopResult, Observer, error_text, run_loop
 from lingxi.loop.models import get_client
 from lingxi.memory import brain, reports
 from lingxi.ops import observability, pricing
@@ -220,20 +220,29 @@ class Lingxi:
             # A Side Chat turn must always go through the full prompt builder:
             # the quick graph route has no frozen parent snapshot and would
             # silently drop it. Normal turns keep their existing routing.
-            if self.settings.graph_workflows and side_context is None:
-                try:
-                    result = self._respond_via_graph(
-                        user_message, notify, stream, cancel=cancel)
-                except Exception as exc:
-                    if cancel is not None and cancel.is_set():
-                        raise InterruptedError("The turn was cancelled.") from exc
-                    notify("graph_end", {"workflow": "triage", "ms": 0, "steps": 0,
-                                         "path": [], "error": repr(exc)})
-                    result = None
-            if result is None:
-                result = self._run_full_turn(
-                    user_message, notify, stream, cancel=cancel,
-                    side_context=side_context)
+            try:
+                if self.settings.graph_workflows and side_context is None:
+                    try:
+                        result = self._respond_via_graph(
+                            user_message, notify, stream, cancel=cancel)
+                    except Exception as exc:
+                        if (cancel is not None and cancel.is_set()) or (
+                                getattr(exc, "_lingxi_no_fail_open", False)):
+                            raise
+                        notify("graph_end", {"workflow": "triage", "ms": 0, "steps": 0,
+                                             "path": [], "error": repr(exc)})
+                        result = None
+                if result is None:
+                    result = self._run_full_turn(
+                        user_message, notify, stream, cancel=cancel,
+                        side_context=side_context)
+            except Exception as exc:
+                # A long turn may already have run real tools before the final
+                # provider call fails. Keep a compact durable record so the
+                # next turn is not blind and the failure survives a restart.
+                self._record_failed_turn(
+                    user_message, source, exc, turn_events, cancel=cancel)
+                raise
             result.notices = list(self._turn_notices)
             if self._turn_context:
                 # consolidation must not keep the plugin's brief again as new facts
@@ -255,9 +264,6 @@ class Lingxi:
                 if report is not None:
                     result.reply = reply
                     notify("report", report)
-            if on_final is not None:
-                on_final(result)
-
             quick = captured.get("graph_route", {}).get("target") == "quick_reply"
 
             def _status(call: dict) -> str:
@@ -303,6 +309,11 @@ class Lingxi:
             row_id = self.session.add_exchange(user_message, result.reply,
                                                tool_calls=result.tool_calls,
                                                source=source, meta=meta)
+            # A Run may only be marked done once its answer is durably in the
+            # conversation. A failed insert above must surface as a Run error,
+            # not leave a completed Run whose final reply is missing on reload.
+            if on_final is not None:
+                on_final(result)
             if self._turn_owner == "plugin" and hook_vars is not None:
                 outcome = self._stop_capture(hook_vars, result.reply)
                 state = ("in_doubt" if outcome.capture_ambiguous
@@ -336,6 +347,38 @@ class Lingxi:
         if ((cancel is None or not cancel.is_set()) and not self._capture_stopped):
             self._after_turn(hook_vars, result.reply)
         return result
+
+    def _record_failed_turn(self, user_message: str, source: str, exc: BaseException,
+                            turn_events: list[tuple[str, dict]], *,
+                            cancel: threading.Event | None = None) -> None:
+        """Keep a failed or stopped turn in history without replaying tools.
+
+        Only the compact tool note is retained, not raw messages or an
+        orphaned tool_use. Failure rows are closed for later memory
+        consolidation so an error transcript cannot become a fact.
+        """
+        if self.memory is None:
+            return
+        if isinstance(exc, InterruptedError) or (cancel is not None and cancel.is_set()):
+            reply = "本轮已停止，没有生成完整回答。"
+            error = "cancelled"
+        else:
+            error = error_text(exc)
+            reply = f"本轮未能完成：{error}"
+        tools = [dict(ev) for kind, ev in turn_events if kind == "tool" and isinstance(ev, dict)]
+        try:
+            row_id = self.session.add_exchange(
+                user_message, reply, tool_calls=tools or None, source=source,
+                meta={"failed": True, "error": error})
+            if row_id is not None:
+                self.conn.execute(
+                    "UPDATE chat_log SET consolidated=1 WHERE session_id=? "
+                    "AND id IN (SELECT id FROM chat_log WHERE session_id=? "
+                    "ORDER BY id DESC LIMIT 2)",
+                    (self.session.session_id, self.session.session_id))
+                self.conn.commit()
+        except Exception:
+            log.exception("the failed turn could not be recorded")
 
     def _hook_variables(self, source: str, user_message: str) -> dict:
         """What a hook's ${name}s are replaced with (spec 021). The session
@@ -639,6 +682,12 @@ class Lingxi:
                 cancel=cancel),
         )
         state = run_graph(graph, {"message": user_message}, observer=notify)
+        if "full_agent" in (state.get("errors") or {}):
+            # The main loop already spent its finite retry budget. Failing open
+            # here would run the whole turn a second time and repeat tools.
+            terminal = RuntimeError(str(state["errors"]["full_agent"]))
+            terminal._lingxi_no_fail_open = True
+            raise terminal
         if isinstance(state.get("result"), LoopResult):
             return state["result"]
         if state.get("reply"):

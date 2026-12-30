@@ -97,15 +97,22 @@ class GatewayAgentRunner:
     def _respond(self, text: str, session_id: str | None = None,
                  cancel: threading.Event | None = None):
         try:
+            initial = self._agent is None
             if self._agent is None:
                 self._agent = self._agent_factory()
-                self._agent.session.session_id = session_id or self._session_id
-            elif session_id and self._agent.session.session_id != session_id:
+            target_session = session_id or self._session_id
+            session = self._agent.session
+            if initial or (session_id and session.session_id != session_id):
                 # One agent, many conversations: a channel switch reloads that
                 # conversation's tail instead of opening a second agent (a
                 # second agent would be a second SQLite connection and a second
                 # MCP bridge — one `uvx windows-mcp` per channel).
-                self._agent.session.switch(session_id)
+                # The first turn after a process restart must load its stored
+                # conversation too; assigning an id alone leaves it blind.
+                if hasattr(session, "switch"):
+                    session.switch(target_session)
+                else:
+                    session.session_id = target_session
             result = self._agent.respond(
                 text, observer=self._observer, source=self.source,
                 **({"cancel": cancel} if cancel is not None else {})

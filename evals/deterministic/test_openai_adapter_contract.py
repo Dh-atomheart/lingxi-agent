@@ -9,7 +9,12 @@ import pytest
 from evals.helpers import ScriptedClient, response, text_block, tool_block
 from lingxi.loop import agent
 from lingxi.loop.agent import ModelOutputTruncated, error_text, run_loop
-from lingxi.loop.models import ModelProtocolError, OpenAICompatClient, _OpenAIStream
+from lingxi.loop.models import (
+    IncompleteStreamError,
+    ModelProtocolError,
+    OpenAICompatClient,
+    _OpenAIStream,
+)
 from lingxi.tools.registry import Tool, ToolRegistry
 
 
@@ -76,6 +81,27 @@ def test_stream_length_finish_reason_is_not_lost():
     stream = _OpenAIStream(client, {"model": "m"})
     assert list(stream.text_stream) == ["half"]
     assert stream.get_final_message().stop_reason == "max_tokens"
+
+
+def test_a_clean_stream_eof_without_a_finish_reason_is_not_a_complete_answer():
+    chunks = [
+        _chunk(content="partial "),
+        _chunk(content="answer", finish_reason=None),
+    ]
+    stream = _OpenAIStream(_client(chunks), {"model": "m"})
+    assert list(stream.text_stream) == ["partial ", "answer"]
+    with pytest.raises(IncompleteStreamError, match="may be truncated"):
+        stream.get_final_message()
+
+
+def test_a_complete_stream_with_its_final_reason_is_unaffected():
+    chunks = [
+        _chunk(content="complete"),
+        _chunk(content=None, finish_reason="stop"),
+    ]
+    stream = _OpenAIStream(_client(chunks), {"model": "m"})
+    assert list(stream.text_stream) == ["complete"]
+    assert stream.get_final_message().stop_reason == "end_turn"
 
 
 def test_parallel_tool_images_follow_all_tool_messages():

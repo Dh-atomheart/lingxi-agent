@@ -79,7 +79,7 @@ must produce a strictly smaller prompt on each retry.
 
 ## Calls and failures
 
-One logical model decision has at most three real dispatches by default
+One logical model decision has at most five real dispatches by default
 (`LINGXI_LLM_MAX_ATTEMPTS`). Its first stream, any retry of that request, a
 non-stream fallback and a rebuild after a context rejection all consume the
 same count. Inside that scope `ManagedClient` records one attempt and does

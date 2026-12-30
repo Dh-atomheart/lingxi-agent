@@ -17,8 +17,12 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 MAX_RETRY_WAIT = 30.0
-BASE_RETRY_WAIT = 0.5
-DEFAULT_MAX_ATTEMPTS = 3
+BASE_RETRY_WAIT = 1.0
+# Long agent turns use many sequential provider calls.  Three fast retries
+# exhaust in about a second, which is shorter than a normal network blip; five
+# attempts with 1/2/4/8s backoff ride out that class of outage while remaining
+# strictly finite and bounded.
+DEFAULT_MAX_ATTEMPTS = 5
 _CALLER_OWNS_RETRIES: ContextVar[bool] = ContextVar(
     "lingxi_caller_owns_model_retries", default=False)
 

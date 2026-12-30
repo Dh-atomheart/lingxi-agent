@@ -135,7 +135,7 @@ not stored as zero. A stream that already showed text is recorded with
 legacy `usage.jsonl` remains readable; existing rows are not migrated or
 deleted.
 
-SDK retries are disabled. A loop decision has three total dispatches by
+SDK retries are disabled. A loop decision has five total dispatches by
 default (`LINGXI_LLM_MAX_ATTEMPTS`): its first stream, retries, a non-stream
 fallback and a rebuild after a context rejection all share that budget. A
 429 rate limit, 408, 5xx and temporary transport failure can be retried

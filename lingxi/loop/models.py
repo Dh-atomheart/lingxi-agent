@@ -37,6 +37,10 @@ class ModelProtocolError(RuntimeError):
     """The provider returned a response shape Lingxi cannot use safely."""
 
 
+class IncompleteStreamError(RuntimeError):
+    """An OpenAI-wire stream ended normally without declaring it was complete."""
+
+
 _FINISH_REASONS = {
     "length": "max_tokens",
     "content_filter": "refusal",
@@ -716,6 +720,7 @@ class _OpenAIStream:
         self._finish_reason = None
         self._id = None
         self._model = None
+        self._streamed = False
 
     def __enter__(self):
         return self
@@ -754,8 +759,13 @@ class _OpenAIStream:
                     slot["args"] += tc.function.arguments
                 if getattr(tc, "extra_content", None):
                     slot["extra"] = tc.extra_content
+        self._streamed = True
 
     def get_final_message(self):
+        if self._streamed and self._finish_reason is None:
+            raise IncompleteStreamError(
+                f"{self._kwargs.get('model', 'model')}: the response stream ended "
+                "without a finish_reason; the reply may be truncated.")
         blocks = []
         text = "".join(self._text)
         if text:

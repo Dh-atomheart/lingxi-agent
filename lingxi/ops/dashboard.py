@@ -162,9 +162,12 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
         # take this branch and behave exactly as before.
         previous = None
         if sid:
+            # Reload even when the id matches the live session: after a process
+            # restart the dashboard reuses the resumed id, but the fresh
+            # Session has an empty history until switch() reads chat_log.
             if sid != agent.session.session_id:
                 previous = (agent.session.session_id, agent.session.history)
-                agent.session.switch(sid)
+            agent.session.switch(sid)
         else:
             maybe_rotate_session(agent)
         side_error = None

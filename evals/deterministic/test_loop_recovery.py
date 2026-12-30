@@ -10,6 +10,7 @@ import pytest
 
 from lingxi.loop import agent
 from lingxi.loop.model_capabilities import classify_model
+from lingxi.loop.model_contracts import classify_error
 from lingxi.loop.model_plan import make_model_plan
 from lingxi.loop.model_retry import ModelRecoveryFailed
 from lingxi.tools.registry import Tool, ToolOutput, ToolRegistry
@@ -38,6 +39,14 @@ class ApiError(Exception):
 
 class RemoteProtocolError(Exception):
     """Same class name/shape as httpx when a streaming body is cut short."""
+
+
+class APIConnectionError(Exception):
+    """Same class name/shape as the OpenAI client's transport failure."""
+
+
+class ReadError(Exception):
+    """Same class name/shape as httpx's raw stream read failure."""
 
 
 def _resp(text: str = "", tool_uses=None):
@@ -79,7 +88,6 @@ class _CreateScript:
 
 @pytest.fixture(autouse=True)
 def _attempts_and_clock(monkeypatch):
-    monkeypatch.setenv("LINGXI_LLM_MAX_ATTEMPTS", "3")
     sleeps: list[float] = []
     monkeypatch.setattr(agent.time, "sleep", lambda seconds: sleeps.append(seconds))
     yield sleeps
@@ -274,6 +282,63 @@ def test_a_remote_stream_close_before_output_uses_the_retry_budget(
     assert seen[-1][1]["recoveries"][0]["kind"] == "transport"
 
 
+def test_an_api_connection_failure_uses_the_retry_budget(_attempts_and_clock):
+    client = _CreateScript([
+        APIConnectionError("Connection error."),
+        _resp("after reconnect"),
+    ])
+    seen = []
+    result = agent.run_loop(
+        client, "model", "sys", [{"role": "user", "content": "hi"}],
+        ToolRegistry(), observer=lambda kind, event: seen.append((kind, event)),
+    )
+    assert result.reply == "after reconnect"
+    assert len(client.calls) == 2
+    assert seen[-1][1]["attempts"] == 2
+    assert seen[-1][1]["recoveries"][0]["kind"] == "transport"
+
+
+def test_a_failed_summary_after_real_work_keeps_the_tool_iteration(
+        _attempts_and_clock):
+    from lingxi.loop.agent import LIMIT_REPLY
+
+    registry = ToolRegistry()
+    registry.register(Tool("work", "does work", {"type": "object", "properties": {}},
+                           lambda **_: "saved file"))
+    client = _CreateScript(
+        [_resp(tool_uses=[_tool("c1")])]
+        + [APIConnectionError("Connection error.") for _ in range(5)])
+    result = agent.run_loop(
+        client, "model", "sys", [{"role": "user", "content": "build it"}], registry,
+        max_iterations=1, max_tokens=100,
+    )
+    assert result.reply == LIMIT_REPLY
+    assert result.limit_reached is True
+    assert [call["tool"] for call in result.tool_calls] == ["work"]
+    assert len(client.calls) == 6
+
+
+def test_a_raw_stream_read_error_uses_the_retry_budget(_attempts_and_clock):
+    client = _StreamThenCreate(ReadError("peer disconnected mid-body"), _resp("after read retry"))
+    result = agent.run_loop(
+        client, "model", "sys", [{"role": "user", "content": "hi"}],
+        ToolRegistry(), stream=True,
+    )
+    assert result.reply == "after read retry"
+    assert client.calls == ["stream", "create"]
+
+
+def test_a_cancellation_is_never_classified_as_a_retryable_transport_error():
+    info = classify_error(InterruptedError("stopped by the caller"))
+    assert info.kind == "cancelled" and info.retryable is False
+
+    client = _CreateScript([InterruptedError("stopped by the caller"), _resp("must not run")])
+    with pytest.raises(InterruptedError):
+        agent.run_loop(
+            client, "model", "sys", [{"role": "user", "content": "hi"}], ToolRegistry())
+    assert len(client.calls) == 1
+
+
 def test_retry_after_beyond_the_wait_limit_fails_without_sleeping(_attempts_and_clock):
     client = _StreamThenCreate(ApiError(429, "busy", {"Retry-After": "120"}))
     with pytest.raises(ModelRecoveryFailed) as caught:
@@ -285,15 +350,16 @@ def test_retry_after_beyond_the_wait_limit_fails_without_sleeping(_attempts_and_
 
 def test_repeated_rate_limits_are_bounded_and_explained(_attempts_and_clock):
     client = _CreateScript([ApiError(429, "rate limited"), ApiError(429, "rate limited"),
+                            ApiError(429, "rate limited"), ApiError(429, "rate limited"),
                             ApiError(429, "rate limited")])
     with pytest.raises(ModelRecoveryFailed) as caught:
         agent.run_loop(client, "model", "sys", [{"role": "user", "content": "hi"}],
                        ToolRegistry())
-    assert len(client.calls) == 3
-    assert "3 attempts" in caught.value.user_message
+    assert len(client.calls) == 5
+    assert "5 attempts" in caught.value.user_message
     assert "rate limited" in caught.value.user_message
     assert agent.error_text(caught.value) == caught.value.user_message
-    assert len(_attempts_and_clock) == 2
+    assert len(_attempts_and_clock) == 4
 
 
 def test_quota_failure_is_not_retried(_attempts_and_clock):
@@ -310,8 +376,8 @@ def test_stream_and_non_stream_fallback_share_one_attempt_budget(_attempts_and_c
     with pytest.raises(ModelRecoveryFailed):
         agent.run_loop(client, "model", "sys", [{"role": "user", "content": "hi"}],
                        ToolRegistry(), stream=True)
-    assert client.calls == ["stream", "create", "create"]
-    assert len(_attempts_and_clock) == 2
+    assert client.calls == ["stream", "create", "create", "create", "create"]
+    assert len(_attempts_and_clock) == 4
 
 
 def test_managed_client_does_not_multiply_the_loop_retry_budget(
@@ -332,9 +398,9 @@ def test_managed_client_does_not_multiply_the_loop_retry_budget(
     with usage_ledger.turn_scope("recover"), pytest.raises(ModelRecoveryFailed):
         agent.run_loop(client, "m", "sys", [{"role": "user", "content": "hi"}],
                        ToolRegistry())
-    assert len(calls) == 3, "three outer attempts, not three attempts each"
+    assert len(calls) == 5, "five outer attempts, not five attempts each"
     rows = usage_ledger.read_attempts(tmp_path)
-    assert len(rows) == 3 and len({row["call_id"] for row in rows}) == 1
+    assert len(rows) == 5 and len({row["call_id"] for row in rows}) == 1
 
 
 def test_an_unsettled_attempt_still_blocks_a_loop_retry_under_a_dollar_budget(

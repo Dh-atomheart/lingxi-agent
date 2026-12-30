@@ -80,6 +80,25 @@ test("save success blocks navigation when typing arrives during the save", async
   assert.equal(await leaving, false, "still dirty after save; navigation stays blocked");
 });
 
+test("leaving during an in-flight save does not prompt again once it is clean", async () => {
+  const dirty = harness();
+  const edit = { content: "latest", baseline: "old" };
+  let saveCalls = 0, discardCalls = 0, finish;
+  edit.savingPromise = new Promise((resolve) => { finish = resolve; });
+  const guard = dirty.createGuard({
+    currentEditor: () => edit,
+    choose: async () => { saveCalls += 1; return "discard"; },
+    save: async () => true,
+    onDiscard: () => { discardCalls += 1; },
+  });
+  const leaving = guard.leave("open-file");
+  edit.baseline = edit.content;
+  finish();
+  assert.equal(await leaving, true, "the completed save allows navigation");
+  assert.equal(saveCalls, 0, "a clean editor has nothing left to ask about");
+  assert.equal(discardCalls, 0, "a clean editor must not discard its saved content");
+});
+
 test("guard rejects a stale editor when the current editor identity changed", async () => {
   const dirty = harness();
   let edit = { content: "A", baseline: "base" };

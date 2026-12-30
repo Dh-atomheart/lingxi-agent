@@ -69,6 +69,10 @@ def classify_error(exc: BaseException) -> ErrorInfo:
     name = type(exc).__name__.lower()
     if "timeout" in name or isinstance(exc, TimeoutError):
         return ErrorInfo("timeout", True, status)
+    # InterruptedError subclasses OSError but represents a caller's stop, not
+    # a network failure.  Never retry a cancellation as a transport fault.
+    if isinstance(exc, InterruptedError):
+        return ErrorInfo("cancelled", False, status)
     if isinstance(exc, (ConnectionError, OSError)):
         return ErrorInfo("transport", True, status)
     # httpx raises RemoteProtocolError when the peer drops a chunked response
@@ -76,8 +80,13 @@ def classify_error(exc: BaseException) -> ErrorInfo:
     # supplied by the model: retrying is safe while no text was committed (the
     # loop enforces that separately).  Other malformed JSON/protocol errors
     # still fail closed below.
-    if "remoteprotocol" in name or "incomplete chunked read" in low or (
-            "peer closed connection" in low and "complete message body" in low):
+    if ("remoteprotocol" in name or "apiconnection" in name
+            or "connecterror" in name or "networkerror" in name
+            or "transporterror" in name or "readerror" in name
+            or "writeerror" in name or "closeerror" in name
+            or "incompletestream" in name
+            or "incomplete chunked read" in low or (
+            "peer closed connection" in low and "complete message body" in low)):
         return ErrorInfo("transport", True, status)
     if "cancel" in name or "abort" in name:
         return ErrorInfo("cancelled", False, status)

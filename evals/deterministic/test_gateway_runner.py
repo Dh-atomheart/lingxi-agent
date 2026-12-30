@@ -475,4 +475,6 @@ def test_the_runner_switches_session_instead_of_building_a_second_agent():
 
     assert len(created) == 1, "只该有一个 agent"
     assert seen == ["discord:111:222", "discord:111:999", "discord:111:999"]
-    assert switched == ["discord:111:999"], "同一个频道连续说话不该重复切换"
+    # The first turn also loads its conversation after a Restart: assigning the
+    # resumed id alone would leave the fresh Session with empty history.
+    assert switched == ["discord:111:222", "discord:111:999"]

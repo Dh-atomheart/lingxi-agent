@@ -807,8 +807,14 @@ def _final_answer(client, model: str, system: str, messages: list[dict], tools: 
             model_window=model_window, window_source=window_source,
             cache_epoch=cache_epoch, tool_choice={"type": "none"},
             projection=projection)
-    except (ModelRecoveryFailed, ContextWindowExceeded, BudgetExceeded, InterruptedError):
+    except (BudgetExceeded, InterruptedError):
         raise
+    except (ModelRecoveryFailed, ContextWindowExceeded) as exc:
+        # The earlier iterations already did real work. A failed summary call
+        # at the limit must not throw that away; return the explicit limit
+        # reply so the caller can persist the collected tool record.
+        log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
+        return ""
     except Exception as exc:
         log.warning("the final answer after the iteration limit failed: %s", error_text(exc))
         return ""

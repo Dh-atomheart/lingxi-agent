@@ -59,11 +59,17 @@
       if (!editorDirty(edit)) return true;
       if (busy) return false;
       busy = true;
+      var alreadyClean = {};
       return Promise.resolve().then(function(){
         if (edit.savingPromise) return edit.savingPromise;
       }).then(function(){
+        // A save already in flight may have made the editor clean while we
+        // waited. Do not ask for a second decision or discard its result.
+        if (opts.currentEditor() === edit && !editorDirty(edit)) return alreadyClean;
+        if (opts.currentEditor() !== edit) return false;
         return opts.choose(edit, reason || "leave");
       }).then(function(choice){
+        if (choice === alreadyClean) return true;
         choice = choice === "save" || choice === "discard" ? choice : "cancel";
         if (opts.currentEditor() !== edit) return false;
         if (choice === "cancel") return false;
