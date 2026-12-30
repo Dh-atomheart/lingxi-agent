@@ -353,6 +353,13 @@ def _wait_between_attempts(state: _AttemptState, seconds: float) -> None:
     state.waited += seconds
 
 
+def _raise_if_cancelled(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        error = InterruptedError("The turn was cancelled before the next step.")
+        error.user_message = "The turn was cancelled."  # type: ignore[attr-defined]
+        raise error
+
+
 def _dispatch_once(client, request: dict, notify: Observer,
                    state: _AttemptState):
     """Make exactly one provider request; no retry happens below this line."""
@@ -362,6 +369,7 @@ def _dispatch_once(client, request: dict, notify: Observer,
         try:
             with client.messages.stream(**request) as stream:
                 for delta in stream.text_stream:
+                    _raise_if_cancelled(state.cancel)
                     saw_text = True
                     if state.first_token_at is None:
                         state.first_token_at = time.perf_counter()
@@ -426,6 +434,7 @@ def _request_model(client, *, model: str, system: str, messages: list[dict],
     consumed = len(messages)
     with caller_owns_retries(), usage_ledger.model_call(kind):
         while True:
+            _raise_if_cancelled(state.cancel)
             fit = fit_context(
                 source, system, tools_schemas, plan,
                 current_start=max(0, current_start - source_base),
@@ -463,10 +472,13 @@ def _request_model(client, *, model: str, system: str, messages: list[dict],
             repair = False
             with usage_ledger.cache_epoch_scope(cache_epoch):
                 while True:
+                    _raise_if_cancelled(state.cancel)
                     try:
                         response = _dispatch_once(client, request, notify, state)
                     except _AttemptFailure as failure:
                         exc = failure.error
+                        if state.cancel is not None and state.cancel.is_set():
+                            _raise_if_cancelled(state.cancel)
                         if failure.preflight:
                             raise exc
                         info = classify_error(exc)
@@ -601,6 +613,7 @@ def run_loop(
     projection: _ProjectionState | None = None
 
     for iteration in range(1, max_iterations + 1):
+        _raise_if_cancelled(cancel)
         result.iterations = iteration
         snapshot = tools.snapshot()
         tool_schemas = tools.schemas(snapshot)
@@ -656,6 +669,25 @@ def run_loop(
         tool_results = []
         for call in tool_uses:
             started = time.perf_counter()
+            if cancel is not None and cancel.is_set():
+                # Do not start this tool or ask any hook to run it.  A paired
+                # result still belongs here so the saved transcript remains
+                # protocol-valid for a later turn.
+                text = f"Tool '{call.name}' was cancelled before it ran."
+                event = {
+                    "tool": call.name, "args": call.input, "output": text,
+                    "call_id": call.id,
+                    "duration_ms": int((time.perf_counter() - started) * 1000),
+                    "ok": False, "status": "error", "error": text,
+                    "error_code": "cancelled", "cancelled": True,
+                }
+                result.tool_calls.append(event)
+                notify("tool", event)
+                tool_results.append(_tool_result_block(
+                    call.id, text, [], is_error=True,
+                    image_policy=model_plan.image_policy,
+                    supported_image_types=model_plan.supported_image_types))
+                continue
             notify("tool_start", {"tool": call.name, "call_id": call.id, "iteration": iteration})
             deny, extra = before_tool(call.name, call.input) if before_tool else (None, "")
             # The verdict is decided from the tool's own output and explicit

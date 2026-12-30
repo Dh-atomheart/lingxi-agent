@@ -20,7 +20,7 @@ from lingxi.daemon.discovery import (
     remove_discovery,
     write_discovery,
 )
-from lingxi.daemon.lifecycle import InstanceLock
+from lingxi.daemon.lifecycle import InstanceLock, LifecycleCoordinator
 from lingxi.daemon.protocol import APP_ID, LOCK_FILENAME, PROTOCOL_VERSION
 from lingxi.daemon.server import make_server
 
@@ -32,7 +32,7 @@ class BackgroundServices:
     runner: Any
 
 
-def _start_background() -> BackgroundServices:
+def _start_background(coordinator: Any = None) -> BackgroundServices:
     """Start gateways, push registration and the scheduled-task thread."""
     from lingxi.app import Lingxi
     from lingxi.config import load_settings
@@ -53,7 +53,11 @@ def _start_background() -> BackgroundServices:
 
     gateway_items = [item for item in INTEGRATIONS if item.reload.value == "gateway"]
     supervisor = GatewaySupervisor(
-        {"telegram": start_telegram, "discord": start_discord, "whatsapp": start_whatsapp},
+        {
+            "telegram": lambda: start_telegram(coordinator=coordinator),
+            "discord": lambda: start_discord(coordinator=coordinator),
+            "whatsapp": lambda: start_whatsapp(coordinator=coordinator),
+        },
         {item.key: tuple(field.name for field in item.env) for item in gateway_items},
     )
     register_gateway_status_provider(supervisor.status)
@@ -63,7 +67,10 @@ def _start_background() -> BackgroundServices:
     sched_runner = None
     try:
         push.register_all()
-        sched_runner = _Runner(Lingxi, session_id="schedule", source="schedule")
+        # The scheduler's whole tick (claim, model, delivery) holds one lease;
+        # its runner must not acquire a nested lease that draining would reject.
+        sched_runner = _Runner(
+            Lingxi, session_id="schedule", source="schedule")
         sched_home = load_settings().home
 
         def _deliver(task, text: str, images, home=sched_home):
@@ -75,7 +82,8 @@ def _start_background() -> BackgroundServices:
             return ok, f"{note} · saved to {path}"
 
         scheduler_thread = _scheduler.Scheduler(
-            lambda: connect(sched_home), sched_runner, _deliver
+            lambda: connect(sched_home), sched_runner, _deliver,
+            coordinator=coordinator,
         )
         scheduler_thread.start()
     except BaseException:
@@ -94,7 +102,9 @@ def _stop_background(services: BackgroundServices | None) -> None:
     if services is None:
         return
     try:
-        services.scheduler.stop()
+        still_active = services.scheduler.stop()
+        if still_active is True and hasattr(services.scheduler, "wait_idle"):
+            services.scheduler.wait_idle()
     finally:
         try:
             services.runner.close()
@@ -188,6 +198,7 @@ def run_daemon(
     info = None
     services = None
     runs = None
+    coordinator = LifecycleCoordinator()
     token = new_token()
     actual_token = token
     previous_sigterm = None
@@ -195,11 +206,16 @@ def run_daemon(
     try:
         factory = server_factory or make_server
         server, info = factory(token=token, port=0, host="127.0.0.1")
+        try:
+            server.home = str(home_path)
+        except Exception:
+            pass
         from lingxi.daemon.runs import RunManager
 
-        runs = RunManager(home_path)
+        runs = RunManager(home_path, coordinator=coordinator)
         runs.start()
         server.run_manager = runs
+        server.coordinator = coordinator
         _set_info_home(info, home_path)
         actual_token = _info_value(info, "token", token)
         port = _info_value(info, "port", None)
@@ -208,7 +224,10 @@ def run_daemon(
         write_discovery(discovery_file, info)
         print(f"Lingxi daemon → http://127.0.0.1:{port}", flush=True)
         if start_background:
-            services = (background_starter or _start_background)()
+            if background_starter is None:
+                services = _start_background(coordinator=coordinator)
+            else:
+                services = background_starter()
         if (
             serve_forever
             and threading.current_thread() is threading.main_thread()
@@ -226,6 +245,16 @@ def run_daemon(
         except KeyboardInterrupt:
             pass
     finally:
+        coordinator.begin_drain()
+        if runs is not None:
+            try:
+                runs.begin_drain()
+            except Exception:
+                pass
+        # A normal shutdown already waited for all registered work.  On an
+        # interrupt this is the one wait that keeps a claimed turn from being
+        # abandoned halfway through its last write.
+        coordinator.wait_idle()
         try:
             if runs is not None:
                 runs.stop(timeout=1.0)

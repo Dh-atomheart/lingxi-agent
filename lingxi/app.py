@@ -137,7 +137,9 @@ class Lingxi:
             self.mcp_bridge.close()
 
     def respond(self, user_message: str, observer: Observer | None = None,
-                source: str = "cli", stream: bool = False) -> LoopResult:
+                source: str = "cli", stream: bool = False, *,
+                cancel: threading.Event | None = None,
+                on_final=None) -> LoopResult:
         """One full turn: assemble working memory → run the loop → persist.
         `source` tags which gateway the message arrived through (cli / voice /
         telegram / dashboard), so the unified chat can show its origin.
@@ -193,13 +195,17 @@ class Lingxi:
             result = None
             if self.settings.graph_workflows:
                 try:
-                    result = self._respond_via_graph(user_message, notify, stream)
+                    result = self._respond_via_graph(
+                        user_message, notify, stream, cancel=cancel)
                 except Exception as exc:
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError("The turn was cancelled.") from exc
                     notify("graph_end", {"workflow": "triage", "ms": 0, "steps": 0,
                                          "path": [], "error": repr(exc)})
                     result = None
             if result is None:
-                result = self._run_full_turn(user_message, notify, stream)
+                result = self._run_full_turn(
+                    user_message, notify, stream, cancel=cancel)
             result.notices = list(self._turn_notices)
             if self._turn_context:
                 # consolidation must not keep the plugin's brief again as new facts
@@ -210,15 +216,19 @@ class Lingxi:
             # Lingxi Memory, or a failed send, leaves the reply whole.
             # One report a turn: when the model saved one itself, save()
             # sends nothing more and the card points at that memory.
+            report = None
             kept_report = reports.kept_body(result.reply, result.tool_calls)
-            reply, report = reports.save(
-                result.reply, self.memory.remember,
-                lambda r: reports.is_company_research(
-                    metered(self.client, "report", notify), self.settings.small_model, r),
-                tool_calls=result.tool_calls)
-            if report is not None:
-                result.reply = reply
-                notify("report", report)
+            if cancel is None or not cancel.is_set():
+                reply, report = reports.save(
+                    result.reply, self.memory.remember,
+                    lambda r: reports.is_company_research(
+                        metered(self.client, "report", notify), self.settings.small_model, r),
+                    tool_calls=result.tool_calls)
+                if report is not None:
+                    result.reply = reply
+                    notify("report", report)
+            if on_final is not None:
+                on_final(result)
 
             quick = captured.get("graph_route", {}).get("target") == "quick_reply"
 
@@ -263,7 +273,8 @@ class Lingxi:
             row_id = self.session.add_exchange(user_message, result.reply,
                                                tool_calls=result.tool_calls,
                                                source=source, meta=meta)
-            if self.memory is not None:
+            if self.memory is not None and not (
+                    cancel is not None and cancel.is_set()):
                 # Spec 009 B: a turn that saved a report keeps at most two
                 # facts, about the person; the findings stay in the report.
                 # A turn that answered from memory does not keep that memory
@@ -283,7 +294,8 @@ class Lingxi:
                 log.exception("the turn's receipt could not be built")
 
         self.tracer.end_turn(result.reply, result.iterations)
-        self._after_turn(hook_vars, result.reply)
+        if cancel is None or not cancel.is_set():
+            self._after_turn(hook_vars, result.reply)
         return result
 
     def _hook_variables(self, source: str, user_message: str) -> dict:
@@ -406,11 +418,15 @@ class Lingxi:
             self.memory.update_meta(row_id, meta)
         self.tracer.event("receipt", result.receipt)
 
-    def _run_full_turn(self, user_message: str, notify, stream: bool) -> LoopResult:
+    def _run_full_turn(self, user_message: str, notify, stream: bool, *,
+                       cancel: threading.Event | None = None) -> LoopResult:
         """The classic turn: assemble working memory, run THE loop. Extracted
         verbatim so the graph's full_agent node calls the SAME code as the
         flag-off default — loop-as-a-node can never drift from loop-as-default."""
         from lingxi.loop.model_plan import resolve_model_plan
+
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("The turn was cancelled before it started.")
 
         plan = resolve_model_plan(
             self.settings.provider, self.settings.model, self.settings,
@@ -468,12 +484,14 @@ class Lingxi:
             model_window=plan.window_tokens,
             window_source=plan.window_source,
             model_plan=plan,
+            cancel=cancel,
         )
         result.read_first, result.used = known.calls, known.used
         result.recalled = "\n".join(p for p in (self.session.retrieved, known.context) if p)
         return result
 
-    def _respond_via_graph(self, user_message: str, notify, stream: bool) -> LoopResult | None:
+    def _respond_via_graph(self, user_message: str, notify, stream: bool, *,
+                           cancel: threading.Event | None = None) -> LoopResult | None:
         """One turn through the triage graph workflow. Returns None whenever
         the graph didn't produce an answer — respond() then falls open to the
         plain loop, so this path can only ever ADD speed, never lose a reply."""
@@ -488,6 +506,8 @@ class Lingxi:
         def quick_reply(state: dict) -> str:
             # spec 021 review: the quick route reads what the plugin's hooks
             # found, as the full loop does
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("The turn was cancelled.")
             prompt = QUICK_REPLY_PROMPT.format(calendar=state.get("calendar", ""),
                                                message=with_context(state["message"], self._turn_context))
             response = metered(self.client, "quick", notify).messages.create(
@@ -495,15 +515,22 @@ class Lingxi:
                 messages=[{"role": "user", "content": prompt}])
             return "".join(b.text for b in response.content if b.type == "text")
 
+        def classify(message: str):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("The turn was cancelled.")
+            return classify_message(
+                metered(self.client, "triage", notify),
+                self.settings.small_model, message)
+
         graph = build_triage_graph(
-            classify_fn=lambda m: classify_message(
-                metered(self.client, "triage", notify), self.settings.small_model, m),
+            classify_fn=classify,
             calendar_fn=lambda: todays_events(self.settings.home),
             quick_fn=quick_reply,
             # the full path is the SAME method the flag-off default runs; the
             # engine's tagged notifier stamps its inner events with node=
             full_fn=lambda state: self._run_full_turn(
-                state["message"], state.get("_notify", notify), stream),
+                state["message"], state.get("_notify", notify), stream,
+                cancel=cancel),
         )
         state = run_graph(graph, {"message": user_message}, observer=notify)
         if isinstance(state.get("result"), LoopResult):

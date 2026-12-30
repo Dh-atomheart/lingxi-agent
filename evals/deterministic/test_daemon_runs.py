@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from http.client import HTTPConnection
@@ -131,7 +132,7 @@ def test_workers_survive_runner_failure_and_record_error(tmp_path):
         manager.stop()
 
 
-def test_cancel_queued_is_immediate_and_running_is_flagged_until_finish(tmp_path):
+def test_cancel_finishes_a_queued_run_and_lets_an_inflight_answer_complete(tmp_path):
     blocker = threading.Event()
     manager = RunManager(tmp_path, runner=_echo_runner(blocker)).start()
     try:
@@ -146,10 +147,11 @@ def test_cancel_queued_is_immediate_and_running_is_flagged_until_finish(tmp_path
         assert flagged["status"] == "running" and flagged["cancel_requested"] is True
         assert manager.cancel("run_0000000000000000") is None
         blocker.set()
-        finished = _wait(lambda: manager.get(first["id"]) if manager.get(first["id"])["status"] == "cancelled" else None)
-        assert finished["final"] is None and finished["cancel_requested"] is True
+        finished = _wait(lambda: manager.get(first["id"]) if manager.get(first["id"])["status"] == "done" else None)
+        assert finished["final"]["reply"] == "echo: first"
+        assert finished["cancel_requested"] is True
         _run, events = manager.events_after(first["id"], 0)
-        assert events[-1]["kind"] == "run_cancelled"
+        assert events[-1]["kind"] == "done"
         assert [e["kind"] for e in events[:3]] == ["gate", "token", "token"]
     finally:
         blocker.set()
@@ -184,6 +186,156 @@ def test_restart_marks_unfinished_runs_interrupted_and_never_retries(tmp_path):
         assert second.get(fresh["id"])["final"]["reply"] == "echo: queued before crash"
     finally:
         second.stop()
+
+
+def test_cancel_reaches_a_runner_that_accepts_the_control(tmp_path):
+    started = threading.Event()
+    observed = threading.Event()
+
+    def runner(message, emit, control=None):
+        started.set()
+        observed.set() if control.cancel.wait(5) else None
+        raise InterruptedError("cancelled by the person")
+
+    manager = RunManager(tmp_path, runner=runner).start()
+    try:
+        run, _ = manager.submit("stop me", "key-control-cancel")
+        assert started.wait(3)
+        flagged = manager.cancel(run["id"])
+        assert flagged["cancel_requested"] is True
+        assert observed.wait(3)
+        finished = _wait(lambda: manager.get(run["id"])
+                         if manager.get(run["id"])["status"] == "cancelled" else None)
+        assert finished["final"] is None
+        _view, events = manager.events_after(run["id"], 0)
+        assert [event["kind"] for event in events] == ["run_cancelled"]
+    finally:
+        manager.stop()
+
+
+def test_a_complete_answer_is_not_terminal_until_its_event_is_committed(tmp_path):
+    emitted = threading.Event()
+    release = threading.Event()
+
+    def runner(message, emit):
+        emit("done", {"reply": "already complete", "iterations": 1})
+        emitted.set()
+        release.wait(5)
+
+    home = tmp_path / "home"
+    manager = RunManager(home, runner=runner).start()
+    try:
+        run, _ = manager.submit("answer", "key-completion-checkpoint")
+        assert emitted.wait(3)
+        external = sqlite3.connect(home / "daemon_runs.db")
+        try:
+            row = external.execute(
+                "SELECT status, completion_json FROM runs WHERE id=?", (run["id"],)
+            ).fetchone()
+            kinds = [r[0] for r in external.execute(
+                "SELECT kind FROM run_events WHERE run_id=? ORDER BY seq", (run["id"],)
+            ).fetchall()]
+        finally:
+            external.close()
+        assert row[0] == "running" and row[1]
+        assert "done" not in kinds, "no terminal event before the terminal row"
+        release.set()
+        finished = _wait(lambda: manager.get(run["id"])
+                         if manager.get(run["id"])["status"] == "done" else None)
+        assert finished["final"]["reply"] == "already complete"
+        _view, events = manager.events_after(run["id"], 0)
+        assert [event["kind"] for event in events] == ["done"]
+    finally:
+        release.set()
+        manager.stop()
+
+
+def test_control_complete_is_a_durable_answer_without_a_done_event(tmp_path):
+    def runner(message, emit, control=None):
+        control.complete({"reply": "from the app callback", "iterations": 2})
+
+    manager = RunManager(tmp_path, runner=runner).start()
+    try:
+        run, _ = manager.submit("finish", "key-control-complete")
+        finished = _wait(lambda: manager.get(run["id"])
+                         if manager.get(run["id"])["status"] == "done" else None)
+        assert finished["final"]["reply"] == "from the app callback"
+        _view, events = manager.events_after(run["id"], 0)
+        assert [event["kind"] for event in events] == ["done"]
+    finally:
+        manager.stop()
+
+
+def test_a_post_answer_hook_failure_is_a_warning_not_a_lost_success(tmp_path):
+    def runner(message, emit):
+        emit("done", {"reply": "kept", "iterations": 1})
+        raise RuntimeError("receipt bookkeeping failed")
+
+    manager = RunManager(tmp_path, runner=runner).start()
+    try:
+        run, _ = manager.submit("finish", "key-warning-after-done")
+        finished = _wait(lambda: manager.get(run["id"])
+                         if manager.get(run["id"])["status"] == "done" else None)
+        assert finished["final"]["reply"] == "kept"
+        _view, events = manager.events_after(run["id"], 0)
+        assert [event["kind"] for event in events] == ["run_warning", "done"]
+        assert "bookkeeping failed" in events[0]["error"]
+    finally:
+        manager.stop()
+
+
+def test_a_complete_checkpoint_survives_a_real_process_kill(tmp_path):
+    home = tmp_path / "crash-home"
+    script = """
+import sys, time
+from lingxi.daemon.runs import RunManager
+def runner(message, emit, control=None):
+    emit("done", {"reply": "survived the crash", "iterations": 1})
+    while True:
+        time.sleep(1)
+manager = RunManager(sys.argv[1], runner=runner).start()
+manager.submit("answer once", "crash-checkpoint-key")
+while True:
+    time.sleep(1)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(home)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        db_path = home / "daemon_runs.db"
+
+        def checkpoint_saved():
+            if not db_path.exists():
+                return None
+            try:
+                connection = sqlite3.connect(db_path, timeout=0.05)
+                try:
+                    row = connection.execute(
+                        "SELECT id, completion_json FROM runs").fetchone()
+                finally:
+                    connection.close()
+                return row if row and row[1] else None
+            except sqlite3.Error:
+                return None
+
+        row = _wait(checkpoint_saved, timeout=10)
+        run_id = row[0]
+        process.kill()
+        process.wait(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+    recovered = RunManager(home, runner=_echo_runner())
+    try:
+        got = recovered.get(run_id)
+        assert got["status"] == "done", "a complete answer must not become interrupted"
+        assert got["final"] == {"reply": "survived the crash", "iterations": 1}
+        _view, events = recovered.events_after(run_id, 0)
+        assert [event["kind"] for event in events] == ["done"]
+    finally:
+        recovered.close()
 
 
 def test_message_text_is_not_persisted_in_the_run_database(tmp_path):
@@ -356,7 +508,9 @@ def test_shutdown_is_deferred_while_a_run_is_active_then_stops_when_idle(tmp_pat
         assert _wait(lambda: manager.get(run_id)["status"] == "running")
         status, reply = _api(info.port, "POST", "/api/v1/shutdown", {})
         assert status == 202
-        assert reply == {"ok": True, "stopping": False, "deferred": True, "active_runs": 1}
+        assert reply == {"ok": True, "stopping": False, "deferred": True,
+                         "active_runs": 1, "active": {},
+                         "draining": True, "cancel_requested": False}
         status, again = _api(info.port, "POST", "/api/v1/shutdown", {})
         assert status == 202 and again["active_runs"] == 1
         assert sum(t.name == "lingxi-idle-shutdown" for t in threading.enumerate()) == 1
@@ -371,6 +525,58 @@ def test_shutdown_is_deferred_while_a_run_is_active_then_stops_when_idle(tmp_pat
         assert manager.get(run_id)["final"]["reply"] == "echo: finish me"
     finally:
         blocker.set()
+        server.server_close()
+        manager.stop()
+
+
+def test_draining_counts_every_work_source_and_refuses_new_attachments(tmp_path):
+    from lingxi.daemon.discovery import discovery_path, read_discovery
+    from lingxi.daemon.lifecycle import LifecycleCoordinator
+
+    home = tmp_path / "home"
+    home.mkdir()
+    coordinator = LifecycleCoordinator()
+    blocker = threading.Event()
+    started = threading.Event()
+
+    def runner(message, emit, control=None):
+        started.set()
+        blocker.wait(5)
+        emit("done", {"reply": "finished before exit", "iterations": 1})
+
+    manager = RunManager(home, runner=runner, coordinator=coordinator).start()
+    server, info = make_server(token=TOKEN, port=0, run_manager=manager)
+    server.home = str(home)
+    server.coordinator = coordinator
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    gateway_lease = coordinator.acquire("gateway")
+    try:
+        status, created = _api(
+            info.port, "POST", "/api/v1/runs",
+            {"message": "finish me", "idempotency_key": "drain-all"})
+        assert status == 201
+        run_id = created["run"]["id"]
+        assert started.wait(3)
+        status, reply = _api(info.port, "POST", "/api/v1/shutdown", {})
+        assert status == 202
+        assert reply["active"] == {"gateway": 1, "run": 1}
+        assert read_discovery(discovery_path(home)).state == "draining"
+        status, refused = _api(info.port, "GET", "/")
+        assert status == 503 and refused["error"] == "draining"
+        with pytest.raises(RunError) as stopping:
+            manager.submit("late", "drain-late")
+        assert stopping.value.status == 503
+
+        blocker.set()
+        assert _wait(lambda: manager.get(run_id)["status"] == "done")
+        assert thread.is_alive(), "gateway delivery is still owned work"
+        gateway_lease.release()
+        thread.join(timeout=6)
+        assert not thread.is_alive()
+    finally:
+        blocker.set()
+        gateway_lease.release()
         server.server_close()
         manager.stop()
 

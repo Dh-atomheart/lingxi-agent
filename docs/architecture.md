@@ -312,6 +312,38 @@ charge and the credits Lingxi Memory took (the metering proxy ships with the
 hosted deployment, which lives in a separate private checkout); the receipt
 shows those instead. A proxy that does not know the turn leaves the estimate.
 
+### Durable work has one owner until it settles
+
+The daemon's `RunManager` owns one queued turn at a time. `Stop` is a dispatch
+gate, not a label written after the fact: its token reaches the model loop and
+the tool boundary, so no new model or tool call starts after it. An
+already-started call may finish and is recorded as it actually happened; a
+paired cancelled result is stored for a tool the model requested but that never
+ran. A complete final answer can still win if it finished before that boundary.
+
+The complete answer is first written as a durable completion checkpoint. The
+terminal status and its single terminal event then commit in one SQLite
+transaction. A crash after the checkpoint recovers the Run as `done`; a crash
+before it records `interrupted` with whatever streamed text exists and never
+re-executes the turn. Post-answer bookkeeping can add a warning, but cannot
+turn a completed answer into an error.
+
+`LifecycleCoordinator` accounts for work that outlives a Run row: scheduler
+ticks (claim through delivery), gateway turns including their outbound reply,
+and Runs. Shutdown starts by refusing new admissions, moves discovery and
+`/api/v1/meta` to `draining`, stops queue claims, and waits for those leases.
+The desktop asks the daemon and waits for the process; it does not infer
+idleness from the run table or kill after a short timer. There is no hidden
+force-stop: an OS-level kill is recovered by the completion checkpoint.
+
+Scheduled-task claims use one write transaction with a conditional advance and
+a unique `(task, due slot)` execution row. Two dashboard/daemon processes may
+both tick; only one wins a slot. The slot is spent before execution, so a crash
+interrupts that attempt visibly instead of running it again. A stale worker's
+completion needs the current claim token and cannot overwrite a later attempt.
+The owning scheduler thread renews its live claims, so a task that runs for
+longer than the initial lease is not mistaken for a dead process.
+
 ## Which file is which
 
 - `lingxi/gateway/` — how text gets in and out: `cli.py`, `voice.py` (wake word),

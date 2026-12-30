@@ -77,6 +77,7 @@ class DaemonInfo:
     started_at: str | int | float
     home: str | None = None
     version: str | None = None
+    state: str = "ready"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -151,6 +152,10 @@ def _coerce_payload(info: object) -> dict[str, Any]:
         "token": token,
         "started_at": started_at,
     }
+    state = data.get("state", "ready")
+    if state not in ("ready", "draining"):
+        raise ValueError("invalid state")
+    payload["state"] = state
     for optional in ("home", "version"):
         value = data.get(optional)
         if value is not None:
@@ -224,9 +229,12 @@ def read_discovery(path: str | os.PathLike[str]) -> DaemonInfo | None:
         return None
     home = data.get("home")
     version = data.get("version")
+    state = data.get("state", "ready")
     if home is not None and not isinstance(home, str):
         return None
     if version is not None and not isinstance(version, str):
+        return None
+    if state not in ("ready", "draining"):
         return None
     try:
         return DaemonInfo(
@@ -237,6 +245,7 @@ def read_discovery(path: str | os.PathLike[str]) -> DaemonInfo | None:
             started_at=data["started_at"],
             home=home,
             version=version,
+            state=state,
         )
     except (TypeError, ValueError):
         return None

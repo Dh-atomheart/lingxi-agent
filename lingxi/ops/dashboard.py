@@ -112,7 +112,8 @@ def chat(message: str, session_id: str | None = None) -> dict:
     return final
 
 
-def chat_stream(message: str, emit, session_id: str | None = None) -> None:
+def chat_stream(message: str, emit, session_id: str | None = None, *,
+                control=None) -> None:
     """Run one turn, calling emit(kind, event) for every harness event AS it
     happens — gate decision, tool calls, and the reply text token by token —
     so the browser can show thinking stream in (like the CLI/voice do). Ends
@@ -150,7 +151,19 @@ def chat_stream(message: str, emit, session_id: str | None = None) -> None:
             maybe_rotate_session(agent)
         try:
             start = datetime.now(UTC)
-            result = agent.respond(message, observer=observer, source="dashboard", stream=True)
+            def _final(result):
+                if control is not None:
+                    control.complete({
+                        "reply": result.reply,
+                        "iterations": result.iterations,
+                        "truncated": bool(getattr(result, "truncated", False)),
+                    })
+
+            extra = ({"cancel": getattr(control, "cancel", None), "on_final": _final}
+                     if control is not None else {})
+            result = agent.respond(
+                message, observer=observer, source="dashboard", stream=True,
+                **extra)
             latency_ms = int((datetime.now(UTC) - start).total_seconds() * 1000)
         finally:
             if previous is not None:
@@ -1912,6 +1925,7 @@ def main() -> None:
         server.dashboard_allowed_origins = extra_origins
         # One owner for gateway lifecycle: configuration saves can now stop and
         # restart a bot in-process instead of requiring a dashboard restart.
+        from lingxi.daemon.lifecycle import LifecycleCoordinator
         from lingxi.gateway.discord import start_in_background as start_discord
         from lingxi.gateway.supervisor import GatewaySupervisor
         from lingxi.gateway.telegram import start_in_background as start_telegram
@@ -1922,9 +1936,14 @@ def main() -> None:
             register_gateway_status_provider,
         )
 
+        coordinator = LifecycleCoordinator()
         gateway_items = [item for item in INTEGRATIONS if item.reload.value == "gateway"]
         supervisor = GatewaySupervisor(
-            {"telegram": start_telegram, "discord": start_discord, "whatsapp": start_whatsapp},
+            {
+                "telegram": lambda c=coordinator: start_telegram(coordinator=c),
+                "discord": lambda c=coordinator: start_discord(coordinator=c),
+                "whatsapp": lambda c=coordinator: start_whatsapp(coordinator=c),
+            },
             {item.key: tuple(field.name for field in item.env) for item in gateway_items},
         )
         register_gateway_status_provider(supervisor.status)
@@ -1940,7 +1959,10 @@ def main() -> None:
         from lingxi.ops import scheduler as _scheduler
 
         push.register_all()
-        sched_runner = _Runner(Lingxi, session_id="schedule", source="schedule")
+        # The Scheduler holds one lease across the entire tick; its runner is
+        # not a separate lease owner.
+        sched_runner = _Runner(
+            Lingxi, session_id="schedule", source="schedule")
         sched_home = load_settings().home
 
         def _deliver(task, text: str, images, home=sched_home):
@@ -1954,12 +1976,15 @@ def main() -> None:
         # The thread opens its own connection: a SQLite handle belongs to the
         # thread that made it, and this one lives on the main thread.
         scheduler_thread = _scheduler.Scheduler(
-            lambda: connect(load_settings().home), sched_runner, _deliver)
+            lambda: connect(load_settings().home), sched_runner, _deliver,
+            coordinator=coordinator)
         scheduler_thread.start()
         print(f"Lingxi dashboard → http://localhost:{port}  (Ctrl-C to stop)")
         try:
             server.serve_forever()
         finally:
+            coordinator.begin_drain()
+            coordinator.wait_idle()
             scheduler_thread.stop()
             sched_runner.close()
             supervisor.shutdown()

@@ -20,8 +20,11 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from lingxi.daemon.lifecycle import ShutdownRequested
 
 TERMINAL_STATES = frozenset({"done", "error", "cancelled", "interrupted"})
 _ID = re.compile(r"^run_[0-9a-f]{16,32}$")
@@ -30,6 +33,28 @@ MAX_IDEMPOTENCY_KEY = 128
 MAX_ACTIVE_RUNS = 16
 # Keep recent terminal history bounded; active/queued runs are never pruned.
 MAX_RETAINED_RUNS = 500
+
+
+@dataclass
+class RunControl:
+    """The one run's handle into real work: cancellation and completion.
+
+    ``cancel`` is checked at dispatch boundaries, never used to pretend an
+    already-started side effect was rolled back.  ``complete`` durably records
+    that a final answer exists before post-answer bookkeeping runs.
+    """
+
+    run_id: str
+    session_id: str
+    cancel: threading.Event
+    _checkpoint: Callable[[dict[str, Any]], None]
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel.is_set()
+
+    def complete(self, payload: dict[str, Any]) -> None:
+        self._checkpoint(dict(payload))
 
 
 class RunError(Exception):
@@ -56,13 +81,28 @@ def _accepts_session(runner: Callable[..., Any]) -> bool:
         params = list(inspect.signature(runner).parameters.values())
     except (TypeError, ValueError):
         return False
-    if "session_id" in {p.name for p in params}:
+    names = {p.name for p in params}
+    if "session_id" in names:
         return True
+    # A three-argument runner may instead have declared the optional control
+    # handle positionally.  It is not a session runner just because it has
+    # three positional parameters.
+    if "control" in names and not any(p.kind == p.VAR_POSITIONAL for p in params):
+        return False
     if any(p.kind == p.VAR_POSITIONAL for p in params):
         return True
     positional = [p for p in params
                   if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     return len(positional) >= 3
+
+
+def _accepts_control(runner: Callable[..., Any]) -> bool:
+    """Whether a runner takes the optional ``control=`` keyword."""
+    try:
+        params = inspect.signature(runner).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "control" for p in params)
 
 
 class RunManager:
@@ -74,6 +114,7 @@ class RunManager:
         runner: Callable[[str, Callable[[str, dict[str, Any]], None]], None] | None = None,
         *,
         db_path: str | Path | None = None,
+        coordinator: Any = None,
     ) -> None:
         self.home = Path(home)
         self.home.mkdir(parents=True, exist_ok=True)
@@ -89,14 +130,17 @@ class RunManager:
         self._secure_db_files()
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._messages: dict[str, str] = {}
+        self._controls: dict[str, RunControl] = {}
         self._stopping = False
         self._started = False
         self._accepting = True
         self._closed = False
         self._deferred_close = False
         self._worker: threading.Thread | None = None
+        self.coordinator = coordinator
         self.runner = runner or self._default_runner()
         self._runner_accepts_session = _accepts_session(self.runner)
+        self._runner_accepts_control = _accepts_control(self.runner)
         self._recover_on_open()
 
     def _secure_db_files(self) -> None:
@@ -134,7 +178,8 @@ class RunManager:
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
                     error TEXT,
                     final_json TEXT,
-                    session_id TEXT NOT NULL DEFAULT ''
+                    session_id TEXT NOT NULL DEFAULT '',
+                    completion_json TEXT
                 );
                 CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC);
                 CREATE TABLE IF NOT EXISTS run_events (
@@ -159,24 +204,36 @@ class RunManager:
             cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)").fetchall()}
             if "session_id" not in cols:
                 self._db.execute("ALTER TABLE runs ADD COLUMN session_id TEXT DEFAULT ''")
+            if "completion_json" not in cols:
+                self._db.execute("ALTER TABLE runs ADD COLUMN completion_json TEXT")
             self._db.commit()
             self._prune_retained_locked()
 
     def _recover_on_open(self) -> None:
-        """Truthful crash recovery: anything not terminal is interrupted."""
+        """Publish a complete checkpoint, otherwise record an interruption.
+
+        Recovery never re-executes a turn: a completed final answer may be
+        promoted to success, while work with an unknown side effect is visible
+        as interrupted.  Both outcomes use one transaction for row + event.
+        """
         with self._lock:
-            now = _utc()
             rows = self._db.execute(
-                "SELECT id FROM runs WHERE status IN ('queued','running')"
+                "SELECT id, session_id FROM runs WHERE status IN ('queued','running')"
             ).fetchall()
             for row in rows:
-                self._append_event_locked(row["id"], "run_interrupted",
-                                          {"error": "daemon restarted before this run finished; it was not retried"})
-                self._db.execute(
-                    "UPDATE runs SET status='interrupted', finished_at=?, error=? WHERE id=?",
-                    (now, "daemon restarted before run finished; not retried", row["id"]),
-                )
-            self._db.commit()
+                completion = self._completion_locked(row["id"])
+                if completion is not None:
+                    self._terminal_locked(
+                        row["id"], "done", event_kind="done",
+                        final=completion["final"], event_payload=completion["event"])
+                else:
+                    self._terminal_locked(
+                        row["id"], "interrupted", event_kind="run_interrupted",
+                        event_payload={
+                            "run_id": row["id"],
+                            "error": "daemon restarted before this run finished; it was not retried",
+                        },
+                        error="daemon restarted before run finished; not retried")
 
     # -- worker lifecycle -------------------------------------------------
     def start(self) -> RunManager:
@@ -191,12 +248,10 @@ class RunManager:
         return self
 
     def stop(self, timeout: float = 5.0) -> None:
+        self.begin_drain()
         with self._lock:
-            self._stopping = True
-            self._accepting = False
             worker = self._worker
         if worker is not None and worker.is_alive():
-            self._queue.put(None)
             worker.join(timeout=timeout)
         with self._lock:
             if worker is not None and worker.is_alive():
@@ -206,6 +261,55 @@ class RunManager:
                 return
             self._worker = None
         self.close()
+
+    def begin_drain(self, *, cancel: bool = False) -> dict[str, int]:
+        """Stop intake and queue, optionally signal active turns to unwind.
+
+        Active calls that already crossed their dispatch boundary may finish
+        and are allowed to commit.  A forced drain only sets the same tokens
+        used by Stop; it never marks a still-running turn terminal.
+        """
+        with self._lock:
+            already = self._stopping
+            self._stopping = True
+            self._accepting = False
+            worker = self._worker
+            queued = self._db.execute(
+                "SELECT id FROM runs WHERE status='queued'").fetchall()
+            for queued_row in queued:
+                run_id = queued_row["id"]
+                self._terminal_locked(
+                    run_id, "interrupted", event_kind="run_interrupted",
+                    event_payload={
+                        "run_id": run_id,
+                        "error": "daemon stopping before this run started; not retried",
+                    },
+                    error="daemon stopping before run started; not retried")
+            if cancel:
+                for run_id, control in list(self._controls.items()):
+                    control.cancel.set()
+                self._db.execute(
+                    "UPDATE runs SET cancel_requested=1 WHERE status='running'")
+                self._db.commit()
+                if self.coordinator is not None:
+                    self.coordinator.cancel_active()
+            self._cond.notify_all()
+        if already:
+            return {"active": self.count_active(), "cancelled_active": 0}
+        if worker is not None and worker.is_alive():
+            self._queue.put(None)
+        return {"active": self.count_active(), "cancelled_active": 0}
+
+    def cancel_active(self) -> int:
+        """Signal every currently running turn; return how many were signalled."""
+        with self._lock:
+            controls = list(self._controls.items())
+            for run_id, control in controls:
+                control.cancel.set()
+            self._db.execute(
+                "UPDATE runs SET cancel_requested=1 WHERE status='running'")
+            self._db.commit()
+            return sum(1 for _, control in controls if control.cancel.is_set())
 
     def close(self) -> None:
         with self._lock:
@@ -235,18 +339,24 @@ class RunManager:
                         # Never start queued work after a stop was requested;
                         # the user can resubmit deliberately after restart.
                         self._messages.pop(run_id, None)
-                        self._append_event_locked(
-                            run_id, "run_interrupted",
-                            {"error": "daemon stopping before this run started; not retried"},
-                        )
-                        self._finish_locked(
-                            run_id, "interrupted",
+                        self._terminal_locked(
+                            run_id, "interrupted", event_kind="run_interrupted",
+                            event_payload={
+                                "run_id": run_id,
+                                "error": "daemon stopping before this run started; not retried",
+                            },
                             error="daemon stopping before run started; not retried",
                         )
                         continue
                     message = self._messages.pop(run_id, None)
                     if message is None:
-                        self._finish_locked(run_id, "interrupted", error="run payload no longer available in memory")
+                        self._terminal_locked(
+                            run_id, "interrupted", event_kind="run_interrupted",
+                            event_payload={
+                                "run_id": run_id,
+                                "error": "run payload no longer available in memory",
+                            },
+                            error="run payload no longer available in memory")
                         continue
                     self._db.execute(
                         "UPDATE runs SET status='running', started_at=? WHERE id=?",
@@ -254,7 +364,27 @@ class RunManager:
                     )
                     self._db.commit()
                     self._cond.notify_all()
-                self._execute(run_id, message, row["session_id"] or "")
+                lease = None
+                control = self._controls.get(run_id)
+                if self.coordinator is not None:
+                    try:
+                        lease = self.coordinator.acquire(
+                            "run", control.cancel if control is not None else None)
+                    except ShutdownRequested:
+                        with self._lock:
+                            self._terminal_locked(
+                                run_id, "interrupted", event_kind="run_interrupted",
+                                event_payload={
+                                    "run_id": run_id,
+                                    "error": "daemon draining before this run started; not retried",
+                                },
+                                error="daemon draining before run started; not retried")
+                        continue
+                try:
+                    self._execute(run_id, message, row["session_id"] or "")
+                finally:
+                    if lease is not None:
+                        lease.release()
         finally:
             with self._lock:
                 if self._deferred_close and not self._closed:
@@ -266,22 +396,37 @@ class RunManager:
                         pass
 
     def _execute(self, run_id: str, message: str, session_id: str = "") -> None:
-        done_payload: dict[str, Any] | None = None
+        control = self._controls.get(run_id)
+        if control is None:
+            control = RunControl(
+                run_id, session_id, threading.Event(),
+                lambda payload: self._checkpoint_completion(run_id, payload))
+            with self._lock:
+                self._controls[run_id] = control
 
         def emit(kind: str, ev: dict[str, Any]) -> None:
-            nonlocal done_payload
             payload = dict(ev) if isinstance(ev, dict) else {"value": ev}
             event_payload = {**payload, "run_id": run_id} if "run_id" not in payload else payload
             event_kind = str(kind)
             with self._lock:
+                row = self._run_row(run_id)
+                if row is None or row["status"] in TERMINAL_STATES:
+                    return
+                if event_kind == "done":
+                    # Stage the final answer durably.  No terminal event is
+                    # visible until the row and that event commit together.
+                    self._checkpoint_locked(run_id, payload, event_payload)
+                    return
                 self._append_event_locked(run_id, event_kind, event_payload)
                 self._db.commit()
                 self._cond.notify_all()
-            if event_kind == "done":
-                done_payload = payload
 
         try:
-            if self._runner_accepts_session:
+            if self._runner_accepts_control and self._runner_accepts_session:
+                self.runner(message, emit, session_id, control=control)
+            elif self._runner_accepts_control:
+                self.runner(message, emit, control=control)
+            elif self._runner_accepts_session:
                 self.runner(message, emit, session_id)
             else:
                 self.runner(message, emit)
@@ -289,23 +434,44 @@ class RunManager:
                 row = self._run_row(run_id)
                 if row is None:
                     return
-                if row["cancel_requested"]:
-                    self._append_event_locked(run_id, "run_cancelled",
-                                              {"note": "cancel requested; turn had already finished executing"})
-                    self._finish_locked(run_id, "cancelled")
-                elif done_payload is not None and done_payload.get("error") and "reply" not in done_payload:
-                    self._finish_locked(run_id, "error", error=str(done_payload.get("error")), final=done_payload)
-                elif done_payload is not None:
-                    self._finish_locked(run_id, "done", final=done_payload)
+                completion = self._completion_locked(run_id)
+                if completion is not None:
+                    self._finish_completion_locked(run_id, completion)
+                elif row["cancel_requested"]:
+                    self._terminal_locked(
+                        run_id, "cancelled", event_kind="run_cancelled",
+                        event_payload={"run_id": run_id,
+                                       "note": "cancel requested before the turn completed"})
                 else:
-                    self._finish_locked(run_id, "error", error="runner ended without a done event")
+                    text = "runner ended without a done event"
+                    self._terminal_locked(
+                        run_id, "error", event_kind="run_error",
+                        event_payload={"run_id": run_id, "error": text}, error=text)
         except BaseException as exc:  # noqa: BLE001 - persist the failure, never kill the worker
             with self._lock:
                 row = self._run_row(run_id)
-                if row is not None and row["status"] not in TERMINAL_STATES:
+                if row is None or row["status"] in TERMINAL_STATES:
+                    return
+                completion = self._completion_locked(run_id)
+                if completion is not None:
+                    # The final answer exists. A failure in post-answer
+                    # bookkeeping is a warning, not a lost or inverted answer.
+                    warning = f"{type(exc).__name__}: {exc}"
+                    self._append_event_locked(
+                        run_id, "run_warning",
+                        {"run_id": run_id, "error": warning,
+                         "note": "failure after the final answer; the answer is kept"})
+                    self._finish_completion_locked(run_id, completion)
+                elif row["cancel_requested"]:
+                    self._terminal_locked(
+                        run_id, "cancelled", event_kind="run_cancelled",
+                        event_payload={"run_id": run_id,
+                                       "note": "cancelled while work was in progress"})
+                else:
                     text = f"{type(exc).__name__}: {exc}"
-                    self._append_event_locked(run_id, "run_error", {"error": text})
-                    self._finish_locked(run_id, "error", error=text)
+                    self._terminal_locked(
+                        run_id, "error", event_kind="run_error",
+                        event_payload={"run_id": run_id, "error": text}, error=text)
 
     # -- public API -------------------------------------------------------
     def submit(self, message: object, idempotency_key: object, source: object = "dashboard",
@@ -348,6 +514,9 @@ class RunManager:
                 (run_id, key, digest, source, "queued", now, session),
             )
             self._messages[run_id] = message
+            self._controls[run_id] = RunControl(
+                run_id, session, threading.Event(),
+                lambda payload, rid=run_id: self._checkpoint_completion(rid, payload))
             self._db.commit()
             self._cond.notify_all()
             row = self._run_row(run_id)
@@ -385,6 +554,9 @@ class RunManager:
                 return None
             if row["status"] in TERMINAL_STATES:
                 return self._public_run(row)
+            control = self._controls.get(run_id)
+            if control is not None:
+                control.cancel.set()
             self._db.execute("UPDATE runs SET cancel_requested=1 WHERE id=?", (run_id,))
             self._db.commit()
             row = self._run_row(run_id)
@@ -392,8 +564,9 @@ class RunManager:
                 # Never started: it is safe to finish immediately. The worker
                 # will skip it when it reaches the queue head.
                 self._messages.pop(run_id, None)
-                self._append_event_locked(run_id, "run_cancelled", {"note": "cancelled before start"})
-                self._finish_locked(run_id, "cancelled")
+                self._terminal_locked(
+                    run_id, "cancelled", event_kind="run_cancelled",
+                    event_payload={"run_id": run_id, "note": "cancelled before start"})
             self._cond.notify_all()
             return self._public_run(self._run_row(run_id))
 
@@ -486,17 +659,87 @@ class RunManager:
         )
         return seq
 
-    def _finish_locked(
-        self, run_id: str, status: str, *, error: str | None = None,
-        final: dict[str, Any] | None = None,
-    ) -> None:
+    def _completion_locked(self, run_id: str) -> dict[str, Any] | None:
+        row = self._run_row(run_id)
+        if row is None:
+            return None
+        try:
+            value = json.loads(row["completion_json"]) if row["completion_json"] else None
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(value, dict) or not isinstance(value.get("final"), dict):
+            return None
+        event = value.get("event")
+        if not isinstance(event, dict):
+            event = {"run_id": run_id, **value["final"]}
+        return {"final": value["final"], "event": event}
+
+    def _checkpoint_locked(self, run_id: str, final: dict[str, Any],
+                           event: dict[str, Any] | None = None) -> bool:
+        """Persist a complete final answer without declaring the run terminal."""
+        row = self._run_row(run_id)
+        if row is None or row["status"] in TERMINAL_STATES:
+            return False
+        event_payload = event if event is not None else {
+            "run_id": run_id, **final}
+        record = {"final": final, "event": event_payload}
         self._db.execute(
-            "UPDATE runs SET status=?, finished_at=?, error=?, final_json=? WHERE id=?",
-            (status, _utc(), error, json.dumps(final, ensure_ascii=False, default=str) if final is not None else None, run_id),
+            "UPDATE runs SET completion_json=? WHERE id=? AND status NOT IN "
+            "('done','error','cancelled','interrupted')",
+            (json.dumps(record, ensure_ascii=False, default=str), run_id),
         )
         self._db.commit()
-        self._prune_retained_locked()
+        return True
+
+    def _checkpoint_completion(self, run_id: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            self._checkpoint_locked(
+                run_id, payload, {"run_id": run_id, **payload})
+            self._cond.notify_all()
+
+    def _finish_completion_locked(self, run_id: str, completion: dict[str, Any]) -> bool:
+        final = completion["final"]
+        status = "done"
+        error = None
+        if final.get("error") and "reply" not in final:
+            status = "error"
+            error = str(final.get("error"))
+        return self._terminal_locked(
+            run_id, status, event_kind="done", final=final,
+            event_payload=completion["event"], error=error)
+
+    def _terminal_locked(
+        self, run_id: str, status: str, *, event_kind: str | None = None,
+        event_payload: dict[str, Any] | None = None,
+        error: str | None = None, final: dict[str, Any] | None = None,
+    ) -> bool:
+        """Write one terminal state and its terminal event in one transaction."""
+        row = self._run_row(run_id)
+        if row is None or row["status"] in TERMINAL_STATES:
+            return False
+        try:
+            if event_kind is not None:
+                self._append_event_locked(
+                    run_id, event_kind, event_payload or {"run_id": run_id})
+            cursor = self._db.execute(
+                "UPDATE runs SET status=?, finished_at=?, error=?, final_json=? "
+                "WHERE id=? AND status NOT IN ('done','error','cancelled','interrupted')",
+                (status, _utc(), error,
+                 json.dumps(final, ensure_ascii=False, default=str) if final is not None else None,
+                 run_id),
+            )
+            if cursor.rowcount != 1:
+                self._db.rollback()
+                return False
+            self._db.commit()
+        except Exception:
+            self._db.rollback()
+            raise
+        self._messages.pop(run_id, None)
+        self._controls.pop(run_id, None)
         self._cond.notify_all()
+        self._prune_retained_locked()
+        return True
 
     def _prune_retained_locked(self) -> None:
         """Bound terminal history and its events; never touch active work."""

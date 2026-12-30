@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import errno
 import os
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -11,6 +17,120 @@ from typing import Self
 
 class AlreadyRunning(RuntimeError):
     """Raised when entering InstanceLock while another instance holds it."""
+
+
+class ShutdownRequested(RuntimeError):
+    """A new unit of work was refused after draining began."""
+
+
+@dataclass
+class _Lease:
+    kind: str
+    cancel: threading.Event | None
+
+
+class WorkLease:
+    """An active-unit receipt; release is idempotent."""
+
+    def __init__(self, coordinator: LifecycleCoordinator, token: str,
+                 cancel: threading.Event | None = None) -> None:
+        self._coordinator = coordinator
+        self._token: str | None = token
+        self.cancel = cancel
+
+    def release(self) -> None:
+        token, self._token = self._token, None
+        if token is not None:
+            self._coordinator._release(token)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
+class LifecycleCoordinator:
+    """One process-wide account of work that must finish before exit.
+
+    A lease covers a complete side-effecting unit, including delivery after a
+    model turn.  Draining refuses new leases; it never pretends a blocking
+    provider or tool can be forcibly stopped.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
+        self._leases: dict[str, _Lease] = {}
+        self._draining = False
+
+    @property
+    def draining(self) -> bool:
+        with self._lock:
+            return self._draining
+
+    def begin_drain(self) -> None:
+        with self._changed:
+            self._draining = True
+            self._changed.notify_all()
+
+    def reject_new(self) -> None:
+        """Refuse future leases without altering already-running work."""
+        with self._changed:
+            self._draining = True
+            self._changed.notify_all()
+
+    def active(self) -> dict[str, int]:
+        with self._lock:
+            counts: dict[str, int] = {}
+            for lease in self._leases.values():
+                counts[lease.kind] = counts.get(lease.kind, 0) + 1
+            return counts
+
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._leases)
+
+    def acquire(self, kind: str, cancel: threading.Event | None = None) -> WorkLease:
+        with self._lock:
+            if self._draining:
+                raise ShutdownRequested("the application is shutting down")
+            token = uuid.uuid4().hex
+            self._leases[token] = _Lease(kind, cancel)
+            return WorkLease(self, token, cancel)
+
+    @contextmanager
+    def work(self, kind: str, cancel: threading.Event | None = None) -> Iterator[WorkLease]:
+        lease = self.acquire(kind, cancel)
+        try:
+            yield lease
+        finally:
+            lease.release()
+
+    def _release(self, token: str) -> None:
+        with self._changed:
+            if self._leases.pop(token, None) is not None:
+                self._changed.notify_all()
+
+    def cancel_active(self) -> int:
+        with self._lock:
+            events = [lease.cancel for lease in self._leases.values() if lease.cancel]
+        for event in events:
+            event.set()
+        return len(events)
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        with self._changed:
+            while self._leases:
+                if deadline is None:
+                    self._changed.wait()
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._changed.wait(timeout=remaining)
+            return True
 
 
 class InstanceLock:
@@ -110,4 +230,7 @@ class InstanceLock:
         return False
 
 
-__all__ = ["AlreadyRunning", "InstanceLock"]
+__all__ = [
+    "AlreadyRunning", "InstanceLock", "LifecycleCoordinator",
+    "ShutdownRequested", "WorkLease",
+]

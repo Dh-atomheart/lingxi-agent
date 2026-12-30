@@ -141,9 +141,10 @@ def _build_agent() -> Lingxi:
     return Lingxi(settings=settings)
 
 
-def _new_runner() -> GatewayAgentRunner:
+def _new_runner(coordinator=None) -> GatewayAgentRunner:
     return GatewayAgentRunner(
-        _build_agent, session_id="discord", source="discord", observer=_observer
+        _build_agent, session_id="discord", source="discord", observer=_observer,
+        coordinator=coordinator,
     )
 
 
@@ -305,7 +306,7 @@ class DiscordHandle:
         return IntegrationStatus(IntegrationState.INSTALLED_BUT_UNCONFIGURED, "starting")
 
 
-def start_in_background() -> DiscordHandle | None:
+def start_in_background(coordinator=None) -> DiscordHandle | None:
     """Start Discord on a daemon thread, returning False when it is not configured."""
     from lingxi.config import load_settings
 
@@ -328,7 +329,7 @@ def start_in_background() -> DiscordHandle | None:
     print("(discord) starting:")
     print(describe_posture())
 
-    runner = _new_runner()
+    runner = _new_runner(coordinator)
     try:
         client = _build_client(runner)
     except Exception:

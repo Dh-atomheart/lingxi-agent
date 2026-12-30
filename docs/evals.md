@@ -159,6 +159,17 @@ with an explanation rather than a hidden shorter wait. The regression cases
 use fake clients and an injected clock, so the complete budget and recovery
 matrix needs no network or API key.
 
+The daemon lifecycle has its own offline failure suite. It cancels between two
+tool calls and proves the second handler never ran while both paired results
+still exist; it kills a real child process after the final-answer checkpoint
+and recovers `done` with exactly one terminal event; a post-answer error is
+kept as a warning; a draining daemon counts a Run, a gateway delivery and a
+scheduler tick, refuses a new window, then waits before exiting. Two SQLite
+connections and two real child processes race one scheduler slot and produce
+exactly one winner. A stale claim token cannot write history or final result
+for the new owner. These use events, barriers and an injected due time rather
+than sleeping for a race.
+
 ## Tracing is always on
 
 Every turn appends readable lines to `~/.lingxi-agent/traces/<date>.jsonl` with zero

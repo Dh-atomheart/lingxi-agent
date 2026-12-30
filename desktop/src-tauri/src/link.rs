@@ -32,6 +32,8 @@ pub struct Discovery {
     pub token: String,
     #[serde(default)]
     pub started_at: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 impl fmt::Debug for Discovery {
@@ -42,6 +44,7 @@ impl fmt::Debug for Discovery {
             .field("protocol", &self.protocol)
             .field("token", &"<redacted>")
             .field("started_at", &self.started_at)
+            .field("state", &self.state)
             .finish()
     }
 }
@@ -264,6 +267,11 @@ pub fn probe_meta(port: u16, token: &str) -> bool {
     let Ok(payload) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
         return false;
     };
+    if payload.get("draining").and_then(serde_json::Value::as_bool) == Some(true)
+        || payload.get("state").and_then(serde_json::Value::as_str) == Some("draining")
+    {
+        return false;
+    }
     payload.get("app").and_then(serde_json::Value::as_str) == Some("lingxi")
         && payload.get("protocol").and_then(serde_json::Value::as_u64) == Some(PROTOCOL_VERSION as u64)
         && payload.get("pid").and_then(serde_json::Value::as_u64).is_some()
@@ -276,6 +284,9 @@ pub fn probe_meta(port: u16, token: &str) -> bool {
 /// replace; the shell simply does not trust it.
 pub fn find_ready(home: &Path, probe: impl Fn(u16, &str) -> bool) -> Option<Discovery> {
     let found = read_discovery(&discovery_path(home)).ok()?;
+    if found.state.as_deref().is_some_and(|state| state != "ready") {
+        return None;
+    }
     if probe(found.port, &found.token) {
         Some(found)
     } else {
@@ -370,6 +381,20 @@ impl Launcher {
     pub fn attach_or_spawn(&mut self) -> Result<Link, String> {
         if let Some(found) = find_ready(&self.home, probe_meta) {
             return Ok(link_of(found));
+        }
+        if read_discovery(&discovery_path(&self.home))
+            .ok()
+            .filter(|found| {
+                found.state.as_deref() == Some("draining")
+                    && TcpStream::connect_timeout(
+                        &SocketAddr::from(([127, 0, 0, 1], found.port)), PROBE_CONNECT)
+                        .is_ok()
+            })
+            .is_some()
+        {
+            return Err(
+                "the previous Lingxi is finishing active work; reopen after it exits".to_string(),
+            );
         }
         self.spawn_daemon()?;
         for _ in 0..READY_ATTEMPTS {
@@ -492,6 +517,44 @@ mod tests {
     }
 
     #[test]
+    fn a_draining_daemon_is_never_attached_to() {
+        let dir = scratch("draining");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let json = serde_json::json!({
+            "pid": 4242, "port": port, "protocol": 1, "token": "secret",
+            "started_at": "2026-12-20T00:00:00Z", "state": "draining"
+        });
+        fs::write(discovery_path(&dir), json.to_string()).unwrap();
+        assert_eq!(find_ready(&dir, |_, _| true), None);
+        let mut launcher = Launcher::new(
+            dir.clone(), dir.clone(), dir.join("no-such-python"));
+        let error = launcher.attach_or_spawn().unwrap_err();
+        assert!(error.contains("finishing active work"));
+        drop(listener);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_stale_draining_record_does_not_block_a_new_daemon() {
+        let dir = scratch("draining-stale");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let json = serde_json::json!({
+            "pid": 4242, "port": port, "protocol": 1, "token": "secret",
+            "started_at": "2026-12-20T00:00:00Z", "state": "draining"
+        });
+        fs::write(discovery_path(&dir), json.to_string()).unwrap();
+        let mut launcher = Launcher::new(
+            dir.clone(), dir.clone(), dir.join("no-such-python"));
+        let error = launcher.attach_or_spawn().unwrap_err();
+        assert!(!error.contains("finishing active work"));
+        assert!(error.contains("cannot start"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn existing_healthy_daemon_is_attached_without_spawning() {
         let dir = scratch("attach");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -582,6 +645,7 @@ mod tests {
             protocol: 1,
             token: "do-not-print-me".into(),
             started_at: None,
+            state: None,
         };
         let seen = format!("{found:?}");
         assert!(!seen.contains("do-not-print-me"));

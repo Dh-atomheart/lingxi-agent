@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl
 from lingxi import __version__ as LINGXI_VERSION
 from lingxi.daemon import auth
 from lingxi.daemon.auth import new_token
-from lingxi.daemon.discovery import DaemonInfo
+from lingxi.daemon.discovery import DaemonInfo, discovery_path, write_discovery
 from lingxi.daemon.protocol import (
     APP_ID,
     BOOTSTRAP_PARAM,
@@ -71,6 +71,7 @@ class DaemonHTTPServer(dashboard.ThreadingHTTPServer):
         self._bootstrap_nonce: str | None = None
         self._bootstrap_expires = 0.0
         self.run_manager = None
+        self.coordinator = None
         self._shutdown_lock = threading.Lock()
         self._idle_watch_started = False
         self.info = DaemonInfo(
@@ -182,6 +183,7 @@ class DaemonHandler(dashboard.Handler):
 
     def _serve_health(self) -> None:
         info = self.server.info
+        draining = bool(getattr(self.server.coordinator, "draining", False))
         self._send_json(
             200,
             {
@@ -191,11 +193,13 @@ class DaemonHandler(dashboard.Handler):
                 "pid": info.pid,
                 "version": info.version,
                 "started_at": info.started_at,
+                "draining": draining,
             },
         )
 
     def _serve_meta(self) -> None:
         info = self.server.info
+        draining = bool(getattr(self.server.coordinator, "draining", False))
         self._send_json(
             200,
             {
@@ -204,8 +208,20 @@ class DaemonHandler(dashboard.Handler):
                 "pid": info.pid,
                 "version": info.version,
                 "started_at": info.started_at,
+                "state": "draining" if draining else info.state,
             },
         )
+
+    def _mark_draining(self) -> None:
+        server = self.server
+        with server._shutdown_lock:
+            server.info.state = "draining"
+            home = getattr(server, "home", None)
+            if home:
+                try:
+                    write_discovery(discovery_path(home), server.info)
+                except OSError:
+                    pass
 
     def do_GET(self) -> None:  # noqa: N802 -- http.server naming
         if not self._authorized("GET"):
@@ -218,6 +234,10 @@ class DaemonHandler(dashboard.Handler):
             self._serve_meta()
             return
         if path_only == "/":
+            if (bool(getattr(self.server.coordinator, "draining", False))
+                    or self.server.info.state == "draining"):
+                self._reject(503, "draining", "Lingxi is finishing its current work")
+                return
             # Normally the public shell is byte-identical to the static file.
             # A valid one-time bootstrap nonce injects the token meta once;
             # the URL/history only ever hold that spent nonce, never the token.
@@ -328,19 +348,44 @@ class DaemonHandler(dashboard.Handler):
             if length < 0 or length > 1024:
                 self._reject(400, "bad_request", "Malformed request")
                 return
+            payload: dict[str, Any] = {}
             if length:
-                self.rfile.read(length)
+                try:
+                    parsed = json.loads(self.rfile.read(length).decode("utf-8"))
+                except (UnicodeError, ValueError):
+                    parsed = {}
+                if isinstance(parsed, dict):
+                    payload = parsed
+            cancel_active = payload.get("cancel") is True
             manager = getattr(self.server, "run_manager", None)
-            if manager is not None:
-                manager.stop_accepting()
-            if manager is not None and manager.count_active() > 0:
-                # A turn is still owned by this daemon: let an owned-window
-                # close detach instead of killing it. Finish active runs, then
-                # shut down without accepting new work.
-                active = manager.count_active()
+            coordinator = getattr(self.server, "coordinator", None)
+            with self.server._shutdown_lock:
+                if coordinator is not None:
+                    coordinator.begin_drain()
+                self.server.info.state = "draining"
+                home = getattr(self.server, "home", None)
+                if home:
+                    try:
+                        write_discovery(discovery_path(home), self.server.info)
+                    except OSError:
+                        pass
+                if manager is not None:
+                    manager.begin_drain(cancel=cancel_active)
+                if coordinator is not None and cancel_active:
+                    coordinator.cancel_active()
+
+            active = manager.count_active() if manager is not None else 0
+            active_by_kind = (coordinator.active() if coordinator is not None else {})
+            active_total = (coordinator.active_count()
+                            if coordinator is not None else active)
+            if active_total > 0:
+                # The daemon owns the whole drain.  The desktop gets the
+                # category counts and waits; it never guesses from run rows.
                 self._send_json(
                     202,
-                    {"ok": True, "stopping": False, "deferred": True, "active_runs": active},
+                    {"ok": True, "stopping": False, "deferred": True,
+                     "active_runs": active, "active": active_by_kind,
+                     "draining": True, "cancel_requested": cancel_active},
                 )
                 try:
                     self.wfile.flush()
@@ -353,13 +398,16 @@ class DaemonHandler(dashboard.Handler):
                 if start_watcher:
                     def _stop_when_idle() -> None:
                         try:
-                            manager.wait_for_idle()
+                            if coordinator is not None:
+                                coordinator.wait_idle()
+                            elif manager is not None:
+                                manager.wait_for_idle()
                         finally:
                             self.server.shutdown()
 
                     threading.Thread(target=_stop_when_idle, daemon=True, name="lingxi-idle-shutdown").start()
                 return
-            self._send_json(200, {"ok": True, "stopping": True})
+            self._send_json(200, {"ok": True, "stopping": True, "draining": True})
             try:
                 self.wfile.flush()
             except OSError:
@@ -367,6 +415,10 @@ class DaemonHandler(dashboard.Handler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         if self.path.split("?", 1)[0] == BOOTSTRAP_PATH:
+            if (bool(getattr(self.server.coordinator, "draining", False))
+                    or self.server.info.state == "draining"):
+                self._reject(503, "draining", "Lingxi is finishing its current work")
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
             except (TypeError, ValueError):

@@ -24,6 +24,52 @@ from lingxi.gateway.telegram import TelegramHandle
 from lingxi.integrations import IntegrationState
 
 
+def test_gateway_delivery_holds_a_lease_and_draining_refuses_new_turns():
+    from lingxi.daemon.lifecycle import LifecycleCoordinator
+
+    coordinator = LifecycleCoordinator()
+    answer_ready = threading.Event()
+    delivery_started = threading.Event()
+    allow_delivery = threading.Event()
+    delivered: list[str] = []
+
+    class Agent:
+        session = SimpleNamespace(session_id="")
+        conn = None
+
+        def respond(self, text, *, observer, source, cancel=None):
+            answer_ready.set()
+            return SimpleNamespace(reply=f"reply:{text}")
+
+        def close(self) -> None:
+            pass
+
+    runner = GatewayAgentRunner(
+        Agent, session_id="telegram", source="telegram", coordinator=coordinator)
+
+    async def send(text):
+        delivery_started.set()
+        await asyncio.to_thread(allow_delivery.wait, 3)
+        delivered.append(text)
+
+    async def scenario():
+        task = asyncio.create_task(run_gateway_turn(
+            runner, "one", send, logger=lambda *_: None))
+        await asyncio.to_thread(delivery_started.wait, 3)
+        assert coordinator.active() == {"gateway": 1}
+        coordinator.begin_drain()
+        assert coordinator.active_count() == 1, "an in-flight delivery must be awaited"
+        allow_delivery.set()
+        await task
+        await run_gateway_turn(
+            runner, "two", send, logger=lambda *_: None)
+        return delivered
+
+    assert asyncio.run(scenario()) == ["reply:one"]
+    assert coordinator.active_count() == 0
+    runner.close()
+
+
 class _Connection:
     def __init__(self, closed_on: list[int]) -> None:
         self.closed_on = closed_on

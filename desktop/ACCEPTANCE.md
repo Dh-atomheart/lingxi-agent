@@ -82,6 +82,12 @@ cargo run --offline --manifest-path desktop/src-tauri/Cargo.toml
   spent one-time nonce may appear in history.
 - [ ] Quitting an idle owned daemon removes `<home>\daemon.json`; quitting
   leaves a separately started daemon running.
+- [ ] Quitting while a daemon owns model, tool, scheduled or gateway-delivery
+  work waits for that work. There is no two-second kill; an in-flight answer is
+  present after the process exits and on the next launch.
+- [ ] A daemon in `draining` is not attachable. Its discovery record and
+  `/api/v1/meta` say so, a newly opened window explains that it is finishing,
+  and a fresh daemon starts only after the old process releases its lock.
 - [ ] Closing or reloading during an active durable run resumes or replays
   the same run from the persisted events; record whether the model was a
   fake runner or a real model.

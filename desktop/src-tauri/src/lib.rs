@@ -161,8 +161,10 @@ struct OwnedChild {
     token: String,
 }
 
-/// Stop an owned child: ask for graceful daemon shutdown, wait up to two
-/// seconds for its cleanup, then kill only that child as a last resort.
+/// Stop an owned child by asking the daemon to drain all of its work. The
+/// shell never turns a timed wait into a silent kill: a daemon that is still
+/// finishing a Run, a scheduled delivery or a gateway reply decides when its
+/// own commit is complete.
 fn stop_owned(owned: Option<OwnedChild>) {
     let Some(mut owned) = owned else {
         return;
@@ -172,21 +174,12 @@ fn stop_owned(owned: Option<OwnedChild>) {
     } else {
         link::ShutdownReply::Refused
     };
-    if reply == link::ShutdownReply::Deferred {
-        // An active turn owns the daemon now. Leave it running; it shuts
-        // itself down when the run queue becomes idle. Dropping Child does
-        // not kill it (only an explicit kill does).
+    if reply == link::ShutdownReply::Refused {
+        // No proof that anyone accepted the request. Dropping Child does not
+        // kill it; killing here would discard an unknown amount of real work.
         drop(owned);
         return;
     }
-    for _ in 0..20 {
-        match owned.child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            Err(_) => break,
-        }
-    }
-    let _ = owned.child.kill();
     let _ = owned.child.wait();
 }
 

@@ -68,7 +68,8 @@ def test_health_is_public_and_leaks_no_token_or_home(daemon):
     info.home = "/private/lingxi/home"
     status, headers, payload = _json_request(port, "GET", "/api/health")
     assert status == 200
-    assert set(payload) == {"ok", "app", "protocol", "pid", "version", "started_at"}
+    assert set(payload) == {
+        "ok", "app", "protocol", "pid", "version", "started_at", "draining"}
     assert payload == {
         "ok": True,
         "app": APP_ID,
@@ -76,6 +77,7 @@ def test_health_is_public_and_leaks_no_token_or_home(daemon):
         "pid": os.getpid(),
         "version": __version__,
         "started_at": info.started_at,
+        "draining": False,
     }
     raw = json.dumps(payload)
     assert TOKEN not in raw
@@ -106,6 +108,7 @@ def test_meta_requires_token_and_returns_only_static_metadata(daemon):
         "pid": os.getpid(),
         "version": __version__,
         "started_at": info.started_at,
+        "state": "ready",
     }
     assert TOKEN not in json.dumps(payload)
     assert "/private/lingxi/home" not in json.dumps(payload)
@@ -263,7 +266,7 @@ def test_shutdown_is_authenticated_and_then_stops_that_server_only():
             headers={"Content-Type": "application/json", "X-Lingxi-Token": TOKEN},
         )
         assert status == 200
-        assert payload == {"ok": True, "stopping": True}
+        assert payload == {"ok": True, "stopping": True, "draining": True}
         thread.join(timeout=5)
         assert not thread.is_alive(), "the authenticated owner can stop its daemon"
     finally:

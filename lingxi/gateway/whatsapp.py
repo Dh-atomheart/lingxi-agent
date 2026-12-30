@@ -102,6 +102,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from lingxi.app import Lingxi
+from lingxi.daemon.lifecycle import ShutdownRequested
 from lingxi.gateway.cli import _observer  # mirror gate/tool activity on the laptop terminal
 from lingxi.integrations import IntegrationState, IntegrationStatus
 
@@ -181,6 +182,7 @@ def _build_handler(
     app_secret: str,
     allowed: str,
     responder=None,
+    coordinator=None,
 ):
     """Build the HTTP request handler with captured config. Shared by the
     standalone gateway and the background server the dashboard starts.
@@ -288,14 +290,25 @@ def _build_handler(
                         if not seen.first_time(message_id):
                             continue
 
-                        print(f"you › [{sender}] {text}")
-                        with lingxi_lock:
-                            result = responder(text)
-                        print(f"lingxi › {result.reply}")
+                        lease = None
+                        if coordinator is not None:
+                            try:
+                                lease = coordinator.acquire("gateway")
+                            except ShutdownRequested:
+                                print("(whatsapp) ignored: Lingxi is shutting down")
+                                continue
+                        try:
+                            print(f"you › [{sender}] {text}")
+                            with lingxi_lock:
+                                result = responder(text)
+                            print(f"lingxi › {result.reply}")
 
-                        _send_message(
-                            token, phone_number_id, sender, result.reply or "(no reply)"
-                        )
+                            _send_message(
+                                token, phone_number_id, sender, result.reply or "(no reply)"
+                            )
+                        finally:
+                            if lease is not None:
+                                lease.release()
 
     return Handler
 
@@ -381,7 +394,7 @@ class WhatsAppHandle:
         return IntegrationStatus(IntegrationState.CONNECTED)
 
 
-def start_in_background() -> WhatsAppHandle | None:
+def start_in_background(coordinator=None) -> WhatsAppHandle | None:
     """Start the WhatsApp webhook server on a daemon thread — so
     `lingxi dashboard` runs the browser cockpit AND WhatsApp from one command.
     Returns a handle the supervisor can stop/status, None (quietly) if tokens
@@ -414,7 +427,9 @@ def start_in_background() -> WhatsAppHandle | None:
               "pip install 'lingxi-agent[whatsapp]'")
         return None
 
-    handler = _build_handler(token, phone_number_id, verify_token, app_secret, allowed)
+    handler = _build_handler(
+        token, phone_number_id, verify_token, app_secret, allowed,
+        coordinator=coordinator)
     server = ThreadingHTTPServer(("0.0.0.0", 5000), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="whatsapp-webhook")
     thread.start()

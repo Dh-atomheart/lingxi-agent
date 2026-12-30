@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -160,12 +160,11 @@ def test_running_a_task_uses_its_own_session_and_delivers(conn, tmp_path):
 
 def test_a_failing_task_is_recorded_and_eventually_switched_off(conn):
     task = scheduler.add(conn, "坏任务", "hourly", now=datetime(2026, 11, 18, 9, 0))
-    for _ in range(scheduler.MAX_FAILURES):
+    for hour in range(scheduler.MAX_FAILURES):
+        # Each failure is the next hourly slot. The journal deliberately refuses
+        # to re-run one (task, due slot) twice.
         scheduler.run_due(conn, FakeRunner(raises=RuntimeError("模型挂了")),
-                          now=datetime(2026, 11, 18, 10, 0))
-        scheduler.claim_due(conn, datetime(2026, 11, 18, 10, 0))   # keep it due (窗口内)
-        conn.execute("UPDATE scheduled_tasks SET next_run_at = '2026-11-18 10:00:00'")
-        conn.commit()
+                          now=datetime(2026, 11, 18, 10, 0) + timedelta(hours=hour))
     row = scheduler.get(conn, task.id)
     assert row.failures >= scheduler.MAX_FAILURES
     assert "模型挂了" in row.last_error

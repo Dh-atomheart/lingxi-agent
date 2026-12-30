@@ -394,4 +394,4 @@ def test_the_final_answer_does_not_sleep_through_a_cancelled_retry(monkeypatch):
             Client(), "model", "sys", [{"role": "user", "content": "do it"}],
             registry, max_iterations=1, max_tokens=100, cancel=cancel)
     assert len(calls) == 2, "the final answer must not start a retry after cancellation"
-    assert waits and waits[0] > 0
+    assert waits == [], "Stop is checked before scheduling another retry wait"

@@ -43,9 +43,10 @@ def posture() -> str:
             "                personal memory. Set TELEGRAM_ALLOWED_USER to lock it.")
 
 
-def _new_runner() -> GatewayAgentRunner:
+def _new_runner(coordinator=None) -> GatewayAgentRunner:
     return GatewayAgentRunner(
-        Lingxi, session_id="telegram", source="telegram", observer=_observer
+        Lingxi, session_id="telegram", source="telegram", observer=_observer,
+        coordinator=coordinator,
     )
 
 
@@ -160,7 +161,7 @@ class TelegramHandle:
         return IntegrationStatus(IntegrationState.CONNECTED)
 
 
-def start_in_background() -> TelegramHandle | None:
+def start_in_background(coordinator=None) -> TelegramHandle | None:
     """Start the Telegram poller on a daemon thread — so `lingxi dashboard` runs
     the browser cockpit AND Telegram from one command. Returns True if started,
     False (quietly) if there's no token or the extra isn't installed. Never
@@ -204,7 +205,7 @@ def start_in_background() -> TelegramHandle | None:
                   "Telegram stays idle. Stop the other `lingxi telegram` and restart to use it here.")
 
     loop = asyncio.new_event_loop()
-    runner = _new_runner()
+    runner = _new_runner(coordinator)
     try:
         app = _build_app(token, runner=runner)
     except Exception:
