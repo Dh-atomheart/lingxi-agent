@@ -66,8 +66,7 @@ def read(home: Path) -> dict:
 
 def write(home: Path, entries: dict) -> None:
     path = store.folder(home) / FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    store.atomic_write(path, json.dumps(entries, indent=2) + "\n")
 
 
 def entry_for(source: str) -> dict:

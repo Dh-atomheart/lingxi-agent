@@ -77,6 +77,10 @@ class Plugin:
     hooks_skipped: bool = False
     # Servers Lingxi will not connect, each with the reason, for the preview.
     refused: list[str] = field(default_factory=list)
+    # The exact installed bytes this process pins. Empty for a folder read
+    # outside the release store (a legacy install or an author's working copy).
+    digest: str = ""
+    manifest_digest: str = ""
 
 
 def _read_json(path: Path) -> dict:

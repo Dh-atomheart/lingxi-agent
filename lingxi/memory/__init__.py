@@ -63,7 +63,7 @@ def _fact_file_text(row: sqlite3.Row) -> str:
 
 class Memory:
     def __init__(self, conn: sqlite3.Connection, settings: Settings, client: anthropic.Anthropic,
-                 episode_store=None):
+                 episode_store=None, plugins=None):
         # episode_store: inject an already-built store (the dashboard caches ONE
         # NotionEpisodeStore process-wide — its constructor hits the network,
         # so building one per Memory would re-query Notion on every poll).
@@ -75,8 +75,11 @@ class Memory:
         # Spec 021: an enabled plugin's skills load like the person's own.
         from lingxi.plugins import store
 
-        plugin_skills = [p.skills_dir for p in store.enabled(settings.home) if p.skills_dir]
-        self.skills = SkillLoader([*bundled_skill_dirs(), settings.home / "skills", *plugin_skills])
+        if plugins is None:
+            plugins = store.enabled(settings.home)
+        plugin_skills = [p.skills_dir for p in plugins if p.skills_dir]
+        self.skills = SkillLoader(
+            [*bundled_skill_dirs(), settings.home / "skills"], pinned_dirs=plugin_skills)
         # Spec 006: sends each fact consolidation keeps to Lingxi Memory. app.py
         # sets it once the MCP servers have connected; None means no send.
         self.remember = None

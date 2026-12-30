@@ -469,6 +469,16 @@ make dashboard                               # demo_word_count / demo_reverse_te
 
 Same pattern scales to any server, yours or a vendor's — no changes to Lingxi's code.
 
+Servers start in the background and are isolated from one another. A malformed
+entry, a slow handshake or a failed server only affects that server; healthy
+servers publish tools as they become ready, and failed tools are withdrawn. An
+optional per-server `startup_timeout_sec` or `tool_timeout_sec` overrides the
+bridge defaults. For hand-edited configurations, put each server (or a
+`{"servers": [...]}` list) in its own `mcp.d/*.json`; those files are parsed
+independently, so a syntax error in one does not stop the others. An unreadable
+legacy `mcp.json` is also reported without blocking local tools or plugin
+servers.
+
 ### Remote servers (Streamable HTTP)
 
 A server that is already running somewhere else is named by `url` instead of

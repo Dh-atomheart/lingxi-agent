@@ -49,10 +49,22 @@ class SkillLoader:
     LINGXI_HOME/skills (installed or agent-authored). Re-scans automatically
     when any SKILL.md changes, so a skill created mid-session is live next turn."""
 
-    def __init__(self, dirs: list[Path]):
+    def __init__(self, dirs: list[Path], *, pinned_dirs: list[Path] | None = None):
         self.dirs = dirs
+        # Plugin generations are immutable releases. Their instructions are
+        # read once when the session (this loader) starts and never rescanned:
+        # an update activates a different folder for a new session, not new
+        # text inside a prompt that already approved the old one.
+        self.pinned_dirs = list(pinned_dirs or [])
         self.skills: list[Skill] = []
         self._sig: tuple = ()
+        self._pinned: list[Skill] = []
+        for d in self.pinned_dirs:
+            if d.is_dir():
+                for f in sorted(d.rglob("SKILL.md")):
+                    skill = _parse(f)
+                    if skill:
+                        self._pinned.append(skill)
         self.refresh()
 
     def _scan_sig(self) -> tuple:
@@ -72,6 +84,7 @@ class SkillLoader:
                 skill = _parse(f)
                 if skill:
                     self.skills.append(skill)
+        self.skills.extend(self._pinned)
         self._sig = self._scan_sig()
 
     def match(self, message: str, max_skills: int = 2, *, rescan: bool = True) -> list[Skill]:

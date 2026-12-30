@@ -32,8 +32,9 @@ def test_a_manifest_name_with_dots_cannot_delete_a_folder_beside_home(tmp_path):
     reply = cli.run(["install", "p@evil-market"], home, lambda s: True)
     assert "Installed p from evil-market" in reply
     assert (victim / "precious.txt").read_text(encoding="utf-8") == "x"
-    assert (store.folder(home) / "evil-market" / "p" / ".lingxi-plugin").is_dir()
-    assert store.read(home)["p@evil-market"]["path"] == "evil-market/p"
+    record = store.read(home)["p@evil-market"]
+    assert (store.verify_release(home, record["digest"]) / ".lingxi-plugin").is_dir()
+    assert store.read(home)["p@evil-market"]["path"] == f".store/{record['digest']}"
 
 
 @pytest.mark.parametrize("target", ["..@evil-market", "p@..", ".hidden@m", "a/b@m", "p@m/../x"])

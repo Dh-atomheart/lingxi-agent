@@ -77,41 +77,28 @@ class Lingxi:
         # Memory first: the memory-management tools need it.
         from lingxi.memory import Memory
 
-        self.memory = Memory(self.conn, self.settings, self.client)
-        self.tools = build_registry(self.conn, self.settings, self.memory)
+        # One verified snapshot feeds skills, servers and hooks. It is the
+        # generation this session pins; a later update points new sessions at
+        # a new release without changing these bytes under a running prompt.
+        self.plugins = plugin_store.enabled(self.settings.home)
+        self.memory = Memory(self.conn, self.settings, self.client, plugins=self.plugins)
+        self.tools = build_registry(self.conn, self.settings, self.memory, plugins=self.plugins)
         self.mcp_bridge = getattr(self.tools, "mcp_bridge", None)
-        # Spec 006: with Lingxi Memory connected, every fact consolidation keeps
-        # is sent there too. Without it this is None and nothing is sent.
-        self.memory.remember = remember_via(self.mcp_bridge)
-        self.settings.consolidate_every = consolidation_every(
-            self.settings, self.memory.remember is not None)
-        # Spec 009 A: a research turn searches Lingxi Memory before the model
-        # starts. None without Lingxi Memory, and then nothing is searched.
-        self.brain_search = search_via(self.mcp_bridge)
-        self.brain_get = get_via(self.mcp_bridge)
-        # A research report reaches Lingxi Memory one way, once a turn: from
-        # the reply, through reports.save. The model's own remember tool
-        # refuses a report body (2026-10-05: one turn saved two).
-        remember_tool = self.tools.get(tool_name(self.mcp_bridge, "memory.remember") or "")
-        if remember_tool is not None:
-            remember_tool.fn = reports.guard_remember(remember_tool.fn)
         self.session = Session(self.settings, memory=self.memory)
         self.session.tools = self.tools
         # 让工具知道"这句话是从哪个会话来的"（schedule_task 用它做默认投递目标）
         self.tools.session_id = self.session.session_id
-        # Spec 022: with Lingxi Memory's remember tool on offer, one prompt line
-        # keeps the model to save_note, which saves here and sends.
-        # The name comes from the registry, so the line is only there while the
-        # model is really offered the tool.
-        self.session.remember_tool = remember_tool.name if remember_tool is not None else None
         self.tracer = Tracer(self.settings)
         # Spec 021: the hooks of every enabled plugin. None without a plugin
         # that has hooks, or without the bridge their servers live on.
-        plugins = plugin_store.enabled(self.settings.home)
-        self.hooks = (HookRunner(plugins, self.mcp_bridge)
-                      if self.mcp_bridge is not None and any(p.hooks for p in plugins) else None)
-        self.memory.plugin_captures = (self.hooks is not None and self.memory.remember is not None
-                                       and any(captured_by(p) for p in plugins))
+        self.hooks = (HookRunner(self.plugins, self.mcp_bridge)
+                      if self.mcp_bridge is not None
+                      and any(p.hooks for p in self.plugins) else None)
+        self._mcp_refresh_lock = threading.RLock()
+        self._refresh_mcp_bindings()
+        if self.mcp_bridge is not None and hasattr(self.mcp_bridge, "add_tools_listener"):
+            self.mcp_bridge.add_tools_listener(self._refresh_mcp_bindings)
+        self._refresh_mcp_bindings()
         self.memory.recover_capture_pending()
         self._sessions_started: set[str] = set()   # gateways whose SessionStart ran
         self._turn_context = ""                     # what this turn's hooks found
@@ -122,6 +109,35 @@ class Lingxi:
         self._capture_stopped = False
         self.stop_thread: threading.Thread | None = None      # the latest Stop
         self._stop_threads: list[threading.Thread] = []      # every one not yet joined
+
+    def _refresh_mcp_bindings(self, *_changed) -> None:
+        """Wire memory helpers to a server when its generation becomes ready.
+
+        Startup is asynchronous, so these closures and the report guard are
+        recomputed on every tool publication or withdrawal.
+        """
+        with self._mcp_refresh_lock:
+            bridge = self.mcp_bridge
+            self.memory.remember = remember_via(bridge)
+            self.settings.consolidate_every = consolidation_every(
+                self.settings, self.memory.remember is not None)
+            self.brain_search = search_via(bridge)
+            self.brain_get = get_via(bridge)
+            remember_tool = self.tools.get(tool_name(bridge, "memory.remember") or "")
+            if remember_tool is not None and not getattr(
+                    remember_tool.fn, "_lingxi_report_guard", False):
+                guarded = reports.guard_remember(remember_tool.fn)
+                try:
+                    guarded._lingxi_report_guard = True
+                except (AttributeError, TypeError):
+                    pass
+                remember_tool.fn = guarded
+            if getattr(self, "session", None) is not None:
+                self.session.remember_tool = (
+                    remember_tool.name if remember_tool is not None else None)
+            self.memory.plugin_captures = (
+                self.hooks is not None and self.memory.remember is not None
+                and any(captured_by(p) for p in self.plugins))
 
     def close(self) -> None:
         """Release external resources (MCP subprocesses). Called when the
@@ -137,7 +153,9 @@ class Lingxi:
             thread.join(DEFAULT_TIMEOUT)
         self._stop_threads = [t for t in self._stop_threads if t.is_alive()]
         if self.mcp_bridge is not None:
-            self.mcp_bridge.close()
+            report = self.mcp_bridge.close()
+            if report is not None and not getattr(report, "clean", True):
+                log.warning("%s", report.describe())
 
     def respond(self, user_message: str, observer: Observer | None = None,
                 source: str = "cli", stream: bool = False, *,

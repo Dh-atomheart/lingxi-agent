@@ -8,6 +8,7 @@ tool results, and keeps the visible loadout separate from the full catalog.
 from __future__ import annotations
 
 import dataclasses
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -69,6 +70,10 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._aliases: dict[str, _Alias] = {}
         self._active_deferred: set[str] = set()
+        # MCP servers publish and withdraw tools from their own event-loop
+        # thread. A turn snapshots the registry at its start, so a ready server
+        # can add its declarations without half-updating that snapshot.
+        self._lock = threading.RLock()
         # build_registry/app set these for calls that do not pass a context.
         self.session_id = ""
         self.home = None
@@ -76,14 +81,26 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         if not tool.name:
             raise ValueError("a tool needs a non-empty name")
-        if tool.name in self._tools or tool.name in self._aliases:
-            raise ValueError(f"tool name already registered: {tool.name}")
-        for alias in tool.aliases:
-            if alias in self._tools or alias in self._aliases:
-                raise ValueError(f"tool alias already registered: {alias}")
-        self._tools[tool.name] = tool
-        for alias in tool.aliases:
-            self._aliases[alias] = _Alias(alias, tool.name, lambda args: args)
+        with self._lock:
+            if tool.name in self._tools or tool.name in self._aliases:
+                raise ValueError(f"tool name already registered: {tool.name}")
+            for alias in tool.aliases:
+                if alias in self._tools or alias in self._aliases:
+                    raise ValueError(f"tool alias already registered: {alias}")
+            self._tools[tool.name] = tool
+            for alias in tool.aliases:
+                self._aliases[alias] = _Alias(alias, tool.name, lambda args: args)
+
+    def unregister(self, name: str) -> None:
+        """Withdraw a dynamically published tool (an MCP server going down)."""
+        with self._lock:
+            tool = self._tools.pop(name, None)
+            if tool is None:
+                return
+            self._active_deferred.discard(name)
+            for alias, entry in list(self._aliases.items()):
+                if entry.target == name:
+                    self._aliases.pop(alias, None)
 
     def alias(self, name: str, target: str,
               map_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> None:
@@ -100,56 +117,66 @@ class ToolRegistry:
         return self._aliases.get(name)
 
     def get(self, name: str) -> Tool | None:
-        tool = self._tools.get(name)
-        if tool is not None:
-            return tool
-        alias = self._aliases.get(name)
-        return self._tools.get(alias.target) if alias is not None else None
+        with self._lock:
+            tool = self._tools.get(name)
+            if tool is not None:
+                return tool
+            alias = self._aliases.get(name)
+            return self._tools.get(alias.target) if alias is not None else None
 
     def names(self, *, include_hidden: bool = False) -> list[str]:
-        return [name for name, tool in self._tools.items()
-                if include_hidden or tool.exposure != "hidden"]
+        with self._lock:
+            return [name for name, tool in self._tools.items()
+                    if include_hidden or tool.exposure != "hidden"]
 
     def has_deferred(self) -> bool:
-        return any(tool.exposure == "deferred" for tool in self._tools.values())
+        with self._lock:
+            return any(tool.exposure == "deferred" for tool in self._tools.values())
 
     def activate(self, names: Iterable[str]) -> list[str]:
         """Activate deferred tools for the next model step; returns accepted names."""
-        accepted: list[str] = []
-        for name in names:
-            tool = self.get(name)
-            if tool is not None and tool.exposure == "deferred":
-                self._active_deferred.add(tool.name)
-                accepted.append(tool.name)
-        return accepted
+        with self._lock:
+            accepted: list[str] = []
+            for name in names:
+                tool = self.get(name)
+                if tool is not None and tool.exposure == "deferred":
+                    self._active_deferred.add(tool.name)
+                    accepted.append(tool.name)
+            return accepted
 
     def begin_turn(self) -> None:
         """Clear short-lived activations at the start of a model turn."""
-        self._active_deferred.clear()
+        with self._lock:
+            self._active_deferred.clear()
 
     def clear_activations(self) -> None:
-        self._active_deferred.clear()
+        with self._lock:
+            self._active_deferred.clear()
 
     def visible_tools(self) -> list[Tool]:
-        return [tool for tool in self._tools.values()
-                if tool.exposure == "direct"
-                or (tool.exposure == "deferred" and tool.name in self._active_deferred)]
+        with self._lock:
+            return [tool for tool in self._tools.values()
+                    if tool.exposure == "direct"
+                    or (tool.exposure == "deferred" and tool.name in self._active_deferred)]
 
     def schemas(self, snapshot: ToolSnapshot | None = None) -> list[dict[str, Any]]:
         if snapshot is not None:
             return list(snapshot.declarations)
-        return [tool.to_api() for tool in self.visible_tools()]
+        with self._lock:
+            return [tool.to_api() for tool in self.visible_tools()]
 
     def guidance(self) -> str:
         """Short usage rules of the currently visible tools, in stable order."""
-        return "".join(tool.guidance for tool in self.visible_tools() if tool.guidance)
+        with self._lock:
+            return "".join(tool.guidance for tool in self.visible_tools() if tool.guidance)
 
     def snapshot(self) -> ToolSnapshot:
-        tools = {tool.name: tool for tool in self.visible_tools()}
-        aliases = {name: alias for name, alias in self._aliases.items()
-                   if alias.target in tools}
-        declarations = [tool.to_api() for tool in tools.values()]
-        return ToolSnapshot(tools=tools, aliases=aliases, declarations=declarations)
+        with self._lock:
+            tools = {tool.name: tool for tool in self.visible_tools()}
+            aliases = {name: alias for name, alias in self._aliases.items()
+                       if alias.target in tools}
+            declarations = [tool.to_api() for tool in tools.values()]
+            return ToolSnapshot(tools=tools, aliases=aliases, declarations=declarations)
 
     def is_read_only(self, name: str, args: dict[str, Any]) -> bool:
         tool = self.get(name)

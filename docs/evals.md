@@ -180,6 +180,15 @@ The tool-level contract runs the same save/search/update/delete and note flows
 through SQLite and fake Supabase, Mem0, Zep and LangMem clients without a
 network or account.
 
+Plugin and MCP checks use local fixture plugins and in-process transport
+fakes. They change only a skill file and assert fresh consent, replace the
+local source after preview, tamper with an installed generation, and prove an
+running session keeps its pinned instructions. MCP cases start a bad URL and a
+hung server beside a healthy one, make one call expire during reconnect,
+refuse a replacement after failed cleanup, and check that every context is
+entered and exited by its owner task with one cleanup callback. A slow legacy
+cleanup must time out without stopping the loop and finish on a later close.
+
 ## Tracing is always on
 
 Every turn appends readable lines to `~/.lingxi-agent/traces/<date>.jsonl` with zero

@@ -31,9 +31,9 @@ is the same command.
 | `lingxi memory` | consolidation and remote-delivery health: pending, retrying, stopped, in-doubt and last error |
 | `lingxi connect google` | sign in to Google Calendar (opens your browser) |
 | `lingxi connect lingxi-memory` | connect Lingxi Memory without the plugin (opens your browser) |
-| `lingxi plugin install <plugin>@<marketplace>` | install a plugin after printing its servers, hooks and skills; `lingxi plugin install lingxi@lingxi-memory` is Lingxi Memory |
+| `lingxi plugin install <plugin>@<marketplace>` | stage and print the full plugin, then confirm one plan/digest; `lingxi plugin install lingxi@lingxi-memory` is Lingxi Memory |
 | `lingxi plugin list` | installed plugins, their servers and hooks, and any server `mcp.json` overrides |
-| `lingxi plugin update\|remove\|enable\|disable <plugin>` | manage an installed plugin; a sign-in survives `remove` |
+| `lingxi plugin update\|remove\|enable\|disable <plugin>` | update confirms any installable-byte change (including skill text) and activates a new generation; a sign-in survives `remove` |
 | `lingxi plugin marketplace add <owner/repo \| folder>` | add a marketplace (a repository with `.claude-plugin/marketplace.json`) |
 | `lingxi mcp` | MCP servers, and which account each one knows you as |
 | `lingxi mcp login <name>` | sign in again — as someone else, or after expiry |

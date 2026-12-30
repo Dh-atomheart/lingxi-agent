@@ -367,7 +367,8 @@ def test_capture_json_is_written_in_one_step_and_never_by_the_stop_hook(agent, m
     app = agent(StopSaysOn(["paused"]), turns=1)
     _say(app)
     assert writers == ["paused"]
-    assert replaced and replaced[0].endswith("capture.json")
+    capture_writes = [path for path in replaced if path.endswith("capture.json")]
+    assert len(capture_writes) == 1, "unrelated installed.json migrations do not count"
     # the Stop thread's "on" did not overwrite what the main thread recorded
     assert store.capture_told(app.settings.home) == "paused"
 

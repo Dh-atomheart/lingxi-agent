@@ -63,7 +63,8 @@ def builtin_tools(conn: sqlite3.Connection, settings: Settings, memory=None,
     return tools
 
 
-def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) -> ToolRegistry:
+def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None,
+                   *, plugins=None) -> ToolRegistry:
     registry = ToolRegistry()
     registry.home = settings.home
     for tool in builtin_tools(
@@ -97,7 +98,7 @@ def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) ->
     from lingxi.plugins import store
 
     mcp_config = settings.home / "mcp.json"
-    plugin_servers = store.servers(settings.home)
+    plugin_servers = store.servers(settings.home, plugins)
     if mcp_config.exists() or plugin_servers:
         try:
             from lingxi.tools.lingxi_memory import is_lingxi_memory
@@ -111,12 +112,50 @@ def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) ->
         else:
             bridge = None
             try:
-                bridge = MCPBridge(mcp_config, skip=skip, extra_servers=plugin_servers)
-                for t in bridge.start():
-                    if registry.get(t.name) is not None:
-                        print(f"MCP tool '{t.name}' skipped: a tool with that name already exists")
-                        continue
-                    registry.register(t)
+                published: dict[str, list[str]] = {}
+
+                def publish(server: str, tools: list) -> None:
+                    old = published.get(server, [])
+                    new_names = {tool.name for tool in tools}
+                    for name in old:
+                        tool = registry.get(name)
+                        if (tool is not None and tool.group == f"mcp:{server}"
+                                and name not in new_names):
+                            registry.unregister(name)
+                    accepted = []
+                    for tool in tools:
+                        existing = registry.get(tool.name)
+                        if existing is not None and tool.name not in old:
+                            print(f"MCP tool '{tool.name}' skipped: a tool with that name already exists")
+                            continue
+                        if existing is not None and existing.group == f"mcp:{server}":
+                            registry.unregister(tool.name)
+                        try:
+                            registry.register(tool)
+                        except ValueError:
+                            print(f"MCP tool '{tool.name}' skipped: a tool with that name already exists")
+                            continue
+                        accepted.append(tool.name)
+                    published[server] = accepted
+
+                bridge = MCPBridge(mcp_config, skip=skip, extra_servers=plugin_servers,
+                                   on_tools=publish)
+                if hasattr(bridge, "start_background"):
+                    # The helper must exist before an asynchronous server can
+                    # publish deferred tools; it discovers the catalog live.
+                    if registry.get("tool_search") is None:
+                        from lingxi.tools.discovery import make_tool_search_tool
+
+                        registry.register(make_tool_search_tool(registry))
+                    registry.mcp_bridge = bridge  # close() must see it even if start fails
+                    bridge.start_background()
+                else:
+                    # Test doubles and older bridges expose only start().
+                    for t in bridge.start():
+                        if registry.get(t.name) is not None:
+                            print(f"MCP tool '{t.name}' skipped: a tool with that name already exists")
+                            continue
+                        registry.register(t)
             except Exception as exc:
                 # A broken or slow server must not stop Lingxi from starting
                 # with its local tools.
@@ -128,7 +167,8 @@ def build_registry(conn: sqlite3.Connection, settings: Settings, memory=None) ->
                     pass
             else:
                 registry.mcp_bridge = bridge  # so Lingxi.close() can stop the servers
-                if registry.has_deferred() and registry.get("tool_search") is None:
+                if (not hasattr(bridge, "start_background")
+                        and registry.has_deferred() and registry.get("tool_search") is None):
                     from lingxi.tools.discovery import make_tool_search_tool
 
                     registry.register(make_tool_search_tool(registry))

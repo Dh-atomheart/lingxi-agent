@@ -188,11 +188,23 @@ consolidation sends it after the credits refresh.
 
 A plugin is a folder with a manifest, `.lingxi-plugin/plugin.json`, that names
 MCP servers, hooks and skills (spec 021, `lingxi/plugins/`). `lingxi plugin install
-<plugin>@<marketplace>` copies one into `<home>/plugins/` after printing what it
-brings. A plugin's servers join `mcp.json`'s in the MCP bridge, with
+<plugin>@<marketplace>` stages the complete plugin under
+`<home>/plugins/.store/<digest>`, previews those exact bytes, and activates that
+generation only after confirmation. Updates compare the full release digest, so
+a skill-only edit is reviewed too; an unchanged digest is a no-op. A running
+session pins its generation, including skill text, while old generations stay
+on disk for existing readers. A plugin's servers join `mcp.json`'s in the MCP bridge, with
 `mcp.json` winning a name both use, and its skills join the skill loader. A
 Claude Code plugin without a Lingxi manifest loads its servers and skills, and
 its hooks are skipped.
+
+MCP servers start in independent owner tasks after the local tools are ready.
+A bad entry, fragment or timed-out handshake affects only that server; its
+tools are withdrawn or never published while healthy servers continue. Each
+server's transport, session and `AsyncExitStack` are entered and exited in
+the same owner task, and a reconnect replaces that generation. Closing waits
+boundedly and reports cleanup errors. `mcp.d/*.json` supplies independently
+parsed server fragments so one malformed file cannot hide another server.
 
 Hooks run for turns from a gateway (cli, dashboard, telegram, discord,
 whatsapp, voice), never for the brief or the arenas. Each hook is an
