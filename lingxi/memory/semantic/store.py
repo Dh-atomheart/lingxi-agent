@@ -108,6 +108,11 @@ def _like_top_up(conn, sql: str, params: tuple, columns: tuple[str, ...],
 
 
 class SqliteFactStore:
+    backend_name = "sqlite"
+    opaque_ids = False
+    replayable_add = True
+    ambiguous_add_failure = False
+
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
@@ -117,6 +122,28 @@ class SqliteFactStore:
             (subject.lower().strip(), content, source),
         )
         self.conn.commit()
+
+    def add_idempotent(
+        self,
+        subject: str,
+        content: str,
+        source: str,
+        op_id: str,
+        *,
+        scope: str = "global",
+        synced: bool = True,
+        commit: bool = True,
+    ) -> int:
+        """Insert once for `op_id`, including inside a caller's transaction."""
+        self.conn.execute(
+            "INSERT OR IGNORE INTO facts "
+            "(subject, content, source, scope, synced, op_id) VALUES (?,?,?,?,?,?)",
+            (subject.lower().strip(), content, source, scope, int(synced), op_id),
+        )
+        row = self.conn.execute("SELECT id FROM facts WHERE op_id=?", (op_id,)).fetchone()
+        if commit:
+            self.conn.commit()
+        return int(row[0])
 
     # --- spec 006: kept facts on their way to Lingxi Memory. Stored unsynced
     # first and marked once the send succeeds, so a send that fails, or a

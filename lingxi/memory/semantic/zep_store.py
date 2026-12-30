@@ -68,6 +68,11 @@ _POLL_EVERY = 2.0
 
 
 class ZepFactStore:
+    backend_name = "zep"
+    opaque_ids = True
+    replayable_add = False
+    ambiguous_add_failure = True
+
     def __init__(self, settings: Settings):
         from zep_cloud import Zep
 

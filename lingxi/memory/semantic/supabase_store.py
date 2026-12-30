@@ -17,6 +17,7 @@ vectors can. For a few hundred personal facts, both are instant.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 
@@ -25,6 +26,11 @@ from lingxi.memory.semantic.base import env_or
 
 
 class SupabaseFactStore:
+    backend_name = "supabase"
+    opaque_ids = True
+    replayable_add = True
+    ambiguous_add_failure = False
+
     def __init__(self, settings: Settings):
         import openai
         from supabase import create_client
@@ -50,6 +56,24 @@ class SupabaseFactStore:
             },
             on_conflict="chunk_id",
         ).execute()
+
+    def add_idempotent(
+        self, subject: str, content: str, source: str, op_id: str,
+        *, scope: str = "global",
+    ) -> str:
+        """Upsert a stable chunk_id, so replaying this operation is safe."""
+        del scope  # Supabase's inherited schema has no scope column.
+        chunk_id = "fact-" + hashlib.sha256(op_id.encode("utf-8")).hexdigest()[:24]
+        self.supabase.table("rag_chunks").upsert(
+            {
+                "chunk_id": chunk_id,
+                "source": subject.lower().strip(),
+                "text": content,
+                "embedding": self._embed(f"{subject}: {content}"),
+            },
+            on_conflict="chunk_id",
+        ).execute()
+        return chunk_id
 
     def search(self, query: str, top_k: int = 4) -> list[str]:
         result = self.supabase.rpc(

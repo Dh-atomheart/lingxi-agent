@@ -64,6 +64,11 @@ def _terms(query: str) -> tuple[list[str], list[str]]:
 class MarkdownEpisodeStore:
     """The five-method episodic interface, over a folder of dated Markdown files."""
 
+    opaque_ids = True
+    backend_name = "markdown"
+    replayable_add = False
+    ambiguous_add_failure = True
+
     def __init__(self, directory: str | Path | None = None) -> None:
         raw = str(directory or os.environ.get("LINGXI_EPISODIC_DIR", "")).strip()
         if not raw:

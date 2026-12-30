@@ -38,6 +38,8 @@ import json
 import os
 from pathlib import Path
 
+from lingxi.memory.jobs import DeliveryRejected, DeliveryUnknown
+
 NAME = "lingxi_memory"
 # The address of the OPTIONAL remote memory service. There is deliberately no
 # default: this fork connects to no server it does not own, so the feature is
@@ -99,12 +101,24 @@ def _server(bridge) -> str | None:
 
 CREDIT_LIMIT_CODE = "credit_limit_reached"
 
+# The public MCP call has no request-id field. Only an explicit refusal proves
+# the write did not happen; an unknown transport/tool error stays in doubt.
+_DEFINITE_FAILURES = (
+    "rejected", "refused", "invalid", "validation", "unauthorized", "forbidden",
+    "bad request", "out of credits", "credit_limit_reached", "credits",
+    "server is down", "server unavailable", "not connected",
+)
 
-class CreditsUsedUp(RuntimeError):
+
+class CreditsUsedUp(DeliveryRejected):
     """Lingxi Memory refused memory.remember because a Free account has spent its
-    monthly credits (the server's `credit_limit_reached`). A subclass of
+    monthly credits (the server's `credit_limit_reached`). It is not a
+    permanent transport rejection: the outbox keeps it for the next refresh.
+    A subclass of
     RuntimeError, so every caller that handles a failed send still does; only
     save_note tells this one apart, to say when the fact will be sent (spec 022)."""
+
+    retry_later = True
 
 
 def remember_via(bridge):
@@ -112,6 +126,7 @@ def remember_via(bridge):
     reports, or None if Lingxi Memory is not connected. It returns the new memory's id and raises when the send
     failed: the bridge reports a failure as text, which is not this JSON.
     """
+
     server = _server(bridge)
     if server is None:
         return None
@@ -129,8 +144,15 @@ def remember_via(bridge):
         except (ValueError, KeyError, TypeError):
             if CREDIT_LIMIT_CODE in text:
                 raise CreditsUsedUp(text[:200]) from None
-            raise RuntimeError(text[:200]) from None
+            lowered = text.lower()
+            if any(marker in lowered for marker in _DEFINITE_FAILURES):
+                raise DeliveryRejected(text[:200]) from None
+            raise DeliveryUnknown(text[:200]) from None
 
+    # The MCP contract has no caller-supplied idempotency key yet. Keep this
+    # explicit so the outbox never pretends a timeout can be replayed safely.
+    remember.supports_idempotency = False
+    remember.ambiguous_failures = True
     return remember
 
 

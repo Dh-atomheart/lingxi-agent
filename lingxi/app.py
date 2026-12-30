@@ -12,6 +12,8 @@ import threading
 
 from lingxi.config import Settings, load_settings
 from lingxi.db import connect
+from lingxi.gateway import sources as gateway_sources
+from lingxi.gateway.sources import hooks_allowed
 from lingxi.loop import prompt_cache, trim
 from lingxi.loop.agent import LoopResult, Observer, run_loop
 from lingxi.loop.models import get_client
@@ -41,11 +43,9 @@ MEMORY_READS = ("memory.search", "memory.get", "memory.recall")
 CAPTURE_PAUSED_LINE = ("Lingxi Agent will send the facts it keeps from this conversation to Lingxi "
                        "Memory itself until remembering from conversations is back on.")
 
-# Spec 021: the turns a plugin's hooks run for. The morning brief and the
-# arenas call respond() too, and their turns are not a person talking.
-GATEWAY_SOURCES = ("cli", "dashboard", "telegram", "discord", "whatsapp", "voice")
-
 log = logging.getLogger(__name__)
+# Compatibility alias: policy and tests now read the registry module.
+GATEWAY_SOURCES = gateway_sources.GATEWAY_SOURCES
 
 
 def with_context(user_message: str, context: str) -> str:
@@ -112,11 +112,14 @@ class Lingxi:
                       if self.mcp_bridge is not None and any(p.hooks for p in plugins) else None)
         self.memory.plugin_captures = (self.hooks is not None and self.memory.remember is not None
                                        and any(captured_by(p) for p in plugins))
+        self.memory.recover_capture_pending()
         self._sessions_started: set[str] = set()   # gateways whose SessionStart ran
         self._turn_context = ""                     # what this turn's hooks found
         self._turn_notices: list[str] = []          # their lines for the person
         self._turn_vars: dict | None = None         # this turn's hook variables
         self._turn_capture: str | None = None       # Lingxi Memory's capture state this turn
+        self._turn_owner = "agent"                  # one writer owns remote capture
+        self._capture_stopped = False
         self.stop_thread: threading.Thread | None = None      # the latest Stop
         self._stop_threads: list[threading.Thread] = []      # every one not yet joined
 
@@ -188,6 +191,8 @@ class Lingxi:
                 log.exception("the plugin hooks before this turn failed; the turn runs without them")
                 hook_vars, self._turn_context, self._turn_notices, self._turn_vars = None, "", [], None
                 self._turn_capture = None
+            self._turn_owner = self._capture_owner_for_turn(hook_vars, source)
+            self._capture_stopped = False
             # The graph front door is optional and can NEVER make Lingxi worse:
             # flag off → this is exactly the old code path; flag on → the triage
             # graph decides quick vs full, and any failure anywhere falls open
@@ -266,6 +271,8 @@ class Lingxi:
                 # reopened thread shows them again
                 "notices": result.notices,
             }
+            meta["capture_owner"] = self._turn_owner
+            meta["capture_state"] = "pending" if self._turn_owner == "plugin" else "ready"
             if self._turn_capture is not None:
                 # spec 021 amendment E1: whether Lingxi Memory took this turn,
                 # from its own UserPromptSubmit answer. Consolidation reads it.
@@ -273,6 +280,15 @@ class Lingxi:
             row_id = self.session.add_exchange(user_message, result.reply,
                                                tool_calls=result.tool_calls,
                                                source=source, meta=meta)
+            if self._turn_owner == "plugin" and hook_vars is not None:
+                outcome = self._stop_capture(hook_vars, result.reply)
+                state = ("in_doubt" if outcome.capture_ambiguous
+                         else "failed" if outcome.capture_failed else "captured")
+                meta["capture_state"] = state
+                if outcome.capture_failed:
+                    meta["capture_error"] = "plugin Stop hook failed"
+                self.memory.update_meta(row_id, meta)
+                self._capture_stopped = True
             if self.memory is not None and not (
                     cancel is not None and cancel.is_set()):
                 # Spec 009 B: a turn that saved a report keeps at most two
@@ -294,7 +310,7 @@ class Lingxi:
                 log.exception("the turn's receipt could not be built")
 
         self.tracer.end_turn(result.reply, result.iterations)
-        if cancel is None or not cancel.is_set():
+        if ((cancel is None or not cancel.is_set()) and not self._capture_stopped):
             self._after_turn(hook_vars, result.reply)
         return result
 
@@ -313,7 +329,7 @@ class Lingxi:
         Returns the turn's hook variables, or None when no hook runs."""
         self._turn_context, self._turn_notices, self._turn_vars = "", [], None
         self._turn_capture = None
-        if self.hooks is None or source not in GATEWAY_SOURCES:
+        if self.hooks is None or not hooks_allowed(source):
             return None
         variables = self._hook_variables(source, user_message)
         self._turn_vars = variables
@@ -349,6 +365,27 @@ class Lingxi:
             log.warning("could not record the capture state in %s", self.settings.home)
             return []
         return [CAPTURE_PAUSED_LINE] if state == "paused" else []
+
+    def _capture_owner_for_turn(self, variables: dict | None, source: str) -> str:
+        """Pick exactly one remote-capture writer for this turn."""
+        if (variables is not None and self.hooks is not None
+                and hooks_allowed(source) and self.memory.plugin_captures
+                and self._turn_capture != "paused"):
+            return "plugin"
+        return "agent"
+
+    def _stop_capture(self, variables: dict, reply: str):
+        """Run Stop before local consolidation when the plugin owns capture.
+
+        The returned outcome is stored on the turn before any fallback runs.
+        A definite failure lets the local path own the turn; a timeout is
+        in_doubt and is not sent through a second writer.
+        """
+        stop_vars = {**variables, "last_assistant_message": reply}
+        turn_id = variables["turn_id"]
+        return self.hooks.run(
+            "Stop", stop_vars,
+            lambda kind, ev: self.tracer.event(kind, {**ev, "turn_id": turn_id}))
 
     def _before_tool(self, notify):
         """PreToolUse for this turn's loop, or None when no hook wants it.

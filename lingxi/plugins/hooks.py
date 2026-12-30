@@ -39,6 +39,11 @@ _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 CAPTURE_STATES = ("on", "off", "paused")
+_DEFINITE_FAILURES = (
+    "rejected", "refused", "invalid", "validation", "unauthorized", "forbidden",
+    "bad request", "out of credits", "credit_limit_reached", "credits",
+    "server is down", "server unavailable", "not connected",
+)
 
 
 @dataclass
@@ -49,6 +54,12 @@ class HookResult:
     # spec 021 amendment E1: Lingxi Memory's answer to "is capture taking this
     # person's turns", or None when no hook from Lingxi Memory's address said
     capture: str | None = None
+    failed: bool = False
+    ambiguous: bool = False
+    # A Stop failure matters to ownership only when that specific hook is the
+    # Lingxi Memory capture hook. Other plugins' Stop failures are just hooks.
+    capture_failed: bool = False
+    capture_ambiguous: bool = False
 
 
 def capture_of(data) -> str | None:
@@ -133,21 +144,42 @@ class HookRunner:
         spec = next((s for s in live if s.get("name") == server), None)
         return spec is not None and str(spec.get("url", "")).rstrip("/") == URL
 
+    def _is_capture_hook(self, plugin, hook: dict, event: str) -> bool:
+        if event != "Stop" or hook.get("type") != "mcp_tool":
+            return False
+        from lingxi.tools.lingxi_memory import URL
+
+        name = str(hook.get("server", ""))
+        if name.startswith("plugin:"):
+            parts = name.split(":", 2)
+            if len(parts) != 3 or parts[1] != plugin.name:
+                return False
+            name = parts[2]
+        own = next((spec for spec in plugin.servers if spec["name"] == name), None)
+        return own is not None and str(own.get("url", "")).rstrip("/") == URL
+
     def run(self, event: str, variables: dict, notify: Callable[[str, dict], None] | None = None) -> HookResult:
         notify = notify or self.notify
         total = HookResult()
         values = {**variables, "hook_event_name": event}
         for plugin in self.plugins:
             for hook in plugin.hooks.get(event, []):
-                outcome = self._one(plugin, hook, event, values, notify)
+                capture_hook = self._is_capture_hook(plugin, hook, event)
+                outcome = self._one(plugin, hook, event, values, notify, capture_hook)
                 total.context += outcome.context
                 total.messages += outcome.messages
                 total.capture = outcome.capture or total.capture
+                total.failed = total.failed or outcome.failed
+                total.ambiguous = total.ambiguous or outcome.ambiguous
+                total.capture_failed = total.capture_failed or outcome.capture_failed
+                total.capture_ambiguous = (total.capture_ambiguous
+                                           or outcome.capture_ambiguous)
                 if outcome.deny and total.deny is None:
                     total.deny = outcome.deny
         return total
 
-    def _one(self, plugin, hook: dict, event: str, values: dict, notify) -> HookResult:
+    def _one(self, plugin, hook: dict, event: str, values: dict, notify,
+             memory_capture: bool = False) -> HookResult:
         tool = str(hook.get("tool", ""))
         record = {"event": event, "plugin": plugin.name, "server": str(hook.get("server", "")),
                   "tool": tool, "ok": False, "error": None, "duration_ms": 0}
@@ -155,18 +187,24 @@ class HookRunner:
         try:
             if hook.get("type") != "mcp_tool":
                 record["error"] = f"hook type {hook.get('type')!r} is not run by Lingxi"
-                return HookResult()
+                return HookResult(failed=True, capture_failed=memory_capture)
             server = self._server(plugin, record["server"])
             if server is None or self.bridge is None:
                 record["error"] = f"server {record['server']!r} is not connected"
-                return HookResult()
+                return HookResult(failed=True, capture_failed=memory_capture)
             record["server"] = server
             timeout = float(hook.get("timeout") or DEFAULT_TIMEOUT)
             data, failed, text = self.bridge.call_json(
                 server, tool, substitute(hook.get("input") or {}, values), timeout)
             if failed:
                 record["error"] = text[:200] or "the tool reported an error"
-                return HookResult()
+                ambiguous = not any(marker in text.lower() for marker in _DEFINITE_FAILURES)
+                return HookResult(
+                    failed=True,
+                    ambiguous=ambiguous,
+                    capture_failed=memory_capture,
+                    capture_ambiguous=memory_capture and ambiguous,
+                )
             record["ok"] = True
             outcome = read_output(data, event)
             if self._is_lingxi_memory(server):
@@ -179,7 +217,13 @@ class HookRunner:
             return outcome
         except Exception as exc:   # a hook never breaks a turn
             record["error"] = f"{type(exc).__name__}: {exc}"[:200]
-            return HookResult()
+            ambiguous = not any(marker in str(exc).lower() for marker in _DEFINITE_FAILURES)
+            return HookResult(
+                failed=True,
+                ambiguous=ambiguous,
+                capture_failed=memory_capture,
+                capture_ambiguous=memory_capture and ambiguous,
+            )
         finally:
             record["duration_ms"] = int((time.perf_counter() - started) * 1000)
             try:

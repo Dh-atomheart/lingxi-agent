@@ -11,6 +11,7 @@ Plus the two agents that manage them:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -19,9 +20,13 @@ import anthropic
 from lingxi.config import Settings
 from lingxi.memory import consolidation, retrieval_gate, slot_gate
 from lingxi.memory.episodic.store import SqliteEpisodeStore
+from lingxi.memory.health import health as memory_health
+from lingxi.memory.jobs import MemoryHealth
 from lingxi.memory.procedural.loader import SkillLoader
 from lingxi.memory.semantic.store import SqliteFactStore
 from lingxi.ops.tracing import metered
+
+__all__ = ["Memory", "MemoryHealth", "memory_health"]
 
 
 def bundled_skill_dirs() -> list[Path]:
@@ -150,9 +155,15 @@ class Memory:
         """Store one exchange and return the assistant row's id, which
         `update_meta` takes once the turn's receipt is built."""
         import json as _json
+        capture_meta = None
+        if meta:
+            capture = {key: meta[key] for key in ("capture", "capture_owner", "capture_state")
+                       if key in meta}
+            capture_meta = _json.dumps(capture) if capture else None
         self.conn.execute(
-            "INSERT INTO chat_log (role, content, session_id, source) VALUES ('user', ?, ?, ?)",
-            (user_message, session_id, source),
+            "INSERT INTO chat_log (role, content, session_id, source, meta) "
+            "VALUES ('user', ?, ?, ?, ?)",
+            (user_message, session_id, source, capture_meta),
         )
         # meta (gate/latency/iterations/tools) rides on the assistant row so a
         # reopened thread can render the full turn card, not just the text.
@@ -170,6 +181,28 @@ class Memory:
         import json as _json
         self.conn.execute("UPDATE chat_log SET meta = ? WHERE id = ?",
                           (_json.dumps(meta), row_id))
+        # Ownership belongs to the exchange, not only its assistant row. The
+        # preceding user row was written with the pending state.
+        assistant = self.conn.execute(
+            "SELECT session_id FROM chat_log WHERE id=?", (row_id,)
+        ).fetchone()
+        if assistant is not None:
+            user = self.conn.execute(
+                "SELECT id, meta FROM chat_log WHERE role='user' AND session_id=? AND id<? "
+                "ORDER BY id DESC LIMIT 1",
+                (assistant["session_id"], row_id),
+            ).fetchone()
+            if user is not None:
+                capture = {key: meta[key] for key in
+                           ("capture", "capture_owner", "capture_state") if key in meta}
+                if capture:
+                    try:
+                        old = _json.loads(user["meta"] or "{}")
+                    except (TypeError, ValueError):
+                        old = {}
+                    old.update(capture)
+                    self.conn.execute(
+                        "UPDATE chat_log SET meta=? WHERE id=?", (_json.dumps(old), user["id"]))
         self.conn.commit()
 
     # ---- sessions (for the dashboard's chat history + "New chat")
@@ -272,12 +305,41 @@ class Memory:
         sent by consolidation."""
         return self.settings.memory_mode == "plugin" or self.plugin_captures
 
-    def maybe_consolidate(self, notify=None, report: str = "", recalled: str = "") -> None:
+    def recover_capture_pending(self) -> int:
+        """A Stop call interrupted by a restart is in doubt, never replayed.
+
+        Its turn's local facts can still be consolidated (the plugin may have
+        taken the turn), but the local fallback must not send a second copy.
+        """
+        changed = 0
+        rows = self.conn.execute(
+            "SELECT id, meta FROM chat_log WHERE role='assistant' "
+            "AND meta LIKE '%capture_owner%'"
+        ).fetchall()
+        for row in rows:
+            try:
+                meta = json.loads(row["meta"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if meta.get("capture_owner") == "plugin" and meta.get("capture_state") == "pending":
+                meta["capture_state"] = "in_doubt"
+                meta["capture_error"] = "process restarted while the Stop hook was running"
+                self.conn.execute(
+                    "UPDATE chat_log SET meta=? WHERE id=?",
+                    (json.dumps(meta), row["id"]),
+                )
+                changed += 1
+        if changed:
+            self.conn.commit()
+        return changed
+
+    def maybe_consolidate(self, notify=None, report: str = "", recalled: str = "",
+                          now: float | None = None):
         """`report` is the research report this turn saved, if it saved one
         (spec 009 B): its findings stay in it, not in loose facts. `recalled`
         is the memory this turn read: a fact that only repeats it is not kept
         again."""
-        kept = consolidation.kept_if_due(
+        outcome = consolidation.run_consolidation(
             self.conn,
             metered(self.client, "consolidation", notify) if notify else self.client,
             self.settings.small_model,
@@ -290,13 +352,16 @@ class Memory:
             # facts itself, and facts an earlier send failed on are sent
             # again. save_note and the report upload still use self.remember:
             # the person asked for them.
-            remember=None if self._server_extracts() else self.remember,
+            remember=self.remember,
             report=report,
             recalled=recalled,
             send_if_paused=self.remember if self._server_extracts() else None,
+            now=now,
         )
+        kept = outcome.facts
         # Spec 006: `kept` lists each fact (subject, content, project, its
         # Lingxi Memory id when the send succeeded, and `sent`), so a chat panel
         # can show what the turn kept, link each one, and say which ones Lingxi # Memory did not take. `new_facts` stays the count.
         if kept and notify:
             notify("consolidation", {"new_facts": len(kept), "kept": kept})
+        return outcome

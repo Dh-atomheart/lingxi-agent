@@ -72,6 +72,8 @@ GET_PATHS = {
     "/embed/chat",
     # spec 012: the Observability page's turns, tools, memory, spend, evals
     "/api/observability",
+    # Module 4: consolidation job/outbox health.
+    "/api/memory/health",
 }
 
 # Streaming endpoints. These are what the dashboard actually uses for chat and

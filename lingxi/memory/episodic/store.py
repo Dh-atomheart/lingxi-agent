@@ -14,15 +14,28 @@ from lingxi.memory.semantic.store import _cjk_terms, _fts_query, _like_top_up
 
 
 class SqliteEpisodeStore:
+    opaque_ids = False
+    backend_name = "sqlite"
+    replayable_add = True
+    ambiguous_add_failure = False
+
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
-    def add(self, summary: str, happened_at: str) -> None:
+    def add(self, summary: str, happened_at: str, *, commit: bool = True) -> None:
         self.conn.execute(
             "INSERT INTO episodes (happened_at, summary) VALUES (?,?)",
             (happened_at, summary),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
+
+    def add_idempotent(
+        self, summary: str, happened_at: str, op_id: str, *, commit: bool = True,
+    ) -> None:
+        """Episode writes carry the job id; the job row is the uniqueness fence."""
+        del op_id
+        self.add(summary, happened_at, commit=commit)
 
     def search(self, query: str, top_k: int = 3) -> list[str]:
         """Relevance first (FTS), most recent first among matches."""

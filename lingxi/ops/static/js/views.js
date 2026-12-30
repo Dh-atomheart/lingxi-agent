@@ -257,12 +257,28 @@ function memSoul(d){
 function memConsolidation(d){
   const zh = typeof langZh === "function" && langZh();
   const distilled = d.facts.filter(f => f.source==="consolidation");
+  const mh = d.memory_health || {};
   let h = uiStatBand([
     {label: zh ? "待整理消息" : "messages queued", value: d.chat_pending},
     {label: zh ? "触发阈值" : "trigger threshold", value: d.consolidate_every*2},
     {label: zh ? "已提炼事实" : "facts distilled", value: distilled.length},
     {label: zh ? "情景总数" : "episodes total", value: d.episodes.length},
   ]);
+  h += uiNotice(mh.healthy === false ? "warn" : "note", zh
+    ? `<b>整理与投递状态</b>：${esc(mh.healthy === false ? "需要处理" : "正常")}
+       · 重试 ${esc(mh.retrying_jobs ?? 0)}
+       · 停止 ${esc(mh.dead_jobs ?? 0)}
+       · 等待投递 ${esc(mh.pending_outbox ?? 0)}
+       · 结果不明 ${esc(mh.in_doubt_outbox ?? 0)}
+       · 插件采集不明 ${esc(mh.capture_in_doubt ?? 0)}
+       ${mh.last_error ? `<br><span class="meta">${esc(mh.last_error_kind || "")}: ${esc(mh.last_error)}</span>` : ""}`
+    : `<b>Consolidation and delivery</b>: ${esc(mh.healthy === false ? "needs attention" : "healthy")}
+       · ${esc(mh.retrying_jobs ?? 0)} retrying
+       · ${esc(mh.dead_jobs ?? 0)} stopped
+       · ${esc(mh.pending_outbox ?? 0)} waiting to send
+       · ${esc(mh.in_doubt_outbox ?? 0)} in doubt
+       · ${esc(mh.capture_in_doubt ?? 0)} captures in doubt
+       ${mh.last_error ? `<br><span class="meta">${esc(mh.last_error_kind || "")}: ${esc(mh.last_error)}</span>` : ""}`);
   h += uiNotice("note", `<b>${zh ? "工作原理" : "How it works"}</b> <span${zh ? "" : ' class="r"'}>${zh
     ? `每累计 ${d.consolidate_every} 轮交互，轻量模型会自动读取未整理的 <code>chat_log</code> 并提炼出长期事实与一条情景摘要。每次整理记录也可在 ${uiLink("可观测性", "#observability/turns")} 中追踪。`
     : `Every ${d.consolidate_every} exchanges, a lightweight model distills unconsolidated <code>chat_log</code> rows into durable facts and one episode summary. Tracked in ${uiLink("Observability", "#observability/turns")}.`}</span>`);

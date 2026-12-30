@@ -42,6 +42,11 @@ _DEFAULT_USER = "lingxi"
 
 
 class Mem0FactStore:
+    backend_name = "mem0"
+    opaque_ids = True
+    replayable_add = False
+    ambiguous_add_failure = True
+
     def __init__(self, settings: Settings):
         from mem0 import MemoryClient
 

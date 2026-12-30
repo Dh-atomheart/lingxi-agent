@@ -28,6 +28,7 @@ is the same command.
 | `lingxi gather` | the same job as a graph: four sources fetched together, then one digest |
 | `lingxi evals turns` | grade your own traced turns with the five turn checks and list the failing ones (`--window today`, `7d` or `all`) |
 | `lingxi connections` | every integration and its health, including Lingxi Memory |
+| `lingxi memory` | consolidation and remote-delivery health: pending, retrying, stopped, in-doubt and last error |
 | `lingxi connect google` | sign in to Google Calendar (opens your browser) |
 | `lingxi connect lingxi-memory` | connect Lingxi Memory without the plugin (opens your browser) |
 | `lingxi plugin install <plugin>@<marketplace>` | install a plugin after printing its servers, hooks and skills; `lingxi plugin install lingxi@lingxi-memory` is Lingxi Memory |

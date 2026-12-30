@@ -33,6 +33,11 @@ def _reason(exc: Exception) -> str:
 
 def make_tool(conn: sqlite3.Connection, memory=None) -> Tool:
     def save_note(subject: str, content: str) -> str:
+        if (memory is not None and getattr(memory, "facts", None) is not None
+                and getattr(memory, "conn", None) is not None):
+            from lingxi.memory.service import save_fact
+
+            return save_fact(memory, subject.lower().strip(), content).reply
         subject = subject.lower().strip()
         # Read at call time: app.py sets `memory.remember` after the tool
         # registry is built, once the Lingxi Memory connection exists.

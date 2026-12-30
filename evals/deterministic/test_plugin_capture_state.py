@@ -275,6 +275,37 @@ def test_a_failed_send_from_a_paused_batch_is_sent_on_the_next_consolidation(age
     assert unsent == 0
 
 
+class StopFails(Bridge):
+    def __init__(self, states, detail):
+        super().__init__(states)
+        self.detail = detail
+
+    def call_json(self, server, tool, args, timeout):
+        if args.get("event") == "Stop":
+            self.calls.append("hook:Stop")
+            return {}, True, self.detail
+        return super().call_json(server, tool, args, timeout)
+
+
+def test_a_definite_stop_failure_falls_back_to_the_local_remote_path(agent):
+    app = agent(StopFails(["on"], "the hook server rejected the call"), turns=1)
+    _say(app)
+    assert _kept(app) == [FACT]
+    assert app.mcp_bridge.remembered() == 1
+    meta = _metas(app)[0]
+    assert meta["capture_owner"] == "plugin" and meta["capture_state"] == "failed"
+
+
+def test_an_ambiguous_stop_failure_is_in_doubt_not_doubled(agent):
+    app = agent(StopFails(["on"], "timed out"), turns=1)
+    _say(app)
+    assert _kept(app) == [FACT]
+    assert app.mcp_bridge.remembered() == 0
+    assert _metas(app)[0]["capture_state"] == "in_doubt"
+    assert app.memory.conn.execute(
+        "SELECT COUNT(*) FROM chat_log WHERE consolidated=0").fetchone()[0] == 0
+
+
 # --- E3: tell the person once per change ---------------------------------------------
 
 

@@ -443,6 +443,8 @@ def schedule_action(payload: dict) -> dict:
 
 def collect() -> dict:
     """Everything the page shows, in one JSON blob."""
+    from lingxi.memory.health import health as memory_health
+
     settings = load_settings()
     info = settings_info()
     settings.ensure_home()
@@ -675,6 +677,7 @@ def collect() -> dict:
         "episodes_error": episodes_data["error"],
         "soul": (home / "SOUL.md").read_text(encoding="utf-8") if (home / "SOUL.md").exists() else "",
         "chat_pending": conn.execute("SELECT COUNT(*) FROM chat_log WHERE consolidated=0").fetchone()[0],
+        "memory_health": memory_health(conn).as_dict(),
         "chat_log": rows("SELECT role, content, consolidated, source, session_id, created_at FROM chat_log ORDER BY id DESC LIMIT 80")[::-1],
         "sessions": session_list(conn),
         "current_session": current_session,
@@ -1450,6 +1453,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/data":
             self._send(json.dumps(collect(), default=str).encode(), "application/json")
+        elif self.path == "/api/memory/health":
+            from lingxi.memory.health import health
+
+            settings = load_settings()
+            settings.ensure_home()
+            health_conn = connect(settings.home)
+            try:
+                self._send(json.dumps(health(health_conn).as_dict(), default=str).encode(),
+                           "application/json")
+            finally:
+                health_conn.close()
         elif self.path == "/api/session" or self.path.startswith("/api/session?"):
             # The two reads of chat history, for the hosted front door
             # (spec 007 D): ?action=list, and ?action=history&id=<session>.

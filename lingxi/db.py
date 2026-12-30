@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS facts (
     -- Spec 006: 0 while a kept fact still has to reach Lingxi Memory, and the
     -- scope it goes to there. Every other fact is 1: nothing to send.
     synced INTEGER DEFAULT 1,
-    scope TEXT DEFAULT 'global'
+    scope TEXT DEFAULT 'global',
+    op_id TEXT                        -- stable idempotency key for a note/save
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
     subject, content, content=facts, content_rowid=id
@@ -77,6 +78,58 @@ CREATE TABLE IF NOT EXISTS chat_log (
     session_id TEXT DEFAULT 'default',
     created_at TEXT DEFAULT (datetime('now'))
 );
+
+-- Module 4: consolidation is a durable job, not a best-effort inline call.
+-- result_json lets a retry apply the saved model answer without paying again.
+CREATE TABLE IF NOT EXISTS memory_jobs (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,             -- queued/running/retry/applied/done/dead
+    chat_ids TEXT NOT NULL,
+    source TEXT DEFAULT '',
+    prompt_hash TEXT DEFAULT '',
+    request_json TEXT DEFAULT '{}',    -- report/recalled/capture policy for a replay
+    attempts INTEGER DEFAULT 0,
+    raw_output TEXT,
+    result_json TEXT,
+    error_kind TEXT DEFAULT '',
+    error_text TEXT DEFAULT '',
+    next_attempt_at TEXT,
+    lease_until TEXT,
+    claim_token TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS memory_jobs_open
+    ON memory_jobs(status, next_attempt_at, lease_until);
+
+-- One row per remote write. op_id is the stable replay key; the unique
+-- (target, idempotency_key) pair is the local exactly-once fence. A non-keyed
+-- ambiguous outcome is parked as in_doubt and never resent automatically.
+CREATE TABLE IF NOT EXISTS memory_outbox (
+    op_id TEXT PRIMARY KEY,
+    target TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    replayable INTEGER NOT NULL DEFAULT 0,
+    ambiguous INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending/retry/sending/sent/in_doubt/dead
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_kind TEXT DEFAULT '',
+    error_text TEXT DEFAULT '',
+    remote_id TEXT,
+    next_attempt_at TEXT,
+    lease_until TEXT,
+    claim_token TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE(target, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS memory_outbox_due
+    ON memory_outbox(target, status, next_attempt_at);
 """
 
 
@@ -106,6 +159,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "scope" not in facts_cols:
         conn.execute("ALTER TABLE facts ADD COLUMN scope TEXT DEFAULT 'global'")
         conn.commit()
+    if "op_id" not in facts_cols:
+        conn.execute("ALTER TABLE facts ADD COLUMN op_id TEXT")
+        conn.commit()
+    # SQLite allows many NULLs in a UNIQUE index, so legacy rows coexist and a
+    # retried note operation cannot insert the same local fact twice.
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS facts_op_id "
+        "ON facts(op_id) WHERE op_id IS NOT NULL"
+    )
+    conn.commit()
 
 
 def connect(home: Path, check_same_thread: bool = True) -> sqlite3.Connection:

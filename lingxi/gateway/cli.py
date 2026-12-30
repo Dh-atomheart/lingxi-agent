@@ -22,6 +22,8 @@ console = Console()
 
 def _memory_snapshot(conn: sqlite3.Connection) -> str:
     """Render a bounded, read-only view of Lingxi's local memory."""
+    from lingxi.memory.health import health, render_health
+
     fact_count = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
     facts = conn.execute("SELECT subject, content FROM facts ORDER BY id DESC LIMIT 8").fetchall()
     episode_count = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
@@ -41,6 +43,7 @@ def _memory_snapshot(conn: sqlite3.Connection) -> str:
         lines.append("- none yet")
 
     lines.extend(["", f"Unconsolidated chat messages: {pending}"])
+    lines.extend(["", render_health(health(conn))])
     return "\n".join(lines)
 
 

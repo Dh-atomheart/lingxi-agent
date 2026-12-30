@@ -37,6 +37,11 @@ def normalize_database_id(value: str) -> str:
 
 
 class NotionEpisodeStore:
+    opaque_ids = True
+    backend_name = "notion"
+    replayable_add = False
+    ambiguous_add_failure = True
+
     def __init__(self, token: str | None = None, database_id: str | None = None) -> None:
         from notion_client import Client
 

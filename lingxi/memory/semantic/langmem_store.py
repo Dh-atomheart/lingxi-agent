@@ -31,6 +31,7 @@ Ids are the store's own string keys; `FactId = int | str` already allows them.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 
@@ -41,6 +42,11 @@ _NAMESPACE = ("lingxi", "facts")
 
 
 class LangMemFactStore:
+    backend_name = "langmem"
+    opaque_ids = True
+    replayable_add = True
+    ambiguous_add_failure = False
+
     def __init__(self, settings: Settings):
         self.top_k = settings.retrieval_top_k
         self.store = self._make_store()
@@ -66,6 +72,17 @@ class LangMemFactStore:
     def add(self, subject: str, content: str, source: str = "user") -> None:
         self.store.put(_NAMESPACE, f"fact-{uuid.uuid4().hex[:12]}",
                        {"subject": subject.lower().strip(), "content": content, "source": source})
+
+    def add_idempotent(
+        self, subject: str, content: str, source: str, op_id: str,
+        *, scope: str = "global",
+    ) -> str:
+        """A deterministic key turns BaseStore.put into an idempotent upsert."""
+        del scope
+        key = "fact-" + hashlib.sha256(op_id.encode("utf-8")).hexdigest()[:24]
+        self.store.put(_NAMESPACE, key,
+                       {"subject": subject.lower().strip(), "content": content, "source": source})
+        return key
 
     def search(self, query: str, top_k: int = 4) -> list[str]:
         return [f"[{r['subject']}] {r['content']}" if r["subject"] else r["content"]

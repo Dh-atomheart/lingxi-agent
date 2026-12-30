@@ -8,6 +8,7 @@
   lingxi connect lingxi-memory   one memory shared with your other agents (opens your browser)
   lingxi connect treg          live data for research, on your own treg account (opens your browser)
   lingxi mcp                   MCP servers, and which account each knows you as
+  lingxi memory                memory consolidation and delivery health
   lingxi mcp login <name>      sign in again — as someone else, or after expiry
   lingxi plugin ...            install, list and manage plugins (lingxi plugin for the commands)
   lingxi voice                 talk to it (needs the [voice] extra)
@@ -39,6 +40,7 @@ HELP_ZH = """lingxi — 一个跑在你自己电脑上的本地优先智能体
   lingxi connect lingxi-memory   与你的其他智能体共用一份记忆（会打开浏览器）
   lingxi connect treg          调研时使用你自己的 treg 账号拿实时数据
   lingxi mcp                   MCP 服务器，以及各自以谁的身份登录
+  lingxi memory                记忆整理与投递的健康状态
   lingxi schedule              定时任务：让灵犀自己按时间跑（开着才跑）
   lingxi mcp login <名称>      重新登录 —— 换账号或过期之后
   lingxi plugin ...            安装、列出、管理插件
@@ -139,6 +141,10 @@ def main() -> None:
         from lingxi.tools.mcp_cli import cli_main as mcp_main
 
         sys.exit(mcp_main())
+    elif args[0] == "memory":
+        from lingxi.memory.health import cli_main as memory_main
+
+        sys.exit(memory_main())
     elif args[0] == "plugin":
         from lingxi.plugins.cli import cli_main as plugin_main
 

@@ -170,6 +170,16 @@ exactly one winner. A stale claim token cannot write history or final result
 for the new owner. These use events, barriers and an injected due time rather
 than sleeping for a race.
 
+Memory closure is exercised with fake summarizers, SQLite fault injection and
+fake semantic backends. The cases cover distinct not-due/retry/stopped
+outcomes, saved model output reused after an apply crash, one local closure
+transaction, stable outbox keys, expired unkeyed sends parked as in-doubt,
+credit refusals that remain retryable, backend changes, and the Stop hook of
+another plugin neither suppressing nor duplicating Lingxi Memory's capture.
+The tool-level contract runs the same save/search/update/delete and note flows
+through SQLite and fake Supabase, Mem0, Zep and LangMem clients without a
+network or account.
+
 ## Tracing is always on
 
 Every turn appends readable lines to `~/.lingxi-agent/traces/<date>.jsonl` with zero

@@ -22,8 +22,20 @@ SOUL_MAX = 8000
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 
 
-def _fact_id(value):
-    """Numeric SQLite ids stay ints; opaque hosted ids pass through verbatim."""
+def _fact_id(store, value):
+    """Use the store's declared id semantics; never guess by digit shape.
+
+    SQLite's adapter can translate a numeric string to its integer row id.
+    Hosted ids remain strings even when they happen to contain only digits.
+    The fallback keeps old third-party test doubles compatible.
+    """
+    opaque = getattr(store, "opaque_ids", None)
+    if opaque is True:
+        return str(value)
+    if opaque is False and isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    if opaque is False:
+        return value
     if isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
     return value
@@ -33,7 +45,7 @@ def make_manage_memory_tool(memory) -> Tool:
     facts = memory.facts
     episodes = memory.episodes
 
-    def manage_memory(action: str, kind: str = "fact", id: int = 0,
+    def manage_memory(action: str, kind: str = "fact", id: str | int = "",
                       query: str = "", content: str = "", subject: str = "") -> str | ToolOutput:
         action = (action or "").lower()
         if action == "search":
@@ -70,7 +82,7 @@ def make_manage_memory_tool(memory) -> Tool:
             if id is None or id == "":
                 text = "update needs an id (search first)."
                 return ToolOutput(text=text, ok=False, error=text)
-            ok = facts.update(_fact_id(id), content, subject or None)
+            ok = facts.update(_fact_id(facts, id), content, subject or None)
             if ok:
                 return ToolOutput(text=f"Updated fact #{id}.", ok=True)
             text = f"No fact with id {id}."
@@ -78,12 +90,12 @@ def make_manage_memory_tool(memory) -> Tool:
         if action == "delete":
             if kind == "episode":
                 # sqlite ids are ints; notion page ids are UUID strings — coerce by shape.
-                rid = int(id) if str(id).isdigit() else str(id)
+                rid = _fact_id(episodes, id)
                 if episodes.delete(rid):
                     return ToolOutput(text=f"Deleted episode #{id}.", ok=True)
                 text = f"No episode with id {id}."
                 return ToolOutput(text=text, ok=False, error=text)
-            if facts.delete(_fact_id(id)):
+            if facts.delete(_fact_id(facts, id)):
                 return ToolOutput(text=f"Deleted fact #{id}.", ok=True)
             text = f"No fact with id {id}."
             return ToolOutput(text=text, ok=False, error=text)

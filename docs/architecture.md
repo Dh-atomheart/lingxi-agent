@@ -117,26 +117,66 @@ company research. Facts from a flagged batch go to scope
 `project:Company brain`; all other facts go to scope `global`. The
 `consolidation` event lists the kept facts with their Lingxi Memory ids.
 
-The `facts` table records each pending send with `synced = 0` and the scope.
-A failed send is logged and never fails the turn, and the next consolidation
-sends pending facts before new ones. Each kept fact in the event carries
-`sent`: true when Lingxi Memory took it, false when it did not, and null without
-Lingxi Memory. When `sent` is false, the chat's card reads "Kept on this agent
-only" and says Lingxi Memory did not answer, and the receipt reads "2 kept, 2 on
-this agent only", so neither claims a fact Lingxi Memory never stored. Rows from before spec 006 count as sent,
-because the capture shim imports that backlog from `memory/<id>.md`. Hosted
-containers consolidate every turn; laptops consolidate every 6 exchanges.
-Without a connected server, nothing is sent.
+Consolidation is a durable job in `state.db`. The job names the exact
+`chat_log` rows it owns, records each attempt, and saves both the raw model
+reply and the accepted result before applying them. A failed model call is a
+`failed` result with an error kind and time; its retry time and attempt count
+live on the job. A future retry returns `deferred`, a batch below the threshold
+returns `not_due`, and a valid empty extraction is `no_facts`. None of those are
+treated as the same outcome. Retries back off exponentially up to an hour, and
+stop visibly after six attempts rather than spinning forever.
+
+Applying a result is one SQLite transaction: local facts, an episode, the
+saved outbox intents, and closure of exactly the job's chat rows commit
+together. A crash before that transaction leaves the saved model answer for
+reuse, so it costs no second model call; a crash after it cannot apply the
+batch twice. The old `facts.synced = 0` backlog is migrated into the same
+outbox when a connection exists, and is cleared only when delivery succeeds.
+
+Each remote write has a stable operation key. Delivery is retried
+automatically only when the target can accept the key as an upsert/idempotency
+mechanism, or when the target definitely rejected the call before accepting
+it. Lingxi Memory's current MCP `memory.remember` has no request-key field, so
+a transport timeout leaves that operation `in_doubt`: it is visible, counts
+in memory health, and is never resent automatically by another path. Supabase
+uses a deterministic `chunk_id` with `upsert`, LangMem a deterministic store
+key, and local SQLite its unique operation id. Mem0 and Zep adapters do not
+claim replay safety. Delivery stops after one failed request for an endpoint
+instead of timing out once per queued fact.
+
+`MemoryHealth` (in `lingxi/memory/health.py`) reports pending messages, active,
+retrying and stopped jobs, outbox waiting/in-doubt/stopped counts, capture
+failures, age and last error. It is available through `lingxi memory`,
+`GET /api/memory/health`, the memory snapshot, and the Memory page's
+Consolidation section. Each kept fact in the event still carries `sent`: true
+when Lingxi Memory took it, false when it did not, and null without Lingxi
+Memory. A definite send failure keeps the old "on this agent only" wording;
+an uncertain send says it is in doubt. Carrying `synced = 0` now means its
+outbox operation (or legacy migration) is still pending, not that a retry is
+guaranteed to be duplicate-free.
 
 Under `LINGXI_MEMORY_MODE=plugin` (spec 021) the Lingxi plugin's `Stop` hook
 sends each turn, and Lingxi Memory's server extracts the memories, as it does
-for Claude Code and Codex. Consolidation keeps facts on this machine and
-sends none of a captured turn's facts. Lingxi Memory answers each hook with
-whether capture is on, off or paused, and a turn records the answer. A batch
-that holds a paused turn is consolidated at once, and its facts are sent by
-consolidation, because the server dropped that turn. Every consolidation
-also sends again the facts an earlier send failed on. A research report and
-a `save_note` fact are still sent, because the person asked for each one.
+for Claude Code and Codex. A turn records exactly one capture owner before
+consolidation. The plugin path is called first while that turn still says
+`pending`; success records `captured`, a definite failure `failed`, and a
+timeout `in_doubt`. A captured turn's facts stay local and are not sent again;
+a failed turn falls back to the local remote path; an in-doubt turn is not sent
+through both writers. A restart turns any still-pending capture into in_doubt.
+Instead of one global flag suppressing every batch, consolidation selects only
+the fallback rows for model work and never mixes captured and fallback facts
+whose turn provenance cannot be attributed. A paused turn's rows are fallback
+rows. The gateway source registry in `lingxi/gateway/sources.py` includes
+Feishu and WeChat and is the only list hook eligibility reads.
+
+A research report and a `save_note` fact are still sent, because the person
+asked for each one. `save_note` now writes through the active semantic store,
+not an unconditional SQLite insert. Local facts and their remote intent share
+one operation and transaction; hosted stores go through the same capability-
+aware outbox. Tool ids are opaque strings where the backend declares opaque
+ids, including all-digit ids; only the SQLite adapter converts its numeric
+form. `manage_memory` search/update/delete and `save_note` therefore see the
+same active store.
 The model calls `save_note` only when the person asks it to remember or save
 something. A harness rule says so on every prompt. One more line names
 `save_note` over Lingxi Memory's own remember tool while that tool is offered
