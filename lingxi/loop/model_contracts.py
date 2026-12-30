@@ -71,6 +71,14 @@ def classify_error(exc: BaseException) -> ErrorInfo:
         return ErrorInfo("timeout", True, status)
     if isinstance(exc, (ConnectionError, OSError)):
         return ErrorInfo("transport", True, status)
+    # httpx raises RemoteProtocolError when the peer drops a chunked response
+    # between chunks.  That is a transport close, not a malformed response
+    # supplied by the model: retrying is safe while no text was committed (the
+    # loop enforces that separately).  Other malformed JSON/protocol errors
+    # still fail closed below.
+    if "remoteprotocol" in name or "incomplete chunked read" in low or (
+            "peer closed connection" in low and "complete message body" in low):
+        return ErrorInfo("transport", True, status)
     if "cancel" in name or "abort" in name:
         return ErrorInfo("cancelled", False, status)
     if "protocol" in name or "jsondecode" in name:

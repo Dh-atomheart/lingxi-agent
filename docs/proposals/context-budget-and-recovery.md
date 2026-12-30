@@ -89,7 +89,9 @@ Before output, retry 429 rate limits, 408, 5xx and temporary transport
 failures. A `Retry-After` value (seconds or HTTP date) is the wait schedule;
 without it, exponential backoff uses jitter and a 30-second cap. A server
 delay above the cap stops without sleeping. Quota, auth, invalid request,
-quota-shaped 429, protocol and unknown failures are not retried. A stream
+quota-shaped 429, malformed protocol payloads and unknown failures are not retried.
+An unexpected remote close of a streaming body before output counts as a
+transport failure and uses the retry budget. A stream
 that emitted text is never retried; a pre-output opaque stream failure gets
 one non-stream fallback inside the same budget. The loop does not switch
 models.

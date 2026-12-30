@@ -36,6 +36,10 @@ class ApiError(Exception):
         self.response = SimpleNamespace(headers=headers or {})
 
 
+class RemoteProtocolError(Exception):
+    """Same class name/shape as httpx when a streaming body is cut short."""
+
+
 def _resp(text: str = "", tool_uses=None):
     blocks = list(tool_uses or [])
     if text:
@@ -248,6 +252,26 @@ def test_a_preoutput_429_is_waited_out_then_falls_back_once(_attempts_and_clock)
     assert _attempts_and_clock == [1.0]
     assert seen[-1][1]["attempts"] == 2
     assert seen[-1][1]["recoveries"][0]["kind"] == "rate_limit"
+
+
+def test_a_remote_stream_close_before_output_uses_the_retry_budget(
+        _attempts_and_clock):
+    client = _StreamThenCreate(
+        RemoteProtocolError(
+            "peer closed connection without sending complete message body "
+            "(incomplete chunked read)"),
+        _resp("after reconnect"),
+    )
+    seen = []
+    result = agent.run_loop(
+        client, "model", "sys", [{"role": "user", "content": "hi"}],
+        ToolRegistry(), stream=True,
+        observer=lambda kind, event: seen.append((kind, event)),
+    )
+    assert result.reply == "after reconnect"
+    assert client.calls == ["stream", "create"]
+    assert seen[-1][1]["attempts"] == 2
+    assert seen[-1][1]["recoveries"][0]["kind"] == "transport"
 
 
 def test_retry_after_beyond_the_wait_limit_fails_without_sleeping(_attempts_and_clock):

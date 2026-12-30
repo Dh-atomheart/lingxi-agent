@@ -142,7 +142,9 @@ fallback and a rebuild after a context rejection all share that budget. A
 before output; a `Retry-After` seconds/date value is the wait schedule, and
 the local backoff without it is exponential with jitter and capped at 30
 seconds. A server delay above that cap stops without sleeping. Quota, auth,
-invalid-request, protocol and unknown failures are not retried. A stream
+invalid-request, malformed protocol payloads and unknown failures are not retried.
+An unexpected remote close of a streaming body before output is a transport
+failure and uses the retry budget. A stream
 that showed text is never replayed. One-shot calls outside the loop keep the
 managed client's own finite retry. Every retry has its own attempt row; the
 loop also records the retry decision in its trace.
