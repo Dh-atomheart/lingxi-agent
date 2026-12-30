@@ -7,7 +7,20 @@ var LX_WB_FILES = (function(){
   "use strict";
   var S = null;                       // the one mounted Files session
   var JSONL_PAGE = 80;
-  var CODE_LIMIT_PAGES = 80;
+  var MAX_EDIT_CHARS = 2000000;
+  var DRAFTS = null;
+  var WINDOW_EDITOR_ID = null;
+  var WINDOW_EDITOR_ID_PENDING = null;
+  var DRAFT_QUEUE = (typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY && LX_WB_DIRTY.createSerialQueue)
+    ? LX_WB_DIRTY.createSerialQueue()
+    : (function(){
+        var tail = Promise.resolve();
+        return function(task){
+          var next = tail.then(task, task);
+          tail = next.then(function(){}, function(){});
+          return next;
+        };
+      })();
 
   function zh(){ return typeof langZh === "function" && !!langZh(); }
   function L(en, zz){ return zh() ? zz : en; }
@@ -44,6 +57,201 @@ var LX_WB_FILES = (function(){
     else if (typeof toast === "function") toast(m);
   }
   function gitClass(g){ return g ? " lx-wb-git-" + String(g).toLowerCase() : ""; }
+
+  function editorDirty(edit){
+    return typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY
+      ? LX_WB_DIRTY.editorDirty(edit)
+      : !!(edit && edit.content !== edit.baseline);
+  }
+  function newlineInfo(text){
+    return typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY
+      ? LX_WB_DIRTY.newlineInfo(text) : { style: "lf", eol: "\n", supported: true };
+  }
+  function editorText(text){
+    return typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY
+      ? LX_WB_DIRTY.toEditorText(text) : String(text == null ? "" : text);
+  }
+  function storageText(text, eol){
+    return typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY
+      ? LX_WB_DIRTY.toStorageText(text, eol) : String(text == null ? "" : text);
+  }
+  function draftIdentity(edit){
+    if (typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY && LX_WB_DIRTY.draftIdentity){
+      return LX_WB_DIRTY.draftIdentity(edit);
+    }
+    return edit ? {
+      root: edit.root, path: edit.path, revision_sha256: edit.revision_sha256,
+      editorId: edit.editorId,
+    } : null;
+  }
+  function drafts(){
+    if (DRAFTS) return DRAFTS;
+    if (typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY) DRAFTS = LX_WB_DIRTY.browserStore();
+    return DRAFTS;
+  }
+  function queueDraft(edit){
+    var store = drafts();
+    if (!store || !editorDirty(edit)) return;
+    var snapshot = {
+      editorId: edit.editorId, root: edit.root, path: edit.path,
+      revision_sha256: edit.revision_sha256, mtime_ms: edit.mtime_ms,
+      encoding: edit.encoding, has_bom: !!edit.has_bom,
+      newline: edit.newline || "\n", newline_style: edit.newline_style || "",
+      content: edit.content, baseline: edit.baseline,
+    };
+    DRAFT_QUEUE(function(){ return store.put(snapshot); }).then(function(){
+        if (S && S.edit === edit){
+          var oldError = S.backupError;
+          S.backupError = "";
+          if (oldError && S.notice && S.notice.level === "warn"
+              && S.notice.html === escH(oldError)) setNotice(null, "");
+        }
+      }, function(){
+        if (S && S.edit === edit){
+          S.backupError = L("Hot-exit backup is unavailable; keep this tab open until saved.",
+                            "热退出备份不可用；保存前请保持此标签页打开。");
+          updateEditStatus();
+          setNotice("warn", escH(S.backupError));
+        }
+      }).catch(function(){ /* already surfaced in the editor */ });
+  }
+  function discardDraft(edit, surfaceEdit){
+    var store = drafts();
+    if (!store || !edit) return Promise.resolve(false);
+    var snapshot = draftIdentity(edit);
+    return DRAFT_QUEUE(function(){ return store.remove(snapshot); }).then(function(){
+      return true;
+    }, function(){
+      if (S && S.edit === (surfaceEdit || edit)){
+        S.backupError = L("The hot-exit draft could not be removed; it may be restored again.",
+                          "无法删除热退出草稿；它可能会再次被恢复。");
+        updateEditStatus();
+        setNotice("warn", escH(S.backupError));
+      }
+      toastMsg(L("Could not remove the hot-exit draft.", "无法删除热退出草稿。"));
+      return false;
+    });
+  }
+  function newEditorId(){
+    try { if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID(); } catch (e){ /* ignore */ }
+    return "ed-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+  function holdEditorLock(id){
+    return new Promise(function(resolve){
+      var settled = false;
+      function done(value){ if (!settled){ settled = true; resolve(value); } }
+      try {
+        if (!window.navigator || !window.navigator.locks
+            || typeof window.navigator.locks.request !== "function"){
+          done(null); // Web Locks unavailable: sessionStorage is the fallback.
+          return;
+        }
+        window.navigator.locks.request("lingxi-wb-editor:" + id, { ifAvailable: true }, function(lock){
+          done(!!lock);
+          if (!lock) return null;
+          // Hold the lock for this document's lifetime. A duplicated tab
+          // inherits sessionStorage, but cannot inherit a live window lock.
+          return new Promise(function(){});
+        }).catch(function(){ done(null); });
+      } catch (e){ done(null); }
+    });
+  }
+  function windowEditorId(){
+    if (WINDOW_EDITOR_ID) return Promise.resolve(WINDOW_EDITOR_ID);
+    if (WINDOW_EDITOR_ID_PENDING) return WINDOW_EDITOR_ID_PENDING;
+    WINDOW_EDITOR_ID_PENDING = (async function(){
+      var id = null;
+      try {
+        var storage = window.sessionStorage;
+        id = storage.getItem("lxWorkbenchWindowEditorId");
+        if (!id){
+          id = newEditorId();
+          storage.setItem("lxWorkbenchWindowEditorId", id);
+        }
+      } catch (e){
+        // Without per-tab storage a reload cannot safely identify its own
+        // draft. A fresh id is safer than restoring another window's.
+        id = newEditorId();
+      }
+      var held = await holdEditorLock(id);
+      if (held === false){
+        // A duplicated/restored tab copied sessionStorage while the original
+        // is alive. Mint a new id, persist it for this tab's future reloads,
+        // and hold its lock so the original cannot be confused with it.
+        id = newEditorId();
+        try { window.sessionStorage.setItem("lxWorkbenchWindowEditorId", id); } catch (e){ /* fallback id */ }
+        await holdEditorLock(id);
+      }
+      WINDOW_EDITOR_ID = id;
+      WINDOW_EDITOR_ID_PENDING = null;
+      return id;
+    })();
+    return WINDOW_EDITOR_ID_PENDING;
+  }
+
+  // A three-way, non-blocking dialog. The guard does not mutate the editor
+  // until this promise settles with an explicit action.
+  function askUnsavedChoice(edit, reason){
+    return new Promise(function(resolve){
+      var doc = (typeof document !== "undefined" && document) ? document : null;
+      var done = false;
+      function finish(choice){
+        if (done) return;
+        done = true;
+        try { if (d && d.parentNode) d.parentNode.removeChild(d); } catch (e){ /* ignore */ }
+        resolve(choice);
+      }
+      var d = null;
+      if (!doc || typeof doc.createElement !== "function" || !doc.body){
+        var yes = typeof window !== "undefined" && window.confirm
+          ? window.confirm(L("Discard unsaved changes?", "放弃未保存的更改？")) : false;
+        finish(yes ? "discard" : "cancel");
+        return;
+      }
+      d = doc.createElement("dialog");
+      d.className = "dialog lx-wb-unsaved";
+      d.setAttribute("aria-label", L("Unsaved file changes", "文件有未保存更改"));
+      d.innerHTML = '<div class="dialog-in">' +
+        '<h3>' + L("Save changes before leaving?", "离开前保存更改？") + '</h3>' +
+        '<p>' + escH(edit.path || "") + '</p>' +
+        '<div class="lx-wb-unsaved-actions">' +
+          '<button type="button" class="btn btn-primary btn-sm" data-wb-unsaved="save">' + L("Save", "保存") + '</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-wb-unsaved="discard">' + L("Discard", "放弃") + '</button>' +
+          '<button type="button" class="btn btn-tertiary btn-sm" data-wb-unsaved="cancel">' + L("Cancel", "取消") + '</button>' +
+        '</div></div>';
+      d.addEventListener("click", function(e){
+        if (e.target === d){ finish("cancel"); return; }
+        var b = e.target && e.target.closest ? e.target.closest("[data-wb-unsaved]") : null;
+        if (b) finish(b.getAttribute("data-wb-unsaved"));
+      });
+      d.addEventListener("cancel", function(e){
+        if (e && e.preventDefault) e.preventDefault();
+        finish("cancel");
+      });
+      try {
+        doc.body.appendChild(d);
+        if (typeof d.showModal === "function") d.showModal();
+      } catch (e){ finish("cancel"); }
+    });
+  }
+
+  function leaveThen(reason, action){
+    if (!S) return false;
+    var guard = S.guard;
+    var result;
+    try { result = guard.leave(reason); }
+    catch (e){ return false; }
+    if (result && typeof result.then === "function"){
+      return Promise.resolve(result).then(function(ok){
+        if (!ok || !S) return false;
+        action();
+        return true;
+      }).catch(function(){ return false; });
+    }
+    if (!result) return false;
+    action();
+    return true;
+  }
 
   // ── composer helpers ─────────────────────────────────────────────────────
   function insertComposerToken(token){
@@ -229,7 +437,11 @@ var LX_WB_FILES = (function(){
       id: "files", order: 20, labelEn: "Files", labelZh: "文件",
       iconSvg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
       badgeFn: function(){ return null; },
-      mount: mountTab, patch: patchTab, unmount: unmountTab, renderPrefs: renderPrefs
+      mount: mountTab, patch: patchTab, unmount: unmountTab, renderPrefs: renderPrefs,
+      beforeLeave: function(ctx, reason){
+        if (!S || S.ctx !== ctx) return true;
+        return S.guard.leave(reason);
+      }
     });
   }
 
@@ -249,6 +461,16 @@ var LX_WB_FILES = (function(){
       search: "", searchMode: "name", searchSeq: 0, searchBusy: false,
       rootsInfo: null, notice: null, loadingTree: false
     };
+    S.guard = (typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY)
+      ? LX_WB_DIRTY.createGuard({
+          currentEditor: function(){ return S ? S.edit : null; },
+          choose: askUnsavedChoice,
+          save: function(edit){ return saveEdit(edit); },
+          onDiscard: function(edit){ discardDraft(edit); },
+        })
+      : {
+          leave: function(){ return !editorDirty(S.edit); },
+        };
     root.innerHTML =
       '<div class="lx-wb-files" data-layout="' + S.layout + '">' +
         '<div class="lx-wb-files-bar">' +
@@ -295,6 +517,13 @@ var LX_WB_FILES = (function(){
     ctx.listen(root, "input", onInput);
     ctx.listen(root, "keydown", onKeydown);
     ctx.listen(root, "change", onChange);
+    ctx.listen(window, "beforeunload", function(e){
+      if (!S || !editorDirty(S.edit)) return;
+      if (e) { e.preventDefault(); e.returnValue = ""; }
+    });
+    ctx.listen(window, "pagehide", function(){
+      if (S && editorDirty(S.edit)) queueDraft(S.edit);
+    });
 
     updateToolbar();
     renderPreview();
@@ -661,7 +890,6 @@ var LX_WB_FILES = (function(){
       if (!S || S.ctx !== ctx || S.selectedPath !== path || S.rootKind !== root) return;
       S.fileData = data;
       S.page = data.page || page || 1;
-      S.edit = null;
       S.viewer = (typeof LX_WORKBENCH !== "undefined" && LX_WORKBENCH.matchFileViewer)
         ? LX_WORKBENCH.matchFileViewer({ path: path, ext: extOf(path), binary: !!data.binary }) : null;
       if (opts.resetMode) S.viewerMode = defaultViewerMode(S.viewer, S.lineStart);
@@ -676,6 +904,10 @@ var LX_WB_FILES = (function(){
     }
   }
   function openFile(path, opts){
+    if (!S) return;
+    return leaveThen("open-file", function(){ openFileNow(path, opts); });
+  }
+  function openFileNow(path, opts){
     if (!S) return;
     opts = opts || {};
     S.selectedPath = path;
@@ -734,7 +966,22 @@ var LX_WB_FILES = (function(){
     } else if (viewer && viewer.id === "html"){
       modeBtn = '<button type="button" class="btn btn-sm btn-secondary" data-wb-action="mode">' + (S.viewerMode === "preview" ? L("Source", "源码") : L("Sandbox preview", "沙箱预览")) + '</button>';
     }
-    var canEdit = writable && viewer && viewer.id !== "image" && !data.binary && !S.edit;
+    var encodable = data.encoding === "utf-8" || data.encoding === "utf-8-sig" || data.encoding === "gb18030";
+    var previewNewlines = newlineInfo(data.content || "");
+    var unsupportedNewlines = !!(data.newline_mixed
+      || (!data.truncated && !previewNewlines.supported));
+    var canEdit = writable && viewer && viewer.id !== "image" && !data.binary && encodable
+      && !unsupportedNewlines && !!data.revision_sha256
+      && num(data.total_chars) <= MAX_EDIT_CHARS && !S.edit;
+    var editBlocked = writable && viewer && viewer.id !== "image" && !data.binary && !canEdit && !S.edit
+      && (unsupportedNewlines || !encodable || !data.revision_sha256
+          || num(data.total_chars) > MAX_EDIT_CHARS);
+    var editBlockedText = unsupportedNewlines
+      ? L("read-only: mixed or unsupported newlines", "只读：混合或不支持的换行符")
+      : num(data.total_chars) > MAX_EDIT_CHARS
+      ? L("read-only: too large for the editor", "只读：文件过大，无法编辑")
+      : (!encodable ? L("read-only: unsupported encoding", "只读：不支持的编码")
+                    : L("read-only: reload required", "只读：需要重载"));
     var editBtn = canEdit ? '<button type="button" class="btn btn-sm btn-secondary" data-wb-action="edit">' + L("Edit", "编辑") + '</button>' : "";
     var range = S.lineStart ? '<span class="lx-wb-line-info" data-wb-line-info>' + lineRangeToken(S.lineStart, S.lineEnd) + '</span>' : '<span class="lx-wb-line-info" data-wb-line-info></span>';
     return '<div class="lx-wb-preview-head">' +
@@ -744,7 +991,8 @@ var LX_WB_FILES = (function(){
       '<div class="lx-wb-preview-actions">' + range + modeBtn + actions + editBtn +
         '<button type="button" class="btn btn-sm btn-tertiary" data-wb-action="reload" title="' + L("Reload from disk", "从磁盘重新加载") + '">' + L("Reload", "重载") + '</button>' +
       '</div></div>' +
-      '<div class="lx-wb-preview-meta">' + metaLine(data) + (writable ? "" : ' <span class="lx-wb-readonly-tag">' + L("read-only", "只读") + '</span>') + '</div>';
+      '<div class="lx-wb-preview-meta">' + metaLine(data) + (writable ? "" : ' <span class="lx-wb-readonly-tag">' + L("read-only", "只读") + '</span>') +
+      (editBlocked ? ' <span class="lx-wb-readonly-tag">' + escH(editBlockedText) + '</span>' : "") + '</div>';
   }
   function pagerHtml(data){
     var total = num(data.total_pages) || 1, page = num(data.page) || 1;
@@ -801,7 +1049,7 @@ var LX_WB_FILES = (function(){
       ? '<div class="lx-wb-conflict" data-wb-conflict role="alert"><span>' + escH(e.error || L("The file changed on disk.", "文件已在磁盘上更改。")) + '</span>' +
         '<button type="button" class="btn btn-sm btn-secondary" data-wb-action="reload-from-disk">' + L("Reload from disk", "从磁盘重新加载") + '</button></div>'
       : '<div class="lx-wb-conflict" data-wb-conflict role="alert" hidden></div>';
-    var status = e.saved ? L("Saved", "已保存") : (e.dirty ? L("Unsaved changes", "有未保存更改") : L("No changes", "没有更改"));
+    var status = e.saved ? L("Saved", "已保存") : (editorDirty(e) ? L("Unsaved changes", "有未保存更改") : L("No changes", "没有更改"));
     return '<div class="lx-wb-editor-wrap">' +
       '<div class="lx-wb-preview-head">' +
         '<div class="lx-wb-preview-leading">' + backButtonHtml() +
@@ -826,9 +1074,10 @@ var LX_WB_FILES = (function(){
     ta.addEventListener("input", function(){
       if (!S || !S.edit) return;
       S.edit.content = ta.value;
-      S.edit.dirty = true;
+      S.edit.dirty = editorDirty(S.edit);
       S.edit.saved = false;
       updateEditStatus();
+      queueDraft(S.edit);
     });
     ta.addEventListener("keydown", function(e){
       if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "s"){
@@ -842,14 +1091,17 @@ var LX_WB_FILES = (function(){
         var v = ta.value;
         ta.value = v.slice(0, start) + "  " + v.slice(end);
         ta.selectionStart = ta.selectionEnd = start + 2;
-        if (S && S.edit){ S.edit.content = ta.value; S.edit.dirty = true; S.edit.saved = false; updateEditStatus(); }
+        if (S && S.edit){
+          S.edit.content = ta.value; S.edit.dirty = editorDirty(S.edit); S.edit.saved = false;
+          updateEditStatus(); queueDraft(S.edit);
+        }
       }
     });
   }
   function updateEditStatus(){
     if (!S || !S.edit || !S.previewEl) return;
     var st = S.previewEl.querySelector("[data-wb-edit-status]");
-    if (st) st.textContent = S.edit.saving ? L("Saving…", "保存中…") : (S.edit.saved ? L("Saved", "已保存") : (S.edit.dirty ? L("Unsaved changes", "有未保存更改") : L("No changes", "没有更改")));
+    if (st) st.textContent = S.edit.saving ? L("Saving…", "保存中…") : (S.edit.saved ? L("Saved", "已保存") : (editorDirty(S.edit) ? L("Unsaved changes", "有未保存更改") : L("No changes", "没有更改")));
     var c = S.previewEl.querySelector("[data-wb-conflict]");
     if (c){
       if (S.edit.conflict){
@@ -862,84 +1114,163 @@ var LX_WB_FILES = (function(){
   async function beginEdit(){
     if (!S || !S.fileData || S.rootKind !== "workspace" || S.fileData.binary) return;
     var ctx = S.ctx, data = S.fileData, path = S.selectedPath;
-    var pages = num(data.total_pages) || 1;
-    if (pages > CODE_LIMIT_PAGES){
+    if (num(data.total_chars) > MAX_EDIT_CHARS || !data.revision_sha256
+        || (data.encoding !== "utf-8" && data.encoding !== "utf-8-sig" && data.encoding !== "gb18030")){
       toastMsg(L("This file is too large to edit safely in the workbench.", "文件过大，无法在工作台中安全编辑。"));
       return;
     }
-    var content = data.content || "";
-    var mtime = data.mtime_ms;
     try {
-      for (var p = 2; p <= pages; p++){
-        var pg = await wbCall("fs.read", { root: S.rootKind, path: path, page: p, page_bytes: 65536 }, { signal: ctx.signal });
-        if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
-        content += pg.content || "";
-        if (pg.mtime_ms != null) mtime = pg.mtime_ms;
+      // Read one bounded, complete revision. Never append independent page
+      // snapshots into a save: the server would see a mix of file versions.
+      var full = await wbCall("fs.read", { root: S.rootKind, path: path, full: true }, { signal: ctx.signal });
+      if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
+      if (full.binary || full.truncated || full.full !== true || !full.revision_sha256) throw new Error("incomplete read");
+      if (full.revision_sha256 !== data.revision_sha256){ toastMsg(L("The file changed while opening the editor. Reload it first.", "打开编辑器时文件已更改，请先重载。")); return; }
+      var originalNewlines = newlineInfo(full.content || "");
+      if (!originalNewlines.supported){
+        data.newline_mixed = true;
+        renderPreview();
+        toastMsg(L("This file mixes newline styles or uses bare CR. It stays read-only so saving cannot normalize it.",
+                   "此文件混用了换行符或使用单独的 CR。为免保存时改写，文件保持只读。"));
+        return;
       }
+      var baseline = editorText(full.content || "");
+      var editorId = await windowEditorId();
+      if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
+      var edit = {
+        editorId: editorId, root: "workspace", path: path,
+        content: baseline, baseline: baseline, mtime_ms: full.mtime_ms,
+        revision_sha256: full.revision_sha256, encoding: full.encoding,
+        has_bom: !!full.has_bom, newline: originalNewlines.eol,
+        newline_style: originalNewlines.style, dirty: false, saved: false, saving: false,
+        savingPromise: null, conflict: false, error: "", backupError: ""
+      };
+      var store = drafts();
+      var candidates = store ? await store.candidates("workspace", path, edit.editorId) : [];
+      if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
+      var plan = (typeof LX_WB_DIRTY !== "undefined" && LX_WB_DIRTY && LX_WB_DIRTY.restorePlan)
+        ? LX_WB_DIRTY.restorePlan(candidates, edit.revision_sha256) : null;
+      if (plan){
+        var draft = plan.draft;
+        var sameRevision = plan.sameRevision;
+        edit.editorId = draft.editorId || edit.editorId;
+        if (!sameRevision){
+          edit.newline = draft.newline === "\r\n" || draft.newline === "\n"
+            ? draft.newline : edit.newline;
+          edit.newline_style = draft.newline_style
+            || (edit.newline === "\r\n" ? "crlf" : "lf");
+        }
+        edit.content = editorText(String(draft.content || ""));
+        edit.saved = false;
+        if (sameRevision){
+          setNotice("note", escH(L("Recovered an unsaved hot-exit draft for this file.", "已恢复此文件未保存的热退出草稿。")));
+        } else {
+          // Keep the draft's base revision. The disk has moved on, so a save
+          // must lose the CAS battle and ask for an explicit reload.
+          edit.revision_sha256 = draft.revision_sha256 || edit.revision_sha256;
+          edit.mtime_ms = draft.mtime_ms;
+          edit.encoding = draft.encoding || edit.encoding;
+          edit.has_bom = !!draft.has_bom;
+          edit.conflict = true;
+          edit.error = L("This recovered draft is based on a different file revision. Saving will stop as a conflict; copy what you need, then reload from disk.",
+                         "恢复的草稿基于旧文件版本。保存会因冲突而停止；请复制需要的内容，然后从磁盘重载。");
+          setNotice("warn", escH(edit.error));
+        }
+        edit.dirty = editorDirty(edit);
+        if (edit.dirty) queueDraft(edit); else await discardDraft(edit);
+      } else {
+        setNotice(null, "");
+      }
+      S.edit = edit;
     } catch (e) {
       if (!isAbort(e)) toastMsg(errText(e));
       return;
     }
-    if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
-    S.edit = { content: content, mtime_ms: mtime, dirty: false, saved: false, saving: false, conflict: false, error: "" };
     S.viewerMode = "edit";
     renderPreview();
     var ta = S.previewEl.querySelector("[data-wb-editor]");
     if (ta) try { ta.focus(); } catch (e) { /* ignore */ }
   }
-  async function saveEdit(){
-    if (!S || !S.edit || S.edit.saving) return;
-    var ctx = S.ctx, path = S.selectedPath;
-    S.edit.saving = true;
-    S.edit.conflict = false;
+  async function saveEdit(expectedEdit){
+    if (!S || !S.edit) return false;
+    var edit = S.edit;
+    if (expectedEdit && expectedEdit !== edit) return false;
+    if (edit.saving) return false;
+    var ctx = S.ctx, path = edit.path;
+    var submitted = editorText(edit.content);
+    var storedContent = storageText(submitted, edit.newline || "\n");
+    var draftBeforeSave = draftIdentity(edit);
+    edit.saving = true;
+    edit.conflict = false;
     updateEditStatus();
-    try {
-      var res = await wbCall("fs.write", { root: "workspace", path: path, content: S.edit.content, expected_mtime_ms: S.edit.mtime_ms }, { signal: ctx.signal });
-      if (!S || S.ctx !== ctx || S.selectedPath !== path || !S.edit) return;
-      S.edit.saving = false;
-      S.edit.dirty = false;
-      S.edit.saved = true;
-      S.edit.mtime_ms = res.mtime_ms;
-      if (S.fileData){ S.fileData.content = S.edit.content; S.fileData.mtime_ms = res.mtime_ms; S.fileData.total_pages = 1; S.fileData.page = 1; S.fileData.truncated = false; }
-      updateEditStatus();
-      toastMsg(L("Saved", "已保存"));
-      reloadTreeLevels();
-    } catch (e) {
-      if (isAbort(e) || !S || S.ctx !== ctx || !S.edit) return;
-      S.edit.saving = false;
-      if (e && e.code === "mtime_conflict"){
-        S.edit.conflict = true;
-        S.edit.error = L("The file changed on disk. Reload before saving again.", "文件已在磁盘上更改，请重新加载后再保存。");
-      } else {
-        S.edit.error = errText(e);
-        S.edit.conflict = true;
+    var work = (async function(){
+      try {
+        var res = await wbCall("fs.write", {
+          root: "workspace", path: path, content: storedContent,
+          expected_mtime_ms: edit.mtime_ms,
+          expected_revision_sha256: edit.revision_sha256,
+          encoding: edit.encoding, has_bom: edit.has_bom
+        }, { signal: ctx.signal });
+        if (!S || S.ctx !== ctx || S.edit !== edit) return false;
+        edit.saving = false;
+        edit.mtime_ms = res.mtime_ms;
+        edit.revision_sha256 = res.revision_sha256;
+        edit.encoding = res.encoding || edit.encoding;
+        edit.has_bom = !!res.has_bom;
+        edit.baseline = submitted;
+        edit.dirty = editorDirty(edit);
+        edit.saved = !edit.dirty;
+        edit.conflict = false;
+        edit.error = "";
+        if (S.fileData){
+          S.fileData.content = storedContent; S.fileData.mtime_ms = res.mtime_ms;
+          S.fileData.revision_sha256 = res.revision_sha256;
+          S.fileData.encoding = edit.encoding; S.fileData.has_bom = edit.has_bom;
+          S.fileData.newline = edit.newline; S.fileData.newline_style = edit.newline_style;
+          S.fileData.total_pages = 1; S.fileData.page = 1; S.fileData.truncated = false;
+          S.fileData.total_chars = storedContent.length;
+        }
+        // The draft was written under the pre-save revision. Remove that
+        // exact key after the server has committed the new revision; a
+        // concurrent edit then starts a fresh draft under the new revision.
+        await discardDraft(draftBeforeSave, edit);
+        if (edit.dirty) queueDraft(edit);
+        updateEditStatus();
+        toastMsg(L("Saved", "已保存"));
+        reloadTreeLevels();
+        return !edit.dirty;
+      } catch (e) {
+        if (!S || S.ctx !== ctx || S.edit !== edit) return false;
+        edit.saving = false;
+        edit.conflict = true;
+        edit.error = (e && (e.code === "mtime_conflict" || e.code === "revision_conflict" || e.code === "encoding_conflict"))
+          ? L("The file changed on disk. Reload before saving again.", "文件已在磁盘上更改，请重新加载后再保存。")
+          : errText(e);
+        updateEditStatus();
+        return false;
       }
-      updateEditStatus();
-    }
+    })();
+    edit.savingPromise = work;
+    try { return await work; }
+    finally { if (edit.savingPromise === work) edit.savingPromise = null; }
   }
   function cancelEdit(){
     if (!S || !S.edit) return;
-    if (S.edit.dirty && !window.confirm(L("Discard unsaved changes?", "放弃未保存的更改？"))) return;
-    S.edit = null;
-    S.viewerMode = defaultViewerMode(S.viewer, S.lineStart);
-    renderPreview();
-  }
-  async function reloadFromDisk(){
-    if (!S || !S.selectedPath) return;
-    if (S.edit && S.edit.dirty && !window.confirm(L("Discard local changes and reload from disk?", "放弃本地更改并从磁盘重新加载？"))) return;
-    var ctx = S.ctx, path = S.selectedPath;
-    try {
-      var data = await wbCall("fs.read", { root: S.rootKind, path: path, page: 1, page_bytes: 65536 }, { signal: ctx.signal });
-      if (!S || S.ctx !== ctx || S.selectedPath !== path) return;
-      S.fileData = data;
-      S.page = data.page || 1;
+    return leaveThen("cancel-edit", function(){
+      if (S.edit) discardDraft(S.edit);
       S.edit = null;
-      S.viewer = LX_WORKBENCH.matchFileViewer({ path: path, ext: extOf(path), binary: !!data.binary });
       S.viewerMode = defaultViewerMode(S.viewer, S.lineStart);
       renderPreview();
-    } catch (e) {
-      if (!isAbort(e)) toastMsg(errText(e));
-    }
+    });
+  }
+  function reloadFromDisk(){
+    if (!S || !S.selectedPath) return;
+    return leaveThen("reload-from-disk", function(){
+      if (S.edit) discardDraft(S.edit);
+      S.edit = null;
+      S.backupError = "";
+      loadPage(S.page || 1, { resetMode: true, scroll: false });
+    });
   }
 
   // ── line selection ───────────────────────────────────────────────────────
@@ -974,6 +1305,17 @@ var LX_WB_FILES = (function(){
     var params = { root: "workspace", op: op, path: "" };
     var reopen = null;
     try {
+      // Rename/delete changes the path the editor is bound to. Resolve its
+      // dirty state before asking for the new path or deleting the file.
+      if ((op === "rename" || op === "delete") && S.edit){
+        var leaveOk = await S.guard.leave(op);
+        if (!leaveOk || !S) return;
+        discardDraft(S.edit);
+        S.edit = null;
+        S.backupError = "";
+        S.viewerMode = defaultViewerMode(S.viewer, S.lineStart);
+        renderPreview();
+      }
       if (op === "create" || op === "mkdir"){
         var name = window.prompt(op === "create" ? L("New file path (relative to workspace):", "新文件路径（相对工作区）：") : L("New folder path (relative to workspace):", "新目录路径（相对工作区）："), "");
         if (name == null) return;
@@ -999,7 +1341,7 @@ var LX_WB_FILES = (function(){
         reopen = to;
         if (S.selectedPath === path) S.selectedPath = to;
         await loadTree();
-        if (reopen) openFile(reopen, {});
+        if (reopen) openFileNow(reopen, {});
       } else if (op === "delete"){
         if (!path){ toastMsg(L("Select a file or folder first.", "请先选择文件或目录。")); return; }
         if (!window.confirm(L("Delete this path? This cannot be undone: ", "删除此路径？此操作不可撤销：") + path)) return;
@@ -1027,12 +1369,14 @@ var LX_WB_FILES = (function(){
     if ((el = t.closest("[data-wb-root]"))){
       var rootKind = el.getAttribute("data-wb-root") === "deliverables" ? "deliverables" : "workspace";
       if (rootKind !== S.rootKind){
-        S.rootKind = rootKind; S.ctx.setPrefs({ root: rootKind });
-        resetTreeState(); S.selectedPath = null; S.fileData = null; S.edit = null;
-        S.lineStart = S.lineEnd = null; S.search = ""; S.searchSeq++;
-        if (S.searchTimer){ clearTimeout(S.searchTimer); S.searchTimer = 0; }
-        if (S.searchEl) S.searchEl.value = "";
-        updateToolbar(); renderPreview(); setNotice(null, ""); loadTree();
+        leaveThen("root-switch", function(){
+          S.rootKind = rootKind; S.ctx.setPrefs({ root: rootKind });
+          resetTreeState(); S.selectedPath = null; S.fileData = null; S.edit = null;
+          S.lineStart = S.lineEnd = null; S.search = ""; S.searchSeq++;
+          if (S.searchTimer){ clearTimeout(S.searchTimer); S.searchTimer = 0; }
+          if (S.searchEl) S.searchEl.value = "";
+          updateToolbar(); renderPreview(); setNotice(null, ""); loadTree();
+        });
       }
       return;
     }
@@ -1106,13 +1450,19 @@ var LX_WB_FILES = (function(){
       }
       if (act === "edit"){ beginEdit(); return; }
       if (act === "back"){
-        if (S.edit && S.edit.dirty && !window.confirm(L("Discard unsaved changes and return to files?", "放弃未保存的更改并返回文件列表？"))) return;
-        S.selectedPath = null; S.fileData = null; S.edit = null; S.viewer = null;
-        S.lineStart = S.lineEnd = S.lineAnchor = null;
-        updateToolbar(); renderPreview(); renderTree();
+        leaveThen("back-to-files", function(){
+          S.selectedPath = null; S.fileData = null; S.edit = null; S.viewer = null;
+          S.lineStart = S.lineEnd = S.lineAnchor = null;
+          updateToolbar(); renderPreview(); renderTree();
+        });
         return;
       }
-      if (act === "reload"){ if (S.edit && S.edit.dirty && !window.confirm(L("Discard unsaved changes and reload?", "放弃未保存更改并重新加载？"))) return; S.edit = null; refreshPreview(); return; }
+      if (act === "reload"){
+        leaveThen("reload", function(){
+          S.edit = null; S.backupError = ""; refreshPreview();
+        });
+        return;
+      }
       if (act === "reload-from-disk"){ reloadFromDisk(); return; }
       if (act === "save"){ saveEdit(); return; }
       if (act === "cancel-edit"){ cancelEdit(); return; }
@@ -1123,10 +1473,11 @@ var LX_WB_FILES = (function(){
       var moreBox = el.closest ? el.closest(".lx-wb-files-more") : null;
       if (moreBox) moreBox.removeAttribute("open");
       if (fa === "refresh"){
-        if (S.edit && S.edit.dirty && !window.confirm(L("Discard unsaved changes and refresh?", "放弃未保存更改并刷新？"))) return;
-        S.edit = null;
-        loadRoots(); reloadTreeLevels();
-        if (S.selectedPath) loadPage(1, { resetMode: false, scroll: false });
+        leaveThen("refresh", function(){
+          S.edit = null; S.backupError = "";
+          loadRoots(); reloadTreeLevels();
+          if (S.selectedPath) loadPage(1, { resetMode: false, scroll: false });
+        });
         return;
       }
       if (fa === "new-file"){ mutate("create"); return; }
@@ -1161,21 +1512,23 @@ var LX_WB_FILES = (function(){
     open: function(req){
       if (!S || !req) return;
       var target = req.root === "deliverables" ? "deliverables" : "workspace";
-      var go = function(){
-        if (!S) return;
-        openFile(req.path, { lineStart: req.lineStart, lineEnd: req.lineEnd });
-      };
-      if (target !== S.rootKind){
-        S.rootKind = target; S.ctx.setPrefs({ root: target });
-        resetTreeState(); S.selectedPath = null; S.fileData = null; S.edit = null;
-        S.lineStart = S.lineEnd = null; S.search = ""; S.searchSeq++;
-        if (S.searchTimer){ clearTimeout(S.searchTimer); S.searchTimer = 0; }
-        if (S.searchEl) S.searchEl.value = "";
-        updateToolbar(); renderPreview(); setNotice(null, "");
-        loadTree().then(go);
-      } else {
-        go();
-      }
+      return leaveThen("cross-tab-open", function(){
+        var go = function(){
+          if (!S) return;
+          openFileNow(req.path, { lineStart: req.lineStart, lineEnd: req.lineEnd });
+        };
+        if (target !== S.rootKind){
+          S.rootKind = target; S.ctx.setPrefs({ root: target });
+          resetTreeState(); S.selectedPath = null; S.fileData = null; S.edit = null;
+          S.lineStart = S.lineEnd = null; S.search = ""; S.searchSeq++;
+          if (S.searchTimer){ clearTimeout(S.searchTimer); S.searchTimer = 0; }
+          if (S.searchEl) S.searchEl.value = "";
+          updateToolbar(); renderPreview(); setNotice(null, "");
+          loadTree().then(go);
+        } else {
+          go();
+        }
+      });
     },
     refresh: function(){ if (S){ loadRoots(); reloadTreeLevels(); } },
     selectLine: selectLine

@@ -9,6 +9,22 @@
 const DAEMON_ACTIVE_RUN_KEY = "lingxi-active-run";
 let daemonRunId = null;
 
+// Resolve a session once at submit. An old caller with no current session gets
+// the same deterministic legacy ID the server resolves for an omitted field.
+function runSessionId(explicit){
+  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
+  try {
+    if (typeof D !== "undefined" && D && D.current_session) return String(D.current_session);
+  } catch(e){}
+  return "default";
+}
+function daemonRunHintKey(sessionId){
+  return DAEMON_ACTIVE_RUN_KEY + ":" + encodeURIComponent(runSessionId(sessionId));
+}
+function runBelongsTo(run, expected){
+  return !expected || !run || !run.session_id || run.session_id === expected;
+}
+
 function runFlowReplayState(on){
   try {
     if (typeof runFlowSetReplay === "function") runFlowSetReplay(!!on);
@@ -31,26 +47,40 @@ function daemonRunIdemKey(){
 
 function rememberDaemonRun(runId, text, started, sessionId, key){
   try {
-    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, JSON.stringify({
+    const value = JSON.stringify({
       id: runId, key: key || null, text: text, started: started || Date.now(), session: sessionId || null,
-    }));
+    });
+    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, value);
+    localStorage.setItem(daemonRunHintKey(sessionId), value);
   } catch(e){}
 }
 function rememberDaemonPending(key, text, started, sessionId){
   try {
-    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, JSON.stringify({
+    const value = JSON.stringify({
       id: null, key: key, text: text, started: started || Date.now(), session: sessionId || null,
-    }));
+    });
+    localStorage.setItem(DAEMON_ACTIVE_RUN_KEY, value);
+    localStorage.setItem(daemonRunHintKey(sessionId), value);
   } catch(e){}
 }
-function forgetDaemonRun(runId, key){
+function forgetDaemonRun(runId, key, sessionId){
   try {
-    const saved = JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null");
-    if (!saved || (runId && saved.id === runId) || (key && saved.key === key)) localStorage.removeItem(DAEMON_ACTIVE_RUN_KEY);
+    const keys = [DAEMON_ACTIVE_RUN_KEY];
+    if (sessionId) keys.unshift(daemonRunHintKey(sessionId));
+    keys.forEach(function(k){
+      const saved = JSON.parse(localStorage.getItem(k) || "null");
+      if (!saved || (runId && saved.id === runId) || (key && saved.key === key)) localStorage.removeItem(k);
+    });
   } catch(e){}
 }
-function savedDaemonRun(){
-  try { return JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null"); } catch(e){ return null; }
+function savedDaemonRun(sessionId){
+  try {
+    if (sessionId !== undefined) {
+      const scoped = localStorage.getItem(daemonRunHintKey(sessionId));
+      if (scoped) return JSON.parse(scoped);
+    }
+    return JSON.parse(localStorage.getItem(DAEMON_ACTIVE_RUN_KEY) || "null");
+  } catch(e){ return null; }
 }
 
 // A terminal run without its own error text falls back to the protocol status;
@@ -84,11 +114,12 @@ function maybeNotifyRun(run){
   } catch(e){ /* notification is best-effort when the OS blocks it */ }
 }
 
-async function runSubmit(text, idemKey){
+async function runSubmit(text, idemKey, sessionId){
+  sessionId = runSessionId(sessionId);
   const res = await fetch("/api/v1/runs", {
     method: "POST",
     headers: {"Content-Type": "application/json", "Idempotency-Key": idemKey},
-    body: JSON.stringify({message: text, idempotency_key: idemKey, source: "dashboard"}),
+    body: JSON.stringify({message: text, idempotency_key: idemKey, source: "dashboard", session_id: sessionId}),
   });
   let body = {};
   try { body = await res.json(); } catch(e){}
@@ -133,18 +164,22 @@ async function runCancel(runId){
 // immediately request cancellation so it cannot keep working invisibly.
 async function runStartTurn(text, pending, signal){
   const key = daemonRunIdemKey();
-  const sessionId = (typeof D !== "undefined" && D) ? D.current_session : null;
+  const sessionId = runSessionId();
   // Persist the idempotency key BEFORE the POST: a lost response/reload can
   // safely repeat the same submit and get the original run, never a duplicate.
   rememberDaemonPending(key, text, pending && pending.started, sessionId);
   let run;
   try {
-    run = await runSubmit(text, key);
+    run = await runSubmit(text, key, sessionId);
   } catch(e) {
     // Explicit 4xx/5xx rejection means no run was created: clear the hint.
     // Only an uncertain network/timeout outcome keeps it for idempotent retry.
-    if (e && e.rejected) forgetDaemonRun(null, key);
+    if (e && e.rejected) forgetDaemonRun(null, key, sessionId);
     throw e;
+  }
+  if (!runBelongsTo(run, sessionId)) {
+    forgetDaemonRun(run.id, key, sessionId);
+    throw new Error("The run service returned a run for a different session.");
   }
   daemonRunId = run.id;
   if (typeof runFlowSetRunId === "function" && typeof RUNFLOW !== "undefined" && RUNFLOW.active){
@@ -155,7 +190,7 @@ async function runStartTurn(text, pending, signal){
   if (signal && signal.aborted){
     const state = await runCancel(run.id);
     if (state && state.terminal && state.status === "cancelled"){
-      forgetDaemonRun(run.id, key);
+      forgetDaemonRun(run.id, key, sessionId);
       daemonRunId = null;
       return false;
     }
@@ -170,12 +205,12 @@ async function runStartTurn(text, pending, signal){
   }
   let terminal = false;
   try {
-    const end = await runConsume(run.id, pending, consumeSignal);
+    const end = await runConsume(run.id, pending, consumeSignal, sessionId);
     terminal = !!(end && end.terminal);
   } finally {
     // A dropped poll is not a finished run: keep the local hint so a reload
     // can resume it instead of forgetting it silently.
-    if (terminal) forgetDaemonRun(run.id, key);
+    if (terminal) forgetDaemonRun(run.id, key, sessionId);
     daemonRunId = null;
   }
   return true;
@@ -184,14 +219,20 @@ async function runStartTurn(text, pending, signal){
 // Read one durable run from cursor 0 to its terminal state, feeding the same
 // applyStreamEvent the legacy SSE path uses. Reconnect is just calling this
 // again with a later cursor; every event carries its monotonically increasing seq.
-async function runConsume(runId, pending, signal){
+async function runConsume(runId, pending, signal, expectedSession){
   const zh = typeof langZh === "function" && langZh();
   let after = 0;
   let sawDone = false;
   for (;;){
     const batch = await runPollEvents(runId, after, 20, signal);
     if (signal && signal.aborted) return null;
+    if (!runBelongsTo(batch.run, expectedSession)) {
+      throw new Error("This run belongs to a different session and was not applied here.");
+    }
     for (const ev of batch.events || []){
+      if (expectedSession && ev.session_id && ev.session_id !== expectedSession) {
+        throw new Error("A run event belongs to a different session and was not applied here.");
+      }
       if (typeof ev.seq === "number") after = Math.max(after, ev.seq);
       if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
         if (!sawDone){
@@ -233,19 +274,28 @@ async function runConsume(runId, pending, signal){
 
 async function resumeDaemonRun(){
   if (!window.lingxiDaemonMode || typeof applyStreamEvent !== "function") return;
-  const saved = savedDaemonRun();
+  const currentSession = runSessionId();
+  let saved = savedDaemonRun(currentSession);
   if (!saved) return;
+  // A legacy hint may predate session capture. Resolve it once, here, and
+  // persist that choice before any request, so later reloads cannot move it.
+  if (!saved.session){
+    saved.session = currentSession;
+    if (saved.id) rememberDaemonRun(saved.id, saved.text, saved.started, saved.session, saved.key);
+    else if (saved.key) rememberDaemonPending(saved.key, saved.text, saved.started, saved.session);
+  }
   // Never re-submit or fetch another session's run in the current chat.
-  if (saved.session && typeof D !== "undefined" && D && D.current_session && saved.session !== D.current_session) return;
+  if (saved.session !== currentSession) return;
   if (!saved.id && saved.key && saved.text){
     // The POST response was lost before a run id was recorded. Re-submitting
     // with the SAME persisted key is idempotent: it yields the original run.
     try {
-      const recovered = await runSubmit(saved.text, saved.key);
+      const recovered = await runSubmit(saved.text, saved.key, saved.session);
+      if (!runBelongsTo(recovered, saved.session)) throw new Error("different session");
       saved.id = recovered.id;
       rememberDaemonRun(recovered.id, saved.text, saved.started, saved.session, saved.key);
     } catch(e){
-      if (e && e.rejected) forgetDaemonRun(null, saved.key);
+      if (e && e.rejected) forgetDaemonRun(null, saved.key, saved.session);
       return;
     }
   }
@@ -253,7 +303,7 @@ async function resumeDaemonRun(){
   let run = null;
   try { run = await runGet(saved.id); } catch(e){ return; }
   if (!run){
-    forgetDaemonRun(saved.id);
+    forgetDaemonRun(saved.id, null, saved.session);
     if (typeof toast === "function"){
       const zh = typeof langZh === "function" && langZh();
       toast(zh ? "该运行已不存在（历史可能已裁剪）；如需重试请重新发送。"
@@ -261,6 +311,7 @@ async function resumeDaemonRun(){
     }
     return;
   }
+  if (!runBelongsTo(run, saved.session)) return;
   if (CHAT.some(m => m.pending)) return;
   if (run.status === "queued" || run.status === "running"){
     const text = saved.text || "";
@@ -277,7 +328,7 @@ async function resumeDaemonRun(){
     turnAbort = typeof AbortController === "function" ? new AbortController() : null;
     let terminal = false;
     try {
-      const end = await runConsume(saved.id, pending, turnAbort ? turnAbort.signal : undefined);
+      const end = await runConsume(saved.id, pending, turnAbort ? turnAbort.signal : undefined, saved.session);
       terminal = !!(end && end.terminal);
     } catch(e){
       if (!isAbort(e)){
@@ -293,7 +344,7 @@ async function resumeDaemonRun(){
     turnAbort = null;
     setStreaming(null);
     // Transient poll failure: keep the saved hint so the next reload retries.
-    if (terminal) forgetDaemonRun(saved.id);
+    if (terminal) forgetDaemonRun(saved.id, null, saved.session);
     syncChatLogs();
     return;
   }
@@ -315,7 +366,7 @@ async function resumeDaemonRun(){
       }
     }
     if (alreadyInHistory && run.status === "done"){
-      forgetDaemonRun(saved.id, saved.key);
+      forgetDaemonRun(saved.id, saved.key, saved.session);
       return;
     }
     if (alreadyInHistory && run.status === "cancelled"){
@@ -325,7 +376,7 @@ async function resumeDaemonRun(){
       try {
         const probe = await runPollEvents(saved.id, 0, 0);
         if ((probe.events || []).some(ev => ev.kind === "done" && ev.reply)) {
-          forgetDaemonRun(saved.id, saved.key);
+          forgetDaemonRun(saved.id, saved.key, saved.session);
           return;
         }
       } catch(e){ /* fall through and replay the terminal events */ }
@@ -339,8 +390,12 @@ async function resumeDaemonRun(){
     CHAT.push(pending);
     try {
       const batch = await runPollEvents(saved.id, 0, 0);
+      if (!runBelongsTo(batch.run, saved.session)) throw new Error("This run belongs to a different session.");
       let sawDone = false;
       for (const ev of batch.events || []){
+        if (ev.session_id && ev.session_id !== saved.session) {
+          throw new Error("A run event belongs to a different session.");
+        }
         if (ev.kind === "run_error" || ev.kind === "run_cancelled" || ev.kind === "run_interrupted"){
           if (!sawDone){
             if (ev.kind === "run_cancelled"){
@@ -380,9 +435,9 @@ async function resumeDaemonRun(){
     }
     runFlowReplayDone();
     pending.pending = false;
-    forgetDaemonRun(saved.id);
+    forgetDaemonRun(saved.id, null, saved.session);
     syncChatLogs();
   } else {
-    forgetDaemonRun(saved.id);
+    forgetDaemonRun(saved.id, null, saved.session);
   }
 }

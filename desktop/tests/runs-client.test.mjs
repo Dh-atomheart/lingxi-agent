@@ -9,6 +9,7 @@ import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "../../lingxi/ops/static/js/runs.js"), "utf8");
+const renderSource = readFileSync(join(here, "../../lingxi/ops/static/js/render.js"), "utf8");
 
 function harness(fetchImpl) {
   const store = new Map();
@@ -57,7 +58,9 @@ test("runSubmit posts an idempotent run and surfaces server errors", async () =>
   assert.equal(calls[0].url, "/api/v1/runs");
   assert.equal(calls[0].init.method, "POST");
   assert.equal(calls[0].init.headers["Idempotency-Key"], "key-1");
-  assert.deepEqual(JSON.parse(calls[0].init.body), { message: "hello", idempotency_key: "key-1", source: "dashboard" });
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    message: "hello", idempotency_key: "key-1", source: "dashboard", session_id: "default",
+  });
   const bad = harness(async () => reply(503, { error: "unavailable", message: "run service is stopping" }));
   await assert.rejects(() => bad.ctx.runSubmit("x", "key"), /stopping/);
 });
@@ -443,4 +446,104 @@ test("resuming a pruned/missing run clears the hint and tells the user", async (
   assert.equal(toasts.length, 1);
   assert.match(toasts[0], /no longer available|pruned/);
   assert.equal(h.ctx.CHAT.length, 0);
+});
+
+test("run submit captures session A before the window switches and keeps reply attribution", async () => {
+  let posted = null;
+  const h = harness(async (url, init) => {
+    if (url === "/api/v1/runs") {
+      posted = JSON.parse(init.body);
+      h.ctx.D.current_session = "session-B"; // another window actions win mid-submit
+      return reply(201, {
+        ok: true, run: { id: "run_aaaaaaaaaaaaaaaa", status: "queued", session_id: "session-A" },
+      });
+    }
+    if (url.includes("/events")) {
+      return reply(200, {
+        ok: true,
+        run: { id: "run_aaaaaaaaaaaaaaaa", status: "done", terminal: true, session_id: "session-A" },
+        events: [{ seq: 1, kind: "done", reply: "answer for A", session_id: "session-A" }],
+        last_seq: 1,
+      });
+    }
+    throw new Error("unexpected " + url);
+  });
+  h.ctx.D = { current_session: "session-A" };
+  const pending = { pending: true, stream: "", started: 1 };
+  await h.ctx.runStartTurn("question", pending, undefined);
+  assert.equal(posted.session_id, "session-A");
+  assert.equal(pending.reply, "answer for A");
+  assert.equal(h.store.has("lingxi-active-run"), false);
+  assert.equal(h.store.has("lingxi-active-run:session-A"), false);
+});
+
+test("run events for another session are rejected before they reach the UI", async () => {
+  const h = harness(async (url) => {
+    if (url === "/api/v1/runs") {
+      return reply(201, {
+        ok: true, run: { id: "run_bbbbbbbbbbbbbbbb", status: "queued", session_id: "session-A" },
+      });
+    }
+    if (url.includes("/events")) {
+      return reply(200, {
+        ok: true,
+        run: { id: "run_bbbbbbbbbbbbbbbb", status: "done", terminal: true, session_id: "session-A" },
+        events: [{ seq: 1, kind: "done", reply: "wrong session", session_id: "session-B" }],
+        last_seq: 1,
+      });
+    }
+    throw new Error("unexpected " + url);
+  });
+  h.ctx.D = { current_session: "session-A" };
+  const pending = { pending: true, stream: "", started: 1 };
+  await assert.rejects(
+    () => h.ctx.runStartTurn("question", pending, undefined),
+    /different session/,
+  );
+  assert.deepEqual(h.applied, []);
+  assert.equal(pending.reply, undefined);
+});
+
+test("a legacy missing session hint resolves once at resume and is sent on the retry", async () => {
+  let posted = null;
+  const h = harness(async (url, init) => {
+    if (url === "/api/v1/runs") {
+      posted = JSON.parse(init.body);
+      return reply(201, {
+        ok: true, run: { id: "run_cccccccccccccccc", status: "running", session_id: "session-A" },
+      });
+    }
+    if (url === "/api/v1/runs/run_cccccccccccccccc") {
+      return reply(200, {
+        ok: true, run: { id: "run_cccccccccccccccc", status: "running", session_id: "session-A" },
+      });
+    }
+    if (url.includes("/events")) {
+      return reply(200, {
+        ok: true,
+        run: { id: "run_cccccccccccccccc", status: "done", terminal: true, session_id: "session-A" },
+        events: [{ seq: 1, kind: "done", reply: "recovered", session_id: "session-A" }],
+        last_seq: 1,
+      });
+    }
+    throw new Error("unexpected " + url);
+  });
+  h.ctx.lingxiDaemonMode = true;
+  h.ctx.D = { current_session: "session-A" };
+  h.store.set("lingxi-active-run", JSON.stringify({
+    id: null, key: "legacy-key", text: "legacy question", started: 1,
+  }));
+  await h.ctx.resumeDaemonRun();
+  assert.equal(posted.session_id, "session-A");
+  assert.equal(posted.idempotency_key, "legacy-key");
+  assert.equal(h.ctx.CHAT[1].reply, "recovered");
+});
+
+test("the compatibility send path captures the same session before runSubmit", () => {
+  assert.match(
+    renderSource,
+    /const runSession = typeof runSessionId === "function" \? runSessionId\(\) : "default";[\s\S]*?runSubmit\(text, daemonRunIdemKey\(\), runSession\)/,
+  );
+  assert.match(renderSource, /runConsume\(run\.id, pending, signal, runSession\)/);
+  assert.match(renderSource, /rememberDaemonRun\(run\.id, text, started, runSession\)/);
 });

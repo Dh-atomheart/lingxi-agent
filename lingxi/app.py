@@ -160,7 +160,8 @@ class Lingxi:
     def respond(self, user_message: str, observer: Observer | None = None,
                 source: str = "cli", stream: bool = False, *,
                 cancel: threading.Event | None = None,
-                on_final=None) -> LoopResult:
+                on_final=None,
+                side_context: dict | None = None) -> LoopResult:
         """One full turn: assemble working memory → run the loop → persist.
         `source` tags which gateway the message arrived through (cli / voice /
         telegram / dashboard), so the unified chat can show its origin.
@@ -216,7 +217,10 @@ class Lingxi:
             # graph decides quick vs full, and any failure anywhere falls open
             # to the plain loop below (same fail-open rule as the retrieval gate).
             result = None
-            if self.settings.graph_workflows:
+            # A Side Chat turn must always go through the full prompt builder:
+            # the quick graph route has no frozen parent snapshot and would
+            # silently drop it. Normal turns keep their existing routing.
+            if self.settings.graph_workflows and side_context is None:
                 try:
                     result = self._respond_via_graph(
                         user_message, notify, stream, cancel=cancel)
@@ -228,7 +232,8 @@ class Lingxi:
                     result = None
             if result is None:
                 result = self._run_full_turn(
-                    user_message, notify, stream, cancel=cancel)
+                    user_message, notify, stream, cancel=cancel,
+                    side_context=side_context)
             result.notices = list(self._turn_notices)
             if self._turn_context:
                 # consolidation must not keep the plugin's brief again as new facts
@@ -474,7 +479,8 @@ class Lingxi:
         self.tracer.event("receipt", result.receipt)
 
     def _run_full_turn(self, user_message: str, notify, stream: bool, *,
-                       cancel: threading.Event | None = None) -> LoopResult:
+                       cancel: threading.Event | None = None,
+                       side_context: dict | None = None) -> LoopResult:
         """The classic turn: assemble working memory, run THE loop. Extracted
         verbatim so the graph's full_agent node calls the SAME code as the
         flag-off default — loop-as-a-node can never drift from loop-as-default."""
@@ -518,6 +524,50 @@ class Lingxi:
         messages = history + [
             {"role": "user", "content": user_content}]
 
+        base_system = system
+        side_stats = None
+        if side_context is not None:
+            from lingxi.loop.context_window import estimate_context_tokens
+            from lingxi.ops.sidechat import (
+                MAX_CONTEXT_TOKENS,
+                SideChatError,
+                render_context,
+            )
+
+            schemas = (self.tools.schemas()
+                       if self.tools is not None and hasattr(self.tools, "schemas") else [])
+            # Reserve for the stable system, tools and current human message.
+            # Older side history is the flexible part: the loop's fit_context
+            # may drop/shorten it, but never the frozen parent prefix.
+            current_only = messages[-1:]
+            base_tokens = estimate_context_tokens(base_system, current_only, schemas)
+            ceiling = plan.input_budget_tokens
+            if ceiling is None and isinstance(plan.window_tokens, int) and plan.window_tokens > 0:
+                safety = min(8192, max(512, int(plan.window_tokens * 0.03)))
+                ceiling = max(1024, plan.window_tokens - plan.effective_max_tokens - safety)
+            available = ceiling - base_tokens - 32 if ceiling is not None else MAX_CONTEXT_TOKENS
+            selected = None
+            block_stats: dict = {}
+            for _attempt in range(4):
+                selected, block_stats = render_context(side_context, max(0, available))
+                if selected is None:
+                    break
+                trial_system = base_system + "\n\n" + selected
+                total = estimate_context_tokens(trial_system, current_only, schemas)
+                if ceiling is None or total <= ceiling:
+                    system = trial_system
+                    side_stats = block_stats
+                    break
+                available -= max(1, total - ceiling + 16)
+                selected = None
+            if selected is None:
+                raise SideChatError(
+                    "side_context_too_large",
+                    "The frozen parent context cannot fit this turn's model budget. "
+                    "Start a shorter side question or choose a model with more room.",
+                    413,
+                )
+
         result = run_loop(
             client=self.client,
             model=self.settings.model,
@@ -543,6 +593,7 @@ class Lingxi:
         )
         result.read_first, result.used = known.calls, known.used
         result.recalled = "\n".join(p for p in (self.session.retrieved, known.context) if p)
+        result.side_context = side_stats
         return result
 
     def _respond_via_graph(self, user_message: str, notify, stream: bool, *,

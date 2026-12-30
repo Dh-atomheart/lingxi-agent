@@ -66,6 +66,7 @@ from lingxi.ops.browser_agent import agent_lock, dash_session, get_agent, maybe_
 from lingxi.ops.catalog import list_models
 from lingxi.ops.pricing import price_for, usage_summary
 from lingxi.ops.settings_api import apply_settings, pin_action, settings_info
+from lingxi.ops.sidechat import SideChatError, load_fork
 from lingxi.ops.tracing import TraceEncodingError, iter_trace_lines
 from lingxi.tools import presets, treg
 
@@ -86,7 +87,7 @@ def _clean_session_id(value) -> str:
     return value
 
 
-def chat(message: str, session_id: str | None = None) -> dict:
+def chat(message: str, session_id: str | None = None, *, side: bool = False) -> dict:
     """One turn, one JSON result — the non-streaming door to the same room.
 
     The dashboard itself uses /api/chat/stream; this exists for scripts and for
@@ -104,7 +105,10 @@ def chat(message: str, session_id: str | None = None) -> dict:
 
     sid = _clean_session_id(session_id)
     if sid:
-        chat_stream(message, collect_done, session_id=sid)
+        if side:
+            chat_stream(message, collect_done, session_id=sid, side=True)
+        else:
+            chat_stream(message, collect_done, session_id=sid)
     else:
         # Keep the historical two-argument call for normal turns (a number of
         # tests and callers monkeypatch chat_stream with that signature).
@@ -113,7 +117,7 @@ def chat(message: str, session_id: str | None = None) -> dict:
 
 
 def chat_stream(message: str, emit, session_id: str | None = None, *,
-                control=None) -> None:
+                control=None, side: bool = False) -> None:
     """Run one turn, calling emit(kind, event) for every harness event AS it
     happens — gate decision, tool calls, and the reply text token by token —
     so the browser can show thinking stream in (like the CLI/voice do). Ends
@@ -122,7 +126,9 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
     A leading slash calls a graph workflow BY NAME instead of running a turn.
     Both doors end in the same 'done' event, so the chat renders the answer the
     same way whether the harness routed it or you named the shape yourself."""
-    command = commands.parse(message)
+    sid = _clean_session_id(session_id)
+    is_side = bool(side or (sid and sid.startswith("side:")))
+    command = None if is_side else commands.parse(message)
     if command is not None:
         _run_command(command, emit)
         return
@@ -135,9 +141,21 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
             events.append({"kind": kind, **ev})
         emit(kind, ev)
 
-    sid = _clean_session_id(session_id)
     with agent_lock:
         agent = get_agent()
+        snapshot = None
+        if side or (sid and sid.startswith("side:")):
+            if not sid:
+                emit("done", {
+                    "error": "A Side Chat turn needs its stored side session id.",
+                    "errorCode": "sidechat_snapshot_missing",
+                })
+                return
+            try:
+                snapshot = load_fork(agent.settings.home, sid)
+            except SideChatError as exc:
+                emit("done", {"error": exc.message, "errorCode": exc.code})
+                return
         # An explicit session_id (Side Chat's side:<parent>:<short>) runs on
         # its own chat_log thread and working memory, then puts the parent's
         # live session and history back. Normal calls (no session_id) never
@@ -149,6 +167,7 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
                 agent.session.switch(sid)
         else:
             maybe_rotate_session(agent)
+        side_error = None
         try:
             start = datetime.now(UTC)
             def _final(result):
@@ -161,10 +180,14 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
 
             extra = ({"cancel": getattr(control, "cancel", None), "on_final": _final}
                      if control is not None else {})
+            if snapshot is not None:
+                extra["side_context"] = snapshot
             result = agent.respond(
                 message, observer=observer, source="dashboard", stream=True,
                 **extra)
             latency_ms = int((datetime.now(UTC) - start).total_seconds() * 1000)
+        except SideChatError as exc:
+            side_error = exc
         finally:
             if previous is not None:
                 agent.session.session_id = previous[0]
@@ -175,6 +198,9 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
                     agent.conn, agent.settings.home, agent.session.session_id)
             except Exception:
                 done_telemetry = None
+        if side_error is not None:
+            emit("done", {"error": side_error.message, "errorCode": side_error.code})
+            return
 
     gate = next((e for e in events if e["kind"] == "gate"), None)
     cons = next((e for e in events if e["kind"] == "consolidation"), None)
@@ -220,6 +246,8 @@ def chat_stream(message: str, emit, session_id: str | None = None, *,
         # frontend swaps its in-flight estimate for this exact snapshot now,
         # without waiting for the next 5-second /api/data refresh.
         "telemetry": done_telemetry,
+        **({"side_context": result.side_context}
+           if getattr(result, "side_context", None) is not None else {}),
     })
 
 
@@ -1854,7 +1882,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/chat":
                 message = (payload.get("message") or "").strip()
-                out = (chat(message, session_id=payload.get("session_id"))
+                out = (chat(message, session_id=payload.get("session_id"),
+                            side=bool(payload.get("side")))
                        if message else {"error": "empty message"})
             elif self.path == "/api/schedule":
                 out = schedule_action(payload)

@@ -186,6 +186,9 @@ class LoopResult:
     # Retry and context-recovery decisions made for this turn, including ones
     # that succeeded and are therefore not shown as an error.
     recoveries: list[dict] = field(default_factory=list)
+    # Module 6: which immutable Side Chat parent turns actually entered the
+    # model prompt. Kept on the result so the dashboard can show the evidence.
+    side_context: dict | None = None
 
 
 MAX_TURN_IMAGES = 3

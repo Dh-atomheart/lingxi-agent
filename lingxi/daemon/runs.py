@@ -30,6 +30,7 @@ TERMINAL_STATES = frozenset({"done", "error", "cancelled", "interrupted"})
 _ID = re.compile(r"^run_[0-9a-f]{16,32}$")
 MAX_MESSAGE_CHARS = 100_000
 MAX_IDEMPOTENCY_KEY = 128
+LEGACY_SESSION_ID = "default"
 MAX_ACTIVE_RUNS = 16
 # Keep recent terminal history bounded; active/queued runs are never pruned.
 MAX_RETAINED_RUNS = 500
@@ -70,8 +71,13 @@ def _utc() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _message_hash(message: str) -> str:
-    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+def _message_hash(message: str, session_id: str = "") -> str:
+    """Fingerprint the request, including the session fixed at submit time."""
+    payload = json.dumps(
+        {"message": message, "session_id": session_id},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _accepts_session(runner: Callable[..., Any]) -> bool:
@@ -486,15 +492,28 @@ class RunManager:
         if not isinstance(source, str) or not source.strip():
             source = "dashboard"
         source = source.strip()[:32]
-        session = session_id.strip()[:200] if isinstance(session_id, str) else ""
-        digest = _message_hash(message)
+        if session_id is None or session_id == "":
+            # Legacy callers without a session get one deterministic identity,
+            # fixed here at submit time and persisted with the run. The worker
+            # never consults ambient/current UI session state.
+            session = LEGACY_SESSION_ID
+        elif (not isinstance(session_id, str) or not session_id.strip()
+              or len(session_id.strip()) > 200
+              or any(ord(ch) < 32 for ch in session_id)):
+            raise RunError(400, "session_id must be a non-empty string of at most 200 characters")
+        else:
+            session = session_id.strip()
+        digest = _message_hash(message, session)
         with self._lock:
             if self._closed or not self._accepting:
                 raise RunError(503, "run service is stopping")
             existing = self._db.execute("SELECT * FROM runs WHERE idempotency_key=?", (key,)).fetchone()
             if existing is not None:
-                if existing["message_hash"] != digest:
-                    raise RunError(409, "idempotency_key was already used for a different message")
+                if existing["message_hash"] != digest or (existing["session_id"] or "") != session:
+                    raise RunError(
+                        409,
+                        "idempotency_key was already used for a different message or session",
+                    )
                 return self._public_run(existing), False
             pruned = self._db.execute(
                 "SELECT run_id FROM idempotency_tombstones WHERE idempotency_key=?", (key,)
@@ -649,6 +668,12 @@ class RunManager:
         return self._db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
 
     def _append_event_locked(self, run_id: str, kind: str, payload: dict[str, Any]) -> int:
+        owner = self._db.execute(
+            "SELECT session_id FROM runs WHERE id=?", (run_id,)
+        ).fetchone()
+        if owner is not None and owner["session_id"]:
+            # Never trust a runner-supplied label for the routing key.
+            payload = {**payload, "session_id": owner["session_id"]}
         row = self._db.execute(
             "SELECT COALESCE(MAX(seq), 0) AS n FROM run_events WHERE run_id=?", (run_id,)
         ).fetchone()

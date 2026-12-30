@@ -396,6 +396,30 @@ completion needs the current claim token and cannot overwrite a later attempt.
 The owning scheduler thread renews its live claims, so a task that runs for
 longer than the initial lease is not mistaken for a dead process.
 
+### Side Chat and the editor keep the same records
+
+`lingxi/ops/sidechat.py` stores a fork at the last completed parent turn before
+the anchor. The snapshot is immutable SQLite data, not an anchor into the live
+parent; it contains visible user/assistant turns, strips private tool-use notes
+and redacts obvious credential literals. Every side send resolves the server
+snapshot by session id, wraps it as data in system context, and fits it under
+the same model budget as a normal turn. A missing or unusable snapshot is a
+visible error before any model call. Parent writes never enter the side thread.
+
+The Workbench Files tab opens the whole document in strict UTF-8 or GB18030
+(with BOM metadata) and returns a byte revision. A save must carry the same
+encoding, BOM, newline style and revision; the server rechecks the revision
+before an atomic write. Mixed or undecodable newlines/bytes are read-only.
+Every editor exit waits on the same Save/Discard/Cancel guard, and dirty drafts
+are journaled per window by root, path, revision and editor id. The shell's
+tab switch, hide and unmount paths await that guard rather than clearing the
+DOM first.
+
+Daemon Runs take their session id at submit, include it in the idempotency
+fingerprint and stamp every event with the run's own session. The worker never
+asks which conversation is currently open, so a window switch cannot redirect
+a queued reply.
+
 ## Which file is which
 
 - `lingxi/gateway/` — how text gets in and out: `cli.py`, `voice.py` (wake word),

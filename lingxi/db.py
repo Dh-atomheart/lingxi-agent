@@ -130,6 +130,28 @@ CREATE TABLE IF NOT EXISTS memory_outbox (
 );
 CREATE INDEX IF NOT EXISTS memory_outbox_due
     ON memory_outbox(target, status, next_attempt_at);
+
+-- Module 6: Side Chat forks are immutable server-side snapshots. They live
+-- here rather than in the bounded sidechats.json display cache because a
+-- later send must still resolve a fork after old metadata has been pruned.
+CREATE TABLE IF NOT EXISTS sidechat_forks (
+    session_id TEXT PRIMARY KEY,
+    request_key TEXT NOT NULL UNIQUE,
+    request_hash TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    parent_cutoff_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    quote TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL,
+    snapshot_sha256 TEXT NOT NULL,
+    total_turns INTEGER NOT NULL,
+    stored_turns INTEGER NOT NULL,
+    omitted_turns INTEGER NOT NULL DEFAULT 0,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sidechat_forks_parent
+    ON sidechat_forks(parent_session_id, created_at);
 """
 
 

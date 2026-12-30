@@ -28,10 +28,11 @@ Three boundaries hold everywhere:
 Git commands always use subprocess.run([...], shell=False) with a timeout,
 `--` before paths, and never checkout/fetch/pull/push/reset (git.graph and
 commit_detail are strictly read-only). Clues live in <home>/clues.json; side
-chat metadata in <home>/sidechats.json; neither touches the main chat flow.
+chat snapshots and metadata in state.db; neither touches the main chat flow.
 """
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import hashlib
 import io
@@ -42,7 +43,6 @@ import os
 import re
 import secrets
 import shutil
-import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -52,7 +52,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
-from urllib.parse import quote
 
 from lingxi.config import load_settings, resolve_home
 
@@ -82,7 +81,8 @@ MAX_COLLECTIONS = 200
 MAX_CLUE_CONTENT = 100_000
 CLUE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}$")
 _CLUES_LOCK = threading.Lock()
-_SIDECHAT_LOCK = threading.Lock()
+TEXT_ENCODINGS = ("utf-8", "utf-8-sig", "gb18030")
+UTF8_BOM = b"\xef\xbb\xbf"
 
 
 class WorkbenchError(Exception):
@@ -290,35 +290,175 @@ def _guard_writable(root_kind: str, rel: str, target: Path) -> None:
         raise WorkbenchError(403, "protected_path", "This path is protected")
 
 
-def _text_encoding(probe: bytes) -> str:
-    """Pick utf-8-sig, utf-8 or gb18030 from a file's opening bytes."""
-    if probe.startswith(b"\xef\xbb\xbf"):
-        return "utf-8-sig"
-    for cut in (0, 1, 2, 3):
-        piece = probe[: len(probe) - cut] if cut else probe
-        try:
-            piece.decode("utf-8")
-            return "utf-8"
-        except UnicodeDecodeError:
-            continue
-    for cut in (0, 1, 2, 3):
-        piece = probe[: len(probe) - cut] if cut else probe
-        try:
-            piece.decode("gb18030")
-            return "gb18030"
-        except UnicodeDecodeError:
-            continue
-    return "utf-8"
-
-
 def _decode_bytes(data: bytes, *, head: bytes | None = None) -> tuple[str, str]:
-    """Decode a text page (utf-8, utf-8-sig or gb18030), never raising."""
-    probe = head if head is not None else data[:4096]
-    encoding = _text_encoding(probe)
+    """Decode a complete candidate strictly; callers skip what does not decode.
+
+    ``head`` is retained for older callers, but detection never relies on a
+    prefix: a small ASCII opening must not hide a bad byte later in the file.
+    """
+    del head
+    if data.startswith(UTF8_BOM):
+        return data.decode("utf-8-sig"), "utf-8-sig"
     try:
-        return data.decode(encoding), encoding
-    except (UnicodeDecodeError, LookupError):
-        return data.decode("utf-8", errors="replace"), "utf-8"
+        return data.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return data.decode("gb18030"), "gb18030"
+
+
+def _scan_text_stream(fh) -> dict:
+    """Validate, detect and hash one open byte stream without buffering it.
+
+    UTF-8 is preferred when both codecs are valid; ASCII is byte-identical in
+    both. A BOM is part of the file's identity and is preserved on write.
+    There is no replacement-character path: undecodable bytes are an error.
+    """
+    hasher = hashlib.sha256()
+    fh.seek(0)
+    prefix = fh.read(3)
+    has_bom = prefix == UTF8_BOM
+    fh.seek(0)
+    utf8 = codecs.getincrementaldecoder("utf-8")("strict")
+    gb = codecs.getincrementaldecoder("gb18030")("strict")
+    utf8_ok = True
+    gb_ok = not has_bom
+    binary = False
+    first = True
+    while True:
+        chunk = fh.read(65536)
+        if not chunk:
+            break
+        hasher.update(chunk)
+        if b"\x00" in chunk:
+            binary = True
+        if binary:
+            first = False
+            continue
+        piece = chunk[3:] if first and has_bom else chunk
+        first = False
+        if not piece:
+            continue
+        if utf8_ok:
+            try:
+                utf8.decode(piece)
+            except UnicodeDecodeError:
+                utf8_ok = False
+        if gb_ok:
+            try:
+                gb.decode(piece)
+            except UnicodeDecodeError:
+                gb_ok = False
+    if not binary:
+        if utf8_ok:
+            try:
+                utf8.decode(b"", final=True)
+            except UnicodeDecodeError:
+                utf8_ok = False
+        if gb_ok:
+            try:
+                gb.decode(b"", final=True)
+            except UnicodeDecodeError:
+                gb_ok = False
+    if binary:
+        encoding = None
+    elif has_bom and utf8_ok:
+        encoding = "utf-8-sig"
+    elif utf8_ok:
+        encoding = "utf-8"
+    elif gb_ok:
+        encoding = "gb18030"
+    else:
+        raise WorkbenchError(
+            422, "undecodable_text",
+            "This file is not valid UTF-8, UTF-8 with BOM, or GB18030. It cannot be read as text without data loss.",
+        )
+    return {
+        "encoding": encoding,
+        "has_bom": bool(has_bom and not binary),
+        "revision_sha256": hasher.hexdigest(),
+        "binary": binary,
+    }
+
+
+def _scan_text_file(target: Path) -> dict:
+    with target.open("rb") as fh:
+        return _scan_text_stream(fh)
+
+
+def _canonical_encoding(encoding: Any, has_bom: Any) -> tuple[str, bool]:
+    """Return (encoding label, BOM flag), accepting both BOM spellings."""
+    if encoding not in TEXT_ENCODINGS:
+        raise WorkbenchError(
+            400, "bad_request", "encoding must be utf-8, utf-8-sig or gb18030"
+        )
+    if has_bom is not None and not isinstance(has_bom, bool):
+        raise WorkbenchError(400, "bad_request", "has_bom must be a boolean")
+    if encoding == "gb18030":
+        if has_bom:
+            raise WorkbenchError(400, "bad_request", "GB18030 files cannot carry a UTF-8 BOM")
+        return "gb18030", False
+    if encoding == "utf-8-sig":
+        if has_bom is False:
+            raise WorkbenchError(400, "bad_request", "utf-8-sig requires a BOM")
+        return "utf-8-sig", True
+    bom = bool(has_bom)
+    return ("utf-8-sig" if bom else "utf-8"), bom
+
+
+def _encode_text(content: str, encoding: str, has_bom: bool) -> bytes:
+    """Encode strictly; a codec failure is a rejected save, never replacement."""
+    encoding, has_bom = _canonical_encoding(encoding, has_bom)
+    del has_bom
+    try:
+        return content.encode(encoding, errors="strict")
+    except UnicodeEncodeError as exc:
+        raise WorkbenchError(
+            422, "unencodable_text",
+            f"This text cannot be stored as {encoding} without losing characters.",
+        ) from exc
+
+
+def _read_text_pages(fh, encoding: str, *, page_bytes: int, page: int | None = None,
+                     full: bool = False, max_chars: int | None = None) -> tuple[str, int, int, int]:
+    """Read exact decoded characters, preserving CRLF (``newline=''``)."""
+    def open_text():
+        fh.seek(0)
+        return io.TextIOWrapper(fh, encoding=encoding, errors="strict", newline="")
+
+    total_chars = 0
+    wrapper = open_text()
+    try:
+        while True:
+            chunk = wrapper.read(65536)
+            if not chunk:
+                break
+            total_chars += len(chunk)
+    finally:
+        wrapper.detach()
+    if full:
+        if max_chars is not None and total_chars > max_chars:
+            raise WorkbenchError(413, "too_large", "This file is too large to load into the editor")
+        wrapper = open_text()
+        try:
+            content = wrapper.read()
+        finally:
+            wrapper.detach()
+        if len(content) != total_chars:
+            raise WorkbenchError(409, "file_changed", "The file changed while it was being read")
+        return content, 1, 1, total_chars
+    total_pages = max(1, (total_chars + page_bytes - 1) // page_bytes)
+    page = max(1, min(int(page or 1), total_pages))
+    skip = (page - 1) * page_bytes
+    wrapper = open_text()
+    try:
+        while skip > 0:
+            chunk = wrapper.read(min(skip, 65536))
+            if not chunk:
+                break
+            skip -= len(chunk)
+        content = wrapper.read(page_bytes)
+    finally:
+        wrapper.detach()
+    return content, page, total_pages, total_chars
 
 
 def _write_json_atomic(path: Path, data: Any) -> None:
@@ -687,47 +827,32 @@ def fs_read(params: dict) -> dict:
     total = st.st_size
     try:
         with target.open("rb") as fh:
-            head = fh.read(4096)
-        binary = b"\x00" in head
-        if binary:
-            return {"root": root_kind, "path": "/".join(_norm_rel(rel)), "content": "",
-                    "page": 1, "total_pages": 1, "total_bytes": total,
-                    "mtime_ms": _mtime_ms(st), "encoding": None, "binary": True,
-                    "truncated": True}
-        encoding = _text_encoding(head)
-
-        def open_text():
-            return io.TextIOWrapper(target.open("rb"), encoding=encoding,
-                                    errors="replace", newline="")
-
-        # Page on characters, not raw byte offsets. A byte page can cut a
-        # UTF-8/GB18030 code point in half; concatenating those pages while
-        # editing corrupts every non-ASCII file over one page long. Streaming
-        # the text keeps memory bounded while making concatenation lossless.
-        total_chars = 0
-        with open_text() as tr:
-            while True:
-                chunk = tr.read(65536)
-                if not chunk:
-                    break
-                total_chars += len(chunk)
-        total_pages = max(1, (total_chars + page_bytes - 1) // page_bytes)
-        page = min(page, total_pages)
-        skip = (page - 1) * page_bytes
-        content = ""
-        with open_text() as tr:
-            while skip > 0:
-                chunk = tr.read(min(skip, 65536))
-                if not chunk:
-                    break
-                skip -= len(chunk)
-            content = tr.read(page_bytes)
+            info = _scan_text_stream(fh)
+            common = {
+                "root": root_kind, "path": "/".join(_norm_rel(rel)),
+                "total_bytes": total, "mtime_ms": _mtime_ms(st),
+                "revision_sha256": info["revision_sha256"],
+                "revision": info["revision_sha256"],
+                "encoding": info["encoding"], "has_bom": info["has_bom"],
+                "bom": info["has_bom"],
+            }
+            if info["binary"]:
+                return {**common, "content": "", "page": 1, "total_pages": 1,
+                        "total_chars": 0, "binary": True, "truncated": True,
+                        "full": False}
+            full = params.get("full") is True
+            content, page, total_pages, total_chars = _read_text_pages(
+                fh, info["encoding"], page_bytes=page_bytes, page=page, full=full,
+                max_chars=MAX_WRITE_CHARS,
+            )
+            after = os.fstat(fh.fileno())
     except (OSError, UnicodeError) as exc:
         raise WorkbenchError(400, "bad_request", "The file could not be read") from exc
-    return {"root": root_kind, "path": "/".join(_norm_rel(rel)), "content": content,
-            "page": page, "total_pages": total_pages, "total_bytes": total,
-            "mtime_ms": _mtime_ms(st), "encoding": encoding, "binary": False,
-            "truncated": total_chars > page_bytes}
+    if after.st_size != total or _mtime_ms(after) != _mtime_ms(st):
+        raise WorkbenchError(409, "file_changed", "The file changed while it was being read")
+    return {**common, "content": content, "page": page, "total_pages": total_pages,
+            "total_chars": total_chars, "binary": False, "full": bool(full),
+            "truncated": (not full) and total_chars > page_bytes}
 
 
 def fs_write(params: dict) -> dict:
@@ -744,21 +869,81 @@ def fs_write(params: dict) -> dict:
         raise WorkbenchError(413, "too_large", "content is too large to save here")
     expected = params.get("expected_mtime_ms")
     clean_rel = "/".join(_norm_rel(rel))
-    if target.exists():
+    expected_revision = (
+        params.get("expected_revision_sha256")
+        or params.get("expected_revision")
+        or params.get("revision_sha256")
+    )
+    if expected_revision is not None and (
+            not isinstance(expected_revision, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_revision)):
+        raise WorkbenchError(400, "bad_request", "expected_revision_sha256 must be a SHA-256 hex string")
+    existing = target.exists()
+    current_info = None
+    if existing:
         if target.is_dir():
             raise WorkbenchError(400, "bad_request", "path is a directory")
-        current = _mtime_ms(target.stat())
-        if isinstance(expected, bool) or not isinstance(expected, int) or expected != current:
+        current_mtime = _mtime_ms(target.stat())
+        if expected_revision is None and (
+                isinstance(expected, bool) or not isinstance(expected, int)
+                or expected != current_mtime):
             raise WorkbenchError(409, "mtime_conflict",
                                  "The file changed on disk; reload it before saving")
-    elif expected not in (None, 0):
-        raise WorkbenchError(409, "mtime_conflict", "The file no longer exists; reload it before saving")
+        try:
+            current_info = _scan_text_file(target)
+        except OSError as exc:
+            raise WorkbenchError(400, "bad_request", "The file could not be read") from exc
+        if current_info["binary"]:
+            raise WorkbenchError(422, "binary_file", "Binary files cannot be saved through the text editor")
+        if expected_revision is not None and expected_revision != current_info["revision_sha256"]:
+            raise WorkbenchError(409, "revision_conflict",
+                                 "The file changed on disk; reload it before saving")
+        if expected is not None and (
+                isinstance(expected, bool) or not isinstance(expected, int) or expected != current_mtime):
+            raise WorkbenchError(409, "mtime_conflict",
+                                 "The file changed on disk; reload it before saving")
+        original_encoding = current_info["encoding"]
+        original_bom = current_info["has_bom"]
+        requested_encoding = params.get("encoding")
+        requested_bom = params.get("has_bom", params.get("bom"))
+        if requested_encoding is not None or requested_bom is not None:
+            chose_encoding = requested_encoding if requested_encoding is not None else original_encoding
+            chose_bom = requested_bom if requested_bom is not None else original_bom
+            req_encoding, req_bom = _canonical_encoding(chose_encoding, chose_bom)
+            if req_encoding != original_encoding or req_bom != original_bom:
+                raise WorkbenchError(
+                    409, "encoding_conflict",
+                    "The file's encoding or BOM changed on disk; reload it before saving",
+                )
+    else:
+        if expected_revision is not None or expected not in (None, 0):
+            raise WorkbenchError(409, "revision_conflict",
+                                 "The file no longer exists; reload it before saving")
+        original_encoding = params.get("encoding") or "utf-8"
+        original_bom = params.get("has_bom", params.get("bom"))
+        original_encoding, original_bom = _canonical_encoding(original_encoding, original_bom)
+    # Build the complete encoded document before creating/replacing anything.
+    # This is the only encoding step; no page is ever written on its own.
+    encoded = _encode_text(content, original_encoding, original_bom)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=".lx-wb-", suffix=".tmp", dir=str(target.parent))
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-                fh.write(content)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(encoded)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if existing:
+                try:
+                    os.chmod(tmp_name, stat.S_IMODE(target.stat().st_mode))
+                except OSError:
+                    pass
+                # Close the race between the verified original and replace as
+                # far as a local filesystem permits: verify the identity once
+                # more after the complete temp file exists.
+                now_info = _scan_text_file(target)
+                if now_info["revision_sha256"] != current_info["revision_sha256"]:
+                    raise WorkbenchError(409, "revision_conflict",
+                                         "The file changed on disk; reload it before saving")
             os.replace(tmp_name, target)
         except Exception:
             try:
@@ -767,9 +952,14 @@ def fs_write(params: dict) -> dict:
                 pass
             raise
         st = target.stat()
+    except WorkbenchError:
+        raise
     except OSError as exc:
         raise WorkbenchError(400, "bad_request", "The file could not be written") from exc
-    return {"root": root_kind, "path": clean_rel, "mtime_ms": _mtime_ms(st), "size": st.st_size}
+    revision = hashlib.sha256(encoded).hexdigest()
+    return {"root": root_kind, "path": clean_rel, "mtime_ms": _mtime_ms(st),
+            "size": st.st_size, "encoding": original_encoding, "has_bom": original_bom,
+            "bom": original_bom, "revision_sha256": revision, "revision": revision}
 
 
 def fs_mutate(params: dict) -> dict:
@@ -791,16 +981,20 @@ def fs_mutate(params: dict) -> dict:
         content = params.get("content")
         if content is not None and (not isinstance(content, str) or len(content) > MAX_WRITE_CHARS):
             raise WorkbenchError(400, "bad_request", "content must be a string")
+        encoding, has_bom = _canonical_encoding(
+            params.get("encoding") or "utf-8", params.get("has_bom", params.get("bom"))
+        )
+        encoded = _encode_text(content or "", encoding, has_bom)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("x", encoding="utf-8", newline="") as fh:
-                if content:
-                    fh.write(content)
+            with target.open("xb") as fh:
+                fh.write(encoded)
         except FileExistsError as exc:
             raise WorkbenchError(409, "already_exists", "A file or folder already exists at that path") from exc
         except OSError as exc:
             raise WorkbenchError(400, "bad_request", "The file could not be created") from exc
-        return {"op": op, "path": clean_rel}
+        return {"op": op, "path": clean_rel, "encoding": encoding, "has_bom": has_bom,
+                "revision_sha256": hashlib.sha256(encoded).hexdigest()}
     if op == "mkdir":
         if target.exists():
             raise WorkbenchError(409, "already_exists", "A file or folder already exists at that path")
@@ -920,7 +1114,10 @@ def fs_search(params: dict) -> dict:
                     continue
                 if b"\x00" in data[:4096]:
                     continue
-                text, _encoding = _decode_bytes(data)
+                try:
+                    text, _encoding = _decode_bytes(data)
+                except UnicodeDecodeError:
+                    continue
                 for lineno, line in enumerate(text.splitlines(), 1):
                     if needle in line.casefold():
                         results.append({"path": rel, "line": lineno, "text": line.strip()[:240]})
@@ -1423,32 +1620,13 @@ def clues_import(params: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Side chat fork (metadata only; chat_log is never written)
+# Side chat fork: immutable SQLite snapshot; parent chat_log is never written
 # ---------------------------------------------------------------------------
-def _parent_anchor(parent: str) -> list[dict]:
-    db = lingxi_home() / "state.db"
-    if not db.is_file():
-        return []
-    try:
-        uri = "file:" + quote(str(db.resolve()).replace("\\", "/"), safe="/:") + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
-        try:
-            rows = conn.execute(
-                "SELECT role, content FROM chat_log WHERE session_id=? ORDER BY id DESC LIMIT 6",
-                (parent,),
-            ).fetchall()
-        finally:
-            conn.close()
-    except (sqlite3.Error, OSError):
-        return []
-    anchor = []
-    for role, content in reversed(rows):
-        if isinstance(content, str):
-            anchor.append({"role": role, "content": content[:2000]})
-    return anchor
 
 
 def sidechat_fork(params: dict) -> dict:
+    from lingxi.ops.sidechat import SideChatError, create_fork
+
     parent = params.get("parent_session_id")
     if not isinstance(parent, str) or not parent.strip() or len(parent) > 200 \
             or any(ord(ch) < 32 for ch in parent):
@@ -1464,21 +1642,19 @@ def sidechat_fork(params: dict) -> dict:
         quote_text = ""
     if not isinstance(quote_text, str) or len(quote_text) > 8000:
         raise WorkbenchError(400, "bad_request", "quote must be a string of at most 8000 characters")
-    sid = f"side:{parent}:{secrets.token_hex(4)}"
-    anchor = _parent_anchor(parent)
-    meta = {"id": sid, "parent_session_id": parent, "title": title.strip() or "Side chat",
-            "quote": quote_text, "created_at": _now_iso(), "anchor": anchor}
-    with _SIDECHAT_LOCK:
-        path = lingxi_home() / "sidechats.json"
-        store = _read_json_obj(path, {"version": 1, "sessions": []})
-        sessions = store.get("sessions")
-        if not isinstance(sessions, list):
-            sessions = []
-        sessions.append(meta)
-        store = {"version": 1, "sessions": sessions[-500:]}
-        _write_json_atomic(path, store)
-    return {"session_id": sid, "parent_session_id": parent, "title": meta["title"],
-            "quote": quote_text, "created_at": meta["created_at"], "anchor": anchor}
+    request_key = params.get("request_key")
+    if not isinstance(request_key, str) or not request_key.strip():
+        raise WorkbenchError(400, "bad_request", "request_key is required for an idempotent fork")
+    anchor = params.get("anchor_message_id")
+    if anchor is not None and (isinstance(anchor, bool) or not isinstance(anchor, int) or anchor <= 0):
+        raise WorkbenchError(400, "bad_request", "anchor_message_id must be a positive integer")
+    try:
+        return create_fork(
+            lingxi_home(), parent, request_key.strip(),
+            title=title.strip() or "Side chat", quote=quote_text, anchor_message_id=anchor,
+        )
+    except SideChatError as exc:
+        raise WorkbenchError(exc.status, exc.code, exc.message) from exc
 
 
 # ---------------------------------------------------------------------------

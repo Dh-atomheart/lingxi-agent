@@ -1,10 +1,12 @@
 // lingxi dashboard — WP-D Side Chat tab: independent local threads that never
 // replace the main CHAT/dock. Classic <script>. Threads persist in localStorage
-// (bounded); each send is ONE postJSON call to /api/chat with session_id + message.
+// (bounded); the server owns fork snapshots and resolves them on each
+// /api/chat send from session_id alone.
 
 var LX_WB_SIDECHAT = (function(){
   "use strict";
   var STORE_KEY = "lxWorkbenchSideChatsV1";
+  var PENDING_FORK_KEY = "lxWorkbenchPendingForkV1";
   var MAX_THREADS = 12, MAX_MESSAGES = 200, MAX_CHARS = 20000;
   var S = null;
   var pendingAsk = null;
@@ -22,11 +24,6 @@ var LX_WB_SIDECHAT = (function(){
     else if (typeof toast === "function") toast(m);
   }
   function now(){ return Date.now(); }
-  function shortId(){
-    var s = now().toString(36).slice(-6);
-    var r = Math.floor(Math.random() * 1679616).toString(36);
-    return (s + r).slice(-8);
-  }
   function currentParent(){
     try {
       if (typeof SESSION !== "undefined" && SESSION) return String(SESSION);
@@ -50,8 +47,10 @@ var LX_WB_SIDECHAT = (function(){
               id: String(t.id || id), parent: String(t.parent || ""), title: String(t.title || L("Side chat", "侧聊")),
               createdAt: Number(t.createdAt) || now(), updatedAt: Number(t.updatedAt) || now(),
               anchor: Array.isArray(t.anchor) ? t.anchor.slice(0, 6) : [],
+              context: t.context && typeof t.context === "object" ? t.context : null,
               messages: Array.isArray(t.messages) ? t.messages.slice(-MAX_MESSAGES).map(function(m){
-                return { role: m.role === "user" ? "user" : "assistant", text: String(m.text || "").slice(0, MAX_CHARS), ts: Number(m.ts) || 0, error: !!m.error };
+                return { role: m.role === "user" ? "user" : "assistant", text: String(m.text || "").slice(0, MAX_CHARS), ts: Number(m.ts) || 0, error: !!m.error,
+                  context: m.context && typeof m.context === "object" ? m.context : null };
               }) : []
             };
           });
@@ -90,11 +89,13 @@ var LX_WB_SIDECHAT = (function(){
   }
   function createThread(opts){
     opts = opts || {};
+    if (!opts.id) return null;
     var st = loadStore();
-    var id = opts.id || ("side:" + (opts.parent || currentParent()) + ":" + shortId());
+    var id = opts.id;
     var t = {
       id: id, parent: opts.parent || currentParent(), title: opts.title || L("Side chat", "侧聊"),
       createdAt: now(), updatedAt: now(), anchor: Array.isArray(opts.anchor) ? opts.anchor.slice(0, 6) : [],
+      context: opts.context && typeof opts.context === "object" ? opts.context : null,
       messages: []
     };
     st.threads[id] = t;
@@ -103,31 +104,60 @@ var LX_WB_SIDECHAT = (function(){
     saveStore();
     return t;
   }
-  async function forkThread(){
+  function threadReady(t){
+    return !!(t && t.context && t.context.snapshot_sha256);
+  }
+  async function forkThread(opts){
+    opts = opts || {};
     var ctx = S ? S.ctx : null;
     var parent = currentParent();
     var notice = "";
-    var t = null;
+    var requestKey = forkRequestKey(parent);
+    var created = null;
     try {
-      var res = await wbCall("sidechat.fork", { parent_session_id: parent, title: L("Side chat", "侧聊") }, ctx ? { signal: ctx.signal } : undefined);
-      if (!res || !res.session_id) throw new Error("no session_id");
-      t = createThread({ id: res.session_id, parent: res.parent_session_id || parent, title: res.title || L("Side chat", "侧聊"), anchor: res.anchor || [] });
+      var res = await wbCall("sidechat.fork", {
+        parent_session_id: parent, request_key: requestKey,
+        title: L("Side chat", "侧聊")
+      }, ctx ? { signal: ctx.signal } : undefined);
+      if (!res || !res.session_id || !res.context || !res.context.snapshot_sha256) throw new Error("no stored snapshot");
+      clearPendingFork(parent);
+      created = createThread({
+        id: res.session_id, parent: res.parent_session_id || parent,
+        title: res.title || L("Side chat", "侧聊"), context: res.context || null
+      });
     } catch (e) {
       if (isAbort(e)) return;
-      t = createThread({ parent: parent, title: L("Side chat (local)", "侧聊（本地）") });
-      notice = L("Fork metadata was not available on the server; started a local side thread instead.", "服务器无法创建分叉元数据，已改为本地侧聊线程。");
+      if (e && e.code && e.code !== "network_error") clearPendingFork(parent);
+      notice = L("The server could not create a real parent snapshot. No empty side thread was opened; retry after the current turn is committed.",
+                 "服务器无法创建真实的父对话快照。未打开空侧聊线程；请等待当前对话轮次提交后重试。");
     }
     if (S && S.ctx === ctx){
       S.notice = notice;
-      if (t) S.draft = "";
+      if (!notice) S.draft = opts.draft != null ? opts.draft : "";
+      else if (opts.draft != null) S.draft = opts.draft;
       renderAll();
       focusInput();
     }
+    return created;
   }
-  function blankThread(){
-    var t = createThread({ parent: currentParent(), title: L("Blank side chat", "空白侧聊") });
-    if (S){ S.notice = ""; S.draft = ""; renderAll(); focusInput(); }
-    return t;
+  function forkRequestKey(parent){
+    try {
+      var pending = JSON.parse(localStorage.getItem(PENDING_FORK_KEY) || "null");
+      if (pending && pending.parent === parent && pending.key) return pending.key;
+    } catch (e){ /* ignore damaged pending request */ }
+    var key;
+    try {
+      if (window.crypto && typeof crypto.randomUUID === "function") key = crypto.randomUUID();
+    } catch (e){ /* ignore */ }
+    if (!key) key = "fork-" + now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+    try { localStorage.setItem(PENDING_FORK_KEY, JSON.stringify({ parent: parent, key: key })); } catch (e){}
+    return key;
+  }
+  function clearPendingFork(parent){
+    try {
+      var pending = JSON.parse(localStorage.getItem(PENDING_FORK_KEY) || "null");
+      if (!pending || pending.parent === parent) localStorage.removeItem(PENDING_FORK_KEY);
+    } catch (e){}
   }
   function activeThread(){
     var st = loadStore();
@@ -156,6 +186,21 @@ var LX_WB_SIDECHAT = (function(){
     try { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } catch (e) { /* ignore */ }
     return true;
   }
+  function contextSummary(c, fork){
+    if (!c || typeof c !== "object") return "";
+    var included = Number(c.included_turns) || 0;
+    var total = Number(c.total_turns) || 0;
+    var omitted = Number(c.omitted_turns) || 0;
+    var bits = [];
+    if (fork) bits.push(L("Committed parent turns", "已提交父轮次") + ": " + total);
+    else bits.push(L("Included", "已包含") + " " + included + "/" + total);
+    if (omitted) bits.push(L("Omitted", "已省略") + " " + omitted);
+    if (c.clipped_latest_turn) bits.push(L("latest turn clipped", "最新轮次已截断"));
+    if (c.source_omitted_at_fork) bits.push(L("older turns omitted at fork", "分叉时省略更早轮次"));
+    if (c.budget_tokens) bits.push(L("budget", "预算") + " " + c.budget_tokens + " tokens");
+    bits.push(c.truncated ? L("truncated", "已截断") : L("complete", "完整"));
+    return bits.join(" · ");
+  }
   function renderMessages(){
     if (!S || !S.msgEl) return;
     var t = activeThread();
@@ -168,6 +213,17 @@ var LX_WB_SIDECHAT = (function(){
       html += '<details class="lx-side-anchor"><summary>' + L("Forked context", "分叉上下文") + ' · ' + t.anchor.length + '</summary><div class="lx-side-anchor-body">' +
         t.anchor.map(function(a){ return '<div class="lx-side-anchor-msg"><span class="lx-side-role">' + escH(a.role || "context") + '</span><span>' + escH(String(a.content || "").slice(0, 500)) + '</span></div>'; }).join("") +
         '</div></details>';
+    }
+    if (t.context){
+      html += '<details class="lx-side-anchor" open><summary>' + L("Frozen parent context", "冻结的父对话上下文") + ' · ' +
+        escH(contextSummary(t.context, true)) + '</summary><div class="lx-side-anchor-body">' +
+        '<div class="lx-side-anchor-msg">' + escH(L("The model receives this snapshot through the server on every turn. The browser never supplies parent context.",
+          "模型每轮由服务器携带此快照；浏览器不提供父对话上下文。")) + '</div>' +
+        '</div></details>';
+    }
+    if (!threadReady(t)){
+      html += '<div class="lx-side-empty-msg">' + L("This saved side chat has no server snapshot. Create a new fork to ask again; its old messages stay viewable.",
+        "此侧聊没有服务器快照。请新建分叉后再提问；旧消息仍可查看。") + '</div>';
     }
     if (!t.messages.length){
       html += '<div class="lx-side-empty-msg">' + L("No messages yet. Ask something about this thread; the main chat stays untouched.", "还没有消息。在此线程中提问，主对话不受影响。") + '</div>';
@@ -182,6 +238,8 @@ var LX_WB_SIDECHAT = (function(){
         else body = typeof renderMarkdown === "function" ? renderMarkdown(m.text) : "<pre>" + escH(m.text) + "</pre>";
         html += '<div class="lx-side-msg lx-side-assistant' + (m.error ? " lx-side-error" : "") + '"><div class="lx-side-role">' + L("Lingxi · side", "灵犀 · 侧聊") + '</div>' +
           '<div class="lx-side-msg-body">' + body + '</div>' +
+          (!m.pending && !m.error && m.context
+            ? '<div class="lx-side-anchor-msg">' + escH(L("Context", "上下文") + ": " + contextSummary(m.context, false)) + '</div>' : "") +
           (!m.pending && !m.error ? '<div class="lx-side-msgacts">' +
             '<button type="button" class="lx-wb-minibtn" data-side-action="insert" data-side-msg="' + i + '">' + L("Insert to Main Composer", "插入主输入框") + '</button>' +
             '<button type="button" class="lx-wb-minibtn" data-side-action="copy" data-side-msg="' + i + '">' + L("Copy", "复制") + '</button></div>' : "") +
@@ -225,7 +283,8 @@ var LX_WB_SIDECHAT = (function(){
     renderThreadList();
     renderMessages();
     if (S.inputEl && S.draft != null && S.inputEl.value !== S.draft) S.inputEl.value = S.draft;
-    if (S.sendEl) S.sendEl.disabled = !t || !!(t.messages || []).some(function(m){ return m.pending; }) || !String(S.draft || "").trim();
+    var ready = threadReady(t);
+    if (S.sendEl) S.sendEl.disabled = !ready || !!(t.messages || []).some(function(m){ return m.pending; }) || !String(S.draft || "").trim();
     if (S.scopeEl) S.scopeEl.textContent = t ? ("side:" + (t.parent || currentParent()) + " · " + L("stored locally", "本地保存")) : "";
     if (!hasThreads && S.chatEl) S.chatEl.hidden = true;
   }
@@ -235,6 +294,12 @@ var LX_WB_SIDECHAT = (function(){
     if (!S) return;
     var t = activeThread();
     if (!t) return;
+    if (!threadReady(t)){
+      S.notice = L("This saved side chat has no server snapshot. Use Fork from current chat before sending.",
+                   "此侧聊没有服务器快照。发送前请先从当前对话分叉。");
+      renderAll();
+      return;
+    }
     var input = S.inputEl;
     var text = String(input ? input.value : S.draft || "").trim();
     if (!text) return;
@@ -250,15 +315,15 @@ var LX_WB_SIDECHAT = (function(){
     t.messages.push(pending);
     renderAll();
     var threadId = t.id;
-    var parent = t.parent;
     var reply = "";
     var errMsg = "";
     try {
       // ONE centralized side-chat network site. postJSON carries the daemon
       // token wrapper; the payload marks the side scope explicitly.
-      var res = await postJSON("/api/chat", { session_id: threadId, message: text, side: true, parent_session_id: parent });
+      var res = await postJSON("/api/chat", { session_id: threadId, message: text, side: true });
       if (res && res.error) errMsg = String(res.error);
       else reply = String((res && (res.reply != null ? res.reply : (res.message != null ? res.message : (res.text != null ? res.text : "")))) || "");
+      var replyContext = (res && res.side_context) || null;
       if (!reply && !errMsg) errMsg = L("The side chat returned no reply.", "侧聊没有返回回复。");
     } catch (e) {
       errMsg = (e && e.message) || String(e);
@@ -269,7 +334,7 @@ var LX_WB_SIDECHAT = (function(){
       var idx = tt.messages.indexOf(pending);
       if (idx >= 0) tt.messages.splice(idx, 1);
       if (errMsg) tt.messages.push({ role: "assistant", text: errMsg, ts: now(), error: true });
-      else tt.messages.push({ role: "assistant", text: reply.slice(0, MAX_CHARS), ts: now() });
+      else tt.messages.push({ role: "assistant", text: reply.slice(0, MAX_CHARS), ts: now(), context: replyContext });
       touchThread(tt);
       saveStore();
     }
@@ -298,7 +363,6 @@ var LX_WB_SIDECHAT = (function(){
         '<div class="lx-side-head">' +
           '<div class="lx-side-titlewrap"><span class="lx-side-title">' + L("Side Chat", "侧聊") + '</span><span class="lx-side-scope" data-side-scope></span></div>' +
           '<div class="lx-side-headacts">' +
-            '<button type="button" class="btn btn-sm btn-secondary" data-side-action="blank">' + L("Blank side chat", "空白侧聊") + '</button>' +
             '<button type="button" class="btn btn-sm btn-tertiary" data-side-action="fork">' + L("Fork from current chat", "从当前对话分叉") + '</button>' +
           '</div>' +
         '</div>' +
@@ -306,10 +370,9 @@ var LX_WB_SIDECHAT = (function(){
         '<div class="lx-side-notice" data-side-notice hidden></div>' +
         '<div class="lx-side-empty" data-side-empty>' +
           '<div class="lx-side-empty-title">' + L("A separate scratchpad beside the main chat", "主对话旁的独立草稿空间") + '</div>' +
-          '<div class="lx-side-empty-hint">' + L("Fork the current conversation for background context, or start blank. Side threads live in this browser and never replace the main CHAT or dock. Each reply can be inserted back into the main composer.", "可携带当前对话背景分叉，也可从空白开始。侧聊线程保存在此浏览器中，绝不替换主对话或聊天栏。每条回复都可插回主输入框。") + '</div>' +
+          '<div class="lx-side-empty-hint">' + L("Fork the current conversation for background context. Side threads live in this browser and never replace the main CHAT or dock. Each reply can be inserted back into the main composer.", "可携带当前对话背景分叉。侧聊线程保存在此浏览器中，绝不替换主对话或聊天栏。每条回复都可插回主输入框。") + '</div>' +
           '<div class="lx-side-emptyacts">' +
             '<button type="button" class="btn btn-primary" data-side-action="fork">' + L("Fork from current chat", "从当前对话分叉") + '</button>' +
-            '<button type="button" class="btn btn-secondary" data-side-action="blank">' + L("Blank side chat", "空白侧聊") + '</button>' +
           '</div>' +
         '</div>' +
         '<div class="lx-side-chat" data-side-chat hidden>' +
@@ -318,7 +381,7 @@ var LX_WB_SIDECHAT = (function(){
             '<textarea class="lx-side-input" data-side-input rows="2" placeholder="' + L("Ask in this side chat (Enter to send, Shift+Enter for a new line)…", "在此侧聊中提问（Enter 发送，Shift+Enter 换行）…") + '" aria-label="' + L("Side chat message", "侧聊消息") + '"></textarea>' +
             '<button type="button" class="btn btn-primary btn-sm" data-side-action="send">' + L("Send", "发送") + '</button>' +
           '</div>' +
-          '<div class="lx-side-footnote">' + L("Side scope only: replies render here and are stored locally. The server request carries session_id + side:true. Insert a reply to bring it into the main composer.", "仅侧聊作用域：回复在此渲染并保存在本地。服务器请求带有 session_id 与 side:true。可把回复插入主输入框带回主线。") + '</div>' +
+          '<div class="lx-side-footnote">' + L("Side scope only: replies render here and are stored locally. Sending requires a server-stored fork snapshot. Insert a reply to bring it into the main composer.", "仅侧聊作用域：回复在此渲染并保存在本地。发送需要服务器保存的分叉快照。可把回复插入主输入框带回主线。") + '</div>' +
         '</div>' +
       '</div>';
     S.wrap = root.querySelector(".lx-side");
@@ -333,11 +396,13 @@ var LX_WB_SIDECHAT = (function(){
     ctx.listen(root, "click", onClick);
     ctx.listen(root, "input", onInput);
     ctx.listen(root, "keydown", onKeydown);
-    if (pendingAsk != null){
-      S.draft = pendingAsk; pendingAsk = null;
-    }
+    var pendingDraft = pendingAsk;
+    pendingAsk = null;
+    if (pendingDraft != null) S.draft = pendingDraft;
     renderAll();
-    if (S.draft) focusInput();
+    if (pendingDraft != null && !threadReady(activeThread())){
+      forkThread({ draft: pendingDraft });
+    } else if (S.draft) focusInput();
   }
   function unmountTab(){ S = null; }
   function patchTab(){ /* local data only */ }
@@ -352,7 +417,6 @@ var LX_WB_SIDECHAT = (function(){
     if (!el) return;
     var a = el.getAttribute("data-side-action");
     if (a === "fork"){ forkThread(); return; }
-    if (a === "blank"){ blankThread(); return; }
     if (a === "send"){ sendMessage(); return; }
     if (a === "switch"){
       var st = loadStore();
@@ -377,7 +441,8 @@ var LX_WB_SIDECHAT = (function(){
     if (!S) return;
     if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-side-input")){
       S.draft = e.target.value || "";
-      if (S.sendEl) S.sendEl.disabled = !activeThread() || !S.draft.trim() || (activeThread().messages || []).some(function(m){ return m.pending; });
+      var t = activeThread();
+      if (S.sendEl) S.sendEl.disabled = !threadReady(t) || !S.draft.trim() || (t.messages || []).some(function(m){ return m.pending; });
     }
   }
   function onKeydown(e){
@@ -391,7 +456,7 @@ var LX_WB_SIDECHAT = (function(){
   }
 
   // ── public: "Ask Side" from the selection menu ──────────────────────────
-  function ask(text){
+  async function ask(text){
     var quote = String(text || "").trim();
     var draft = "";
     if (quote){
@@ -399,16 +464,21 @@ var LX_WB_SIDECHAT = (function(){
     }
     if (typeof workbenchOpenTab === "function") workbenchOpenTab("sidechat");
     if (!S){
-      pendingAsk = draft || null;
+      pendingAsk = draft;
       return;
     }
-    if (!activeThread()) createThread({ parent: currentParent(), title: L("Side chat", "侧聊") });
-    S.draft = draft;
-    S.notice = "";
-    renderAll();
-    focusInput();
-    if (S.inputEl){
-      try { S.inputEl.focus(); S.inputEl.setSelectionRange(S.inputEl.value.length, S.inputEl.value.length); } catch (e) { /* ignore */ }
+    if (threadReady(activeThread())){
+      S.draft = draft;
+      S.notice = "";
+      renderAll();
+      focusInput();
+      if (S.inputEl){
+        try { S.inputEl.setSelectionRange(S.inputEl.value.length, S.inputEl.value.length); } catch (e) { /* ignore */ }
+      }
+    } else {
+      // "Ask Side" is not a license to invent a side-session id. A real server
+      // fork is created first; its draft is then placed in the new composer.
+      await forkThread({ draft: draft });
     }
   }
 

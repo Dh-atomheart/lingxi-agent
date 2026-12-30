@@ -357,6 +357,80 @@ def test_fs_write_cas_conflict_then_success(wb):
     assert (wb.dl / "artifact.txt").read_text(encoding="utf-8") == "artifact\n"
 
 
+@pytest.mark.parametrize("encoding,has_bom", [
+    ("utf-8", False),
+    ("utf-8-sig", True),
+    ("gb18030", False),
+])
+def test_fs_write_preserves_encoding_bom_crlf_and_complete_revision(wb, encoding, has_bom):
+    name = "roundtrip-" + encoding + ".txt"
+    original = "第一行\r\nalpha\r\n灵犀\r\n"
+    raw = original.encode(encoding, errors="strict")
+    assert raw.startswith(b"\xef\xbb\xbf") is has_bom
+    (wb.ws / name).write_bytes(raw)
+    before = ok("fs.read", {"root": "workspace", "path": name, "full": True})
+    assert before["encoding"] == encoding and before["has_bom"] is has_bom
+    assert before["content"] == original and "\ufffd" not in before["content"]
+    assert len(before["revision_sha256"]) == 64 and before["full"] is True
+    edited = "第一行\r\nchanged\r\n灵犀\r\n"
+    result = ok("fs.write", {
+        "root": "workspace", "path": name, "content": edited,
+        "expected_mtime_ms": before["mtime_ms"],
+        "expected_revision_sha256": before["revision_sha256"],
+        "encoding": encoding, "has_bom": has_bom,
+    })
+    assert (wb.ws / name).read_bytes() == edited.encode(encoding, errors="strict")
+    assert result["encoding"] == encoding and result["has_bom"] is has_bom
+    after = ok("fs.read", {"root": "workspace", "path": name, "full": True})
+    assert after["content"] == edited and after["revision_sha256"] == result["revision_sha256"]
+    stale = call("fs.write", {
+        "root": "workspace", "path": name, "content": "stale\r\n",
+        "expected_mtime_ms": before["mtime_ms"],
+        "expected_revision_sha256": before["revision_sha256"],
+        "encoding": encoding, "has_bom": has_bom,
+    })
+    assert stale[0] == 409 and stale[1]["error"] == "revision_conflict"
+    assert (wb.ws / name).read_bytes() == edited.encode(encoding, errors="strict")
+
+
+def test_fs_read_does_not_replace_undecodable_or_truncate_full_edits(wb):
+    late_bad = b"a" * 5000 + b"\xff\xfe"
+    (wb.ws / "late-bad.txt").write_bytes(late_bad)
+    status, body = call("fs.read", {"root": "workspace", "path": "late-bad.txt", "full": True})
+    assert status == 422 and body["error"] == "undecodable_text"
+    assert "\ufffd" not in json.dumps(body)
+    (wb.ws / "gb.txt").write_bytes("你好".encode("gb18030"))
+    gb = ok("fs.read", {"root": "workspace", "path": "gb.txt"})
+    status, body = call("fs.write", {
+        "root": "workspace", "path": "gb.txt", "content": "changed",
+        "expected_mtime_ms": gb["mtime_ms"],
+        "expected_revision_sha256": gb["revision_sha256"],
+        "encoding": "utf-8", "has_bom": False,
+    })
+    assert status == 409 and body["error"] == "encoding_conflict"
+    assert (wb.ws / "gb.txt").read_bytes() == "你好".encode("gb18030")
+    status, body = call("fs.write", {
+        "root": "workspace", "path": "gb.txt", "content": "changed \ud800",
+        "expected_mtime_ms": gb["mtime_ms"],
+        "expected_revision_sha256": gb["revision_sha256"],
+        "encoding": "gb18030", "has_bom": False,
+    })
+    assert status == 422 and body["error"] == "unencodable_text"
+    assert (wb.ws / "gb.txt").read_bytes() == "你好".encode("gb18030")
+    (wb.ws / "binary.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00secret")
+    binary = ok("fs.read", {"root": "workspace", "path": "binary.bin", "full": True})
+    assert binary["binary"] is True and binary["content"] == "" and binary["encoding"] is None
+
+
+def test_fs_full_read_never_loads_more_than_the_editor_limit(wb, monkeypatch):
+    monkeypatch.setattr(workbench_api, "MAX_WRITE_CHARS", 12)
+    (wb.ws / "long.txt").write_text("0123456789abcdef", encoding="utf-8")
+    page = ok("fs.read", {"root": "workspace", "path": "long.txt", "page_bytes": 8})
+    assert page["content"] == "01234567" and page["total_chars"] == 16
+    status, body = call("fs.read", {"root": "workspace", "path": "long.txt", "full": True})
+    assert status == 413 and body["error"] == "too_large"
+
+
 def test_fs_mutate_create_mkdir_rename_delete_and_guards(wb):
     ws = wb.ws
     assert ok("fs.mutate", {"root": "workspace", "op": "mkdir", "path": "newdir"})["op"] == "mkdir"
@@ -610,7 +684,7 @@ def test_clues_crud_export_import_idempotent_leaves_siblings_untouched(wb, monke
     assert status == 400 and body["error"] == "bad_request"
 
 
-def test_sidechat_fork_creates_isolated_session_and_metadata(wb):
+def test_sidechat_fork_stores_immutable_idempotent_snapshot(wb):
     import sqlite3
 
     db = wb.home / "state.db"
@@ -623,23 +697,133 @@ def test_sidechat_fork_creates_isolated_session_and_metadata(wb):
         conn.commit()
     finally:
         conn.close()
-    before = db.read_bytes()
     result = ok("sidechat.fork", {"parent_session_id": "parent-1", "title": "Explain diff",
-                                  "quote": "the changed line"})
+                                  "quote": "the changed line", "request_key": "fork-1"})
     assert result["session_id"].startswith("side:parent-1:") and len(result["session_id"]) > len("side:parent-1:")
     assert result["parent_session_id"] == "parent-1" and result["title"] == "Explain diff"
     assert result["quote"] == "the changed line"
-    assert result["anchor"] == [{"role": "user", "content": "parent question"},
-                                {"role": "assistant", "content": "parent answer"}]
-    assert db.read_bytes() == before, "forking must read the parent database without writing it"
-    stored = json.loads((wb.home / "sidechats.json").read_text(encoding="utf-8"))
-    assert stored["sessions"][-1]["id"] == result["session_id"]
-    second = ok("sidechat.fork", {"parent_session_id": "parent-1"})
-    assert second["session_id"] != result["session_id"] and second["title"] == "Side chat"
+    assert result["context"]["total_turns"] == 1
+    assert result["context"]["stored_turns"] == 1
+    assert result["context"]["cutoff_message_id"] == 2
+    assert not (wb.home / "sidechats.json").exists(), "the durable SQLite snapshot is the source of truth"
+    conn = sqlite3.connect(db)
+    try:
+        stored = conn.execute(
+            "SELECT parent_session_id, total_turns, snapshot_json, request_key "
+            "FROM sidechat_forks WHERE session_id=?", (result["session_id"],)
+        ).fetchone()
+        parent_rows = conn.execute(
+            "SELECT COUNT(*) FROM chat_log WHERE session_id='parent-1'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert stored[:2] == ("parent-1", 1) and stored[3] == "fork-1"
+    assert "parent question" in stored[2] and "other session" not in stored[2]
+    assert parent_rows == 2, "forking must not write to the parent conversation"
+    retry = ok("sidechat.fork", {"parent_session_id": "parent-1", "title": "Explain diff",
+                                 "quote": "the changed line", "request_key": "fork-1"})
+    assert retry["session_id"] == result["session_id"]
+    new_key = ok("sidechat.fork", {"parent_session_id": "parent-1", "request_key": "fork-2"})
+    assert new_key["session_id"] != result["session_id"] and new_key["title"] == "Side chat"
+    conflict = call("sidechat.fork", {"parent_session_id": "parent-1", "request_key": "fork-2",
+                                      "title": "Different"})
+    assert conflict[0] == 409 and conflict[1]["error"] == "request_key_conflict"
     for bad in ({}, {"parent_session_id": ""}, {"parent_session_id": "p", "title": 5},
-                {"parent_session_id": "p", "quote": "x" * 8001}):
+                {"parent_session_id": "p", "quote": "x" * 8001},
+                {"parent_session_id": "p", "request_key": ""}):
         status, body = call("sidechat.fork", bad)
         assert status == 400 and body["error"] == "bad_request", (bad, status, body)
+
+
+def test_sidechat_snapshot_uses_last_complete_turn_and_redacts_credentials(wb):
+    import sqlite3
+
+    from lingxi.ops import sidechat
+
+    db = wb.home / "state.db"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "CREATE TABLE chat_log (id INTEGER PRIMARY KEY, role TEXT, content TEXT, "
+            "session_id TEXT, source TEXT, meta TEXT)"
+        )
+        rows = [
+            (1, "user", "first question", "parent-1", "dashboard", None),
+            (2, "assistant", "first answer api_key=topsecret123", "parent-1", "dashboard",
+             '{"hidden_reasoning":"DO-NOT-COPY"}'),
+            (3, "user", "second question", "parent-1", "dashboard", None),
+            (4, "assistant", "second answer", "parent-1", "dashboard", None),
+            (5, "user", "still waiting for its answer", "parent-1", "dashboard", None),
+            (6, "assistant", "after the anchor", "parent-1", "dashboard", None),
+        ]
+        conn.executemany(
+            "INSERT INTO chat_log(id,role,content,session_id,source,meta) VALUES(?,?,?,?,?,?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    result = ok("sidechat.fork", {
+        "parent_session_id": "parent-1", "request_key": "anchor-test",
+        "anchor_message_id": 5,
+    })
+    assert result["context"]["cutoff_message_id"] == 4
+    assert result["context"]["total_turns"] == 2
+    snapshot = sidechat.load_fork(wb.home, result["session_id"])
+    dumped = json.dumps(snapshot)
+    assert "first question" in dumped and "second answer" in dumped
+    assert "after the anchor" not in dumped and "still waiting" not in dumped
+    assert "DO-NOT-COPY" not in dumped and "hidden_reasoning" not in dumped
+    assert "topsecret123" not in dumped and "[redacted]" in dumped
+    # A later parent turn and a truncating sidechats.json cannot alter or remove
+    # the immutable SQLite snapshot.
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO chat_log(id,role,content,session_id,source,meta) "
+            "VALUES(7,'user','later question','parent-1','dashboard',NULL)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    (wb.home / "sidechats.json").write_text('{"version":1,"sessions":[]}', encoding="utf-8")
+    again = sidechat.load_fork(wb.home, result["session_id"])
+    assert again == snapshot
+    status, body = call("sidechat.fork", {
+        "parent_session_id": "parent-1", "request_key": "missing-anchor",
+        "anchor_message_id": 999,
+    })
+    assert status == 400 and body["error"] == "anchor_not_found"
+
+
+def test_sidechat_context_budget_reports_omission_clipping_and_no_fit(wb):
+    from lingxi.ops import sidechat
+
+    turns = [
+        {"user": f"question {i} " + "q" * 80, "assistant": f"answer {i} " + "a" * 80}
+        for i in range(1, 9)
+    ]
+    snapshot = {
+        "version": 1, "parent_session_id": "parent-1", "cutoff_message_id": 16,
+        "turns": turns, "total_turns": 8, "stored_turns": 8, "omitted_turns": 0,
+        "truncated": False, "sha256": "abc",
+    }
+    block, stats = sidechat.render_context(snapshot, 430)
+    assert block and stats["available"] is True
+    assert stats["used_tokens"] <= 430 and stats["budget_tokens"] == 430
+    assert stats["truncated"] is True and stats["omitted_turns"] > 0
+    assert "question 8" in block and "question 1" not in block
+    huge = {**snapshot, "turns": [{
+        "user": "latest question " + "x" * 10000,
+        "assistant": "latest answer " + "y" * 10000,
+    }], "total_turns": 1, "stored_turns": 1}
+    clipped, clipped_stats = sidechat.render_context(huge, 430)
+    assert clipped and clipped_stats["clipped_latest_turn"] is True
+    assert clipped_stats["included_turns"] == 1 and clipped_stats["omitted_turns"] == 0
+    assert '"transcript_tail"' in clipped
+    none, none_stats = sidechat.render_context(snapshot, 80)
+    assert none is None and none_stats["available"] is False
+    assert none_stats["reason"]
 
 
 def test_selection_transform_calls_model_with_bypass_kind_and_limits(wb, monkeypatch):

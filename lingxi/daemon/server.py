@@ -505,7 +505,7 @@ class DaemonHandler(dashboard.Handler):
 
         try:
             run, _created = manager.submit(message, key, "dashboard",
-                                           payload.get("session_id") or "")
+                                           payload.get("session_id"))
         except RunError as exc:
             write("done", {"error": exc.message})
             return
@@ -551,7 +551,7 @@ class DaemonHandler(dashboard.Handler):
             try:
                 run, created = manager.submit(
                     payload.get("message"), payload.get("idempotency_key"),
-                    payload.get("source", "dashboard"), payload.get("session_id") or ""
+                    payload.get("source", "dashboard"), payload.get("session_id")
                 )
             except RunError as exc:
                 code = {400: "bad_request", 409: "conflict", 429: "too_many_runs", 503: "unavailable"}.get(

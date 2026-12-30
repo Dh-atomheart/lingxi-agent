@@ -199,6 +199,52 @@ test("only the active, open workbench tab is mounted; switching unmounts and abo
   assert.equal(h.els.get("lx-workbench").hidden, false);
 });
 
+test("an async beforeLeave is awaited before tab switch, hide, or view change", async () => {
+  const h = wbHarness();
+  const calls = [];
+  let resolveLeave = null;
+  h.wb.registerTab({
+    id: "files", order: 1, labelEn: "Files",
+    mount() { calls.push("mount"); },
+    unmount() { calls.push("unmount"); },
+    beforeLeave() {
+      calls.push("guard");
+      return new Promise((resolve) => { resolveLeave = resolve; });
+    },
+  });
+  h.wb.registerTab({
+    id: "tasks", order: 2, labelEn: "Tasks",
+    mount() { calls.push("mount-tasks"); },
+  });
+  h.wb.init();
+  h.wb.openTab("files");
+  const switching = h.wb.openTab("tasks");
+  assert.equal(calls.at(-1), "guard");
+  assert.equal(h.wb.openTab("tasks"), false, "a second transition is rejected while waiting");
+  assert.equal(h.els.get("lx-wb-body").dataset.wbActive, "files");
+  resolveLeave(false);
+  assert.equal(await switching, false);
+  assert.equal(h.els.get("lx-wb-body").dataset.wbActive, "files");
+  assert.equal(calls.includes("mount-tasks"), false);
+
+  const hiding = h.wb.toggle(false);
+  resolveLeave(false);
+  assert.equal(await hiding, false);
+  assert.equal(h.els.get("lx-workbench").hidden, false);
+  const hidingAgain = h.wb.toggle(false);
+  resolveLeave(true);
+  assert.equal(await hidingAgain, true);
+  assert.equal(h.els.get("lx-workbench").hidden, true);
+  assert.equal(calls.at(-1), "unmount");
+  h.wb.openTab("files");
+  const viewChange = h.wb.syncView("tasks");
+  resolveLeave(false);
+  assert.equal(await viewChange, false, "view change waits and honors Cancel");
+  const viewChangeAgain = h.wb.syncView("tasks");
+  resolveLeave(true);
+  assert.equal(await viewChangeAgain, true);
+});
+
 test("selectionMenuPosition never intersects the selection: top tight, bottom tight, multiline", () => {
   const h = wbHarness();
   const pos = h.ctx.__pos;
@@ -232,6 +278,47 @@ test("selectionMenuPosition never intersects the selection: top tight, bottom ti
   assert.equal(overlaps(tight, { top: 6, bottom: 34, left: 40, right: 300 }), false);
   const tightBottom = pos({ top: 10, bottom: 42, left: 40, right: 300 }, { width: 800, height: 70 }, { width: 280, height: 40 });
   assert.equal(overlaps(tightBottom, { top: 10, bottom: 42, left: 40, right: 300 }), false);
+});
+
+test("Files reg delegates every editor exit to the awaited leave guard", () => {
+  const src = readFileSync(join(jsDir, "workbench-files.js"), "utf8");
+  assert.match(src, /beforeLeave:\s*function\(ctx, reason\)/);
+  for (const reason of [
+    "open-file", "cross-tab-open", "root-switch", "back-to-files", "reload", "refresh",
+  ]) {
+    assert.ok(src.includes(`leaveThen("${reason}"`), `missing awaited guard for ${reason}`);
+  }
+  assert.ok(src.includes('window, "beforeunload"'));
+  assert.ok(src.includes('data-wb-unsaved="save"') && src.includes('data-wb-unsaved="discard"'));
+  assert.ok(src.includes('full: true'));
+  assert.ok(src.includes("expected_revision_sha256"));
+  assert.ok(src.includes("newlineInfo(full.content"));
+  assert.ok(src.includes("storageText(submitted, edit.newline"));
+  assert.ok(src.includes("await discardDraft(draftBeforeSave, edit)"));
+  assert.ok(src.indexOf("var draftBeforeSave = draftIdentity(edit)")
+    < src.indexOf("edit.revision_sha256 = res.revision_sha256"),
+  "draft cleanup must capture the pre-save revision before mutating the editor");
+  assert.ok(src.includes("LX_WB_DIRTY.createSerialQueue"));
+  assert.ok(src.includes('store.candidates("workspace", path, edit.editorId)'),
+    "hot-exit restore must be isolated to the current window/editor id");
+  assert.ok(src.includes("sessionStorage") && src.includes("windowEditorId()"));
+  assert.ok(!src.includes("S.edit.dirty && !window.confirm"),
+    "no editor exit may bypass the shared three-way guard");
+});
+
+test("Side Chat sends only ids to the model and forks with an idempotency key", () => {
+  const src = readFileSync(join(jsDir, "workbench-sidechat.js"), "utf8");
+  assert.ok(src.includes("parent_session_id: parent, request_key: requestKey"));
+  assert.ok(src.includes('postJSON("/api/chat", { session_id: threadId, message: text, side: true })'));
+  assert.ok(!src.includes('anchor: t.anchor'));
+  assert.ok(!src.includes('res.anchor'));
+  assert.ok(!/postJSON\("\/api\/chat"[^\n]*(parent_session_id|anchor)/.test(src));
+  assert.ok(src.includes("res.side_context"), "per-turn inclusion/truncation evidence stays visible");
+  assert.ok(src.includes("No empty side thread was opened"), "a failed fork cannot masquerade as context");
+  assert.ok(!src.includes('data-side-action="blank"'), "no blank-thread send path may remain");
+  assert.ok(src.includes("function threadReady(t)") && src.includes("!threadReady(t)"));
+  assert.ok(src.includes("await forkThread({ draft: draft })"),
+    "Ask Side must create a real fork when no usable thread exists");
 });
 
 test("gitAssignLanes gives multiple branches and a merge distinct lanes with no collision", () => {

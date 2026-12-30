@@ -189,6 +189,16 @@ refuse a replacement after failed cleanup, and check that every context is
 entered and exited by its owner task with one cleanup callback. A slow legacy
 cleanup must time out without stopping the loop and finish on a later close.
 
+Module 6 uses a fake model and real SQLite for Side Chat snapshots: complete
+turns only, redaction and tool-note removal, idempotent forks, immutable
+parent data, bounded inclusion/clipping, and a hard no-context error. File API
+checks round-trip UTF-8, UTF-8 BOM, GB18030, CRLF, binary and late-invalid
+bytes, stale revisions, and atomic write failure. Node tests cover the common
+editor guard, save failure, draft conflicts, per-window isolation and a
+rejected draft queue recovering for later saves. Run tests prove a queued
+submit keeps its session through a window switch and rejects invalid session
+types.
+
 ## Tracing is always on
 
 Every turn appends readable lines to `~/.lingxi-agent/traces/<date>.jsonl` with zero

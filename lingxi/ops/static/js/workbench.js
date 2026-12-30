@@ -19,7 +19,8 @@ var LX_WORKBENCH = (function(){
   var prefs = { open: false, activeTab: "tasks", hiddenTabs: [], tabPrefs: {} };
   var state = {
     inited: false, open: false, view: "chat", activeCtx: null,
-    prefsOpen: false, pendingFile: null, drag: null, badgeCache: {}
+    prefsOpen: false, pendingFile: null, drag: null, badgeCache: {},
+    leavePending: false
   };
   var dom = {};
 
@@ -84,7 +85,8 @@ var LX_WORKBENCH = (function(){
     if (existing >= 0) tabs.splice(existing, 1);
     var t = Object.assign({
       order: 100, labelEn: def.id, labelZh: def.labelZh || def.labelEn || def.id, iconSvg: "",
-      badgeFn: null, mount: null, patch: null, unmount: null, renderPrefs: null
+      badgeFn: null, mount: null, patch: null, unmount: null, renderPrefs: null,
+      beforeLeave: null
     }, def);
     t._seq = ++seq;
     tabs.push(t);
@@ -99,11 +101,16 @@ var LX_WORKBENCH = (function(){
     var i = tabs.findIndex(function(t){ return t.id === id; });
     if (i < 0) return false;
     if (state.activeCtx && state.activeCtx.id === id){
-      unmountActive();
-      if (state.activeId === id){
-        state.activeId = null;
-        if (state.open) mountActive();
-      }
+      return withLeave("unmount", function(){
+        unmountNow();
+        var at = tabs.findIndex(function(t){ return t.id === id; });
+        if (at >= 0) tabs.splice(at, 1);
+        if (state.activeId === id){
+          state.activeId = null;
+          if (state.open) mountActive();
+        }
+        if (state.inited) renderTabBar();
+      });
     }
     tabs.splice(i, 1);
     if (state.inited) renderTabBar();
@@ -488,7 +495,7 @@ var LX_WORKBENCH = (function(){
       return;
     }
     if (state.activeCtx && state.activeCtx.id === tab.id){ patchActive("show"); return; }
-    unmountActive();
+    unmountNow();
     state.activeId = tab.id;
     prefs.activeTab = tab.id;
     savePrefs();
@@ -524,7 +531,7 @@ var LX_WORKBENCH = (function(){
     renderTabBar();
     refreshBadges();
   }
-  function unmountActive(){
+  function unmountNow(){
     var cur = state.activeCtx;
     if (!cur) return;
     state.activeCtx = null;
@@ -540,6 +547,36 @@ var LX_WORKBENCH = (function(){
     }
     closePrefs();
   }
+  // Every path that hovers a tab, hides the workbench, or leaves the chat
+  // view goes through this one awaited exit. A synchronous false cancels the
+  // transition; a promise is awaited before the shell mutates anything.
+  function withLeave(reason, action){
+    if (state.leavePending) return false;
+    var cur = state.activeCtx;
+    var guard = cur && cur.tab && cur.tab.beforeLeave;
+    if (typeof guard !== "function"){
+      action();
+      return true;
+    }
+    var result;
+    try { result = guard(cur.ctx, reason || "leave"); }
+    catch (e){ return false; }
+    if (result && typeof result.then === "function"){
+      state.leavePending = true;
+      return Promise.resolve(result).then(function(ok){
+        state.leavePending = false;
+        if (!ok || state.activeCtx !== cur) return false;
+        action();
+        return true;
+      }, function(){
+        state.leavePending = false;
+        return false;
+      });
+    }
+    if (!result) return false;
+    action();
+    return true;
+  }
   function patchActive(reason){
     if (!state.open || state.view !== "chat" || !state.activeCtx) return false;
     var tab = state.activeCtx.tab;
@@ -551,6 +588,7 @@ var LX_WORKBENCH = (function(){
   function setOpen(want){
     want = !!want;
     if (!state.inited) init();
+    if (state.leavePending) return false;
     if (want && state.view !== "chat"){
       // The workbench lives beside chat; jump there and let syncView mount it.
       prefs.open = true; savePrefs();
@@ -561,67 +599,87 @@ var LX_WORKBENCH = (function(){
         }
       } catch (e) { /* ignore */ }
       syncView("chat");
-      return;
+      return true;
     }
-    if (want && !hasDom()) return;
+    if (want && !hasDom()) return false;
     if (state.open === want && prefs.open === want){
       if (want) mountActive();
-      return;
+      return true;
     }
-    state.open = want;
-    prefs.open = want;
-    savePrefs();
-    if (want){
-      applyOpenDom();
-      mountActive();
-    } else {
-      unmountActive();
-      applyOpenDom();
+    function apply(){
+      state.open = want;
+      prefs.open = want;
+      savePrefs();
+      if (want){
+        applyOpenDom();
+        mountActive();
+      } else {
+        unmountNow();
+        applyOpenDom();
+      }
+      refreshBadges();
+      return true;
     }
-    refreshBadges();
+    if (!want && state.open) return withLeave("hide-workbench", apply);
+    return apply();
   }
   function toggle(force){
     var want;
     if (force === undefined) want = state.view === "chat" ? !state.open : true;
     else want = !!force;
-    setOpen(want);
+    return setOpen(want);
   }
   function syncView(view){
     if (!state.inited) init();
-    state.view = (view === "chat" || view === undefined || view === null) ? "chat" : String(view);
-    if (state.view !== "chat"){
-      if (state.open){ state.open = false; unmountActive(); applyOpenDom(); }
-      else { closePrefs(); applyOpenDom(); }
-    } else {
-      if (prefs.open && !state.open){ state.open = true; applyOpenDom(); mountActive(); }
-      else if (!prefs.open && state.open){ state.open = false; unmountActive(); applyOpenDom(); }
-      else { applyOpenDom(); }
+    if (state.leavePending) return false;
+    var target = (view === "chat" || view === undefined || view === null) ? "chat" : String(view);
+    function apply(){
+      state.view = target;
+      if (target !== "chat"){
+        if (state.open){ state.open = false; unmountNow(); applyOpenDom(); }
+        else { closePrefs(); applyOpenDom(); }
+      } else {
+        if (prefs.open && !state.open){ state.open = true; applyOpenDom(); mountActive(); }
+        else if (!prefs.open && state.open){ state.open = false; unmountNow(); applyOpenDom(); }
+        else { applyOpenDom(); }
+      }
+      refreshBadges();
+      return true;
     }
-    refreshBadges();
+    var leaving = state.open && state.activeCtx
+      && (target !== "chat" || !prefs.open);
+    return leaving ? withLeave("view-change", apply) : apply();
   }
   function openTab(id, opts){
     var tab = getTab(id);
     if (!tab) return false;
     if (!state.inited) init();
+    if (state.leavePending) return false;
     if (prefs.hiddenTabs.indexOf(id) >= 0){
       prefs.hiddenTabs = prefs.hiddenTabs.filter(function(x){ return x !== id; });
     }
-    state.activeId = id;
-    prefs.activeTab = id;
-    if (state.view !== "chat"){
+    function apply(){
+      state.activeId = id;
+      prefs.activeTab = id;
+      if (state.view !== "chat"){
+        prefs.open = true; savePrefs();
+        var hash = "";
+        try { hash = (typeof location !== "undefined" && location.hash) || ""; } catch (e) { hash = ""; }
+        if (!hash || hash === "#chat" || hash === "#") syncView("chat");
+        else { try { location.hash = "#chat"; } catch (e) { syncView("chat"); } }
+        return true;
+      }
       prefs.open = true; savePrefs();
-      var hash = "";
-      try { hash = (typeof location !== "undefined" && location.hash) || ""; } catch (e) { hash = ""; }
-      if (!hash || hash === "#chat" || hash === "#") syncView("chat");
-      else { try { location.hash = "#chat"; } catch (e) { syncView("chat"); } }
+      if (!state.open){ state.open = true; applyOpenDom(); mountActive(); }
+      else if (state.activeCtx && state.activeCtx.id === id){ /* already active */ }
+      else { mountActive(); }
+      renderTabBar();
       return true;
     }
-    prefs.open = true; savePrefs();
-    if (!state.open){ state.open = true; applyOpenDom(); mountActive(); }
-    else if (state.activeCtx && state.activeCtx.id === id){ /* already active */ }
-    else { mountActive(); }
-    renderTabBar();
-    return true;
+    if (state.activeCtx && state.activeCtx.id !== id){
+      return withLeave("tab-switch", apply);
+    }
+    return apply();
   }
   function openFile(path, opts){
     if (!path) return false;
@@ -801,16 +859,28 @@ var LX_WORKBENCH = (function(){
         var id = t.getAttribute("data-wb-pref-tab");
         var hidden = prefs.hiddenTabs.filter(function(x){ return x !== id; });
         if (!t.checked) hidden.push(id);
+        if (t.checked === false && state.activeId === id){
+          var result = withLeave("hide-tab", function(){
+            prefs.hiddenTabs = hidden;
+            var visible = sortedTabs().filter(function(tab){ return prefs.hiddenTabs.indexOf(tab.id) < 0; });
+            state.activeId = visible.length ? visible[0].id : null;
+            prefs.activeTab = state.activeId || prefs.activeTab;
+            savePrefs();
+            if (state.activeId) mountActive();
+            else {
+              if (state.activeCtx) unmountNow();
+              renderTabBar();
+            }
+          });
+          if (result && typeof result.then === "function"){
+            result.then(function(ok){ if (!ok) t.checked = true; });
+          } else if (!result){
+            t.checked = true;
+          }
+          return;
+        }
         prefs.hiddenTabs = hidden;
         savePrefs();
-        if (t.checked === false && state.activeId === id){
-          unmountActive();
-          var visible = sortedTabs().filter(function(tab){ return prefs.hiddenTabs.indexOf(tab.id) < 0; });
-          state.activeId = visible.length ? visible[0].id : null;
-          prefs.activeTab = state.activeId || prefs.activeTab;
-          savePrefs();
-          if (state.activeId) mountActive();
-        }
         renderTabBar();
       });
       dom.drawer.addEventListener("click", function(e){

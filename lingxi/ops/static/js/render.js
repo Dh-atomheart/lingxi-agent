@@ -661,11 +661,15 @@ async function sendChat(fromInput){
       if (typeof runStartTurn === "function"){
         await runStartTurn(text, pending, signal);
       } else {
-        const run = await runSubmit(text, daemonRunIdemKey());
+        const runSession = typeof runSessionId === "function" ? runSessionId() : "default";
+        const run = await runSubmit(text, daemonRunIdemKey(), runSession);
+        if (typeof runBelongsTo === "function" && !runBelongsTo(run, runSession)){
+          throw new Error("The run service returned a run for a different session.");
+        }
         daemonRunId = run.id;
-        rememberDaemonRun(run.id, text, started);
-        await runConsume(run.id, pending, signal);
-        forgetDaemonRun(run.id);
+        rememberDaemonRun(run.id, text, started, runSession);
+        await runConsume(run.id, pending, signal, runSession);
+        forgetDaemonRun(run.id, null, runSession);
         daemonRunId = null;
       }
       noteStatus(200);

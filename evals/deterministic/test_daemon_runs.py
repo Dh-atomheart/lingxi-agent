@@ -103,8 +103,66 @@ def test_run_session_id_is_persisted_and_returned(tmp_path):
                 "SELECT session_id FROM runs WHERE id=?", (run["id"],)).fetchone()
         assert row[0] == "sess-42", "session_id must be stored in the runs table, not only in memory"
         plain, _ = manager.submit("other", "key-no-session")
-        assert plain["session_id"] == ""
+        assert plain["session_id"] == "default", "legacy submissions resolve once at submit"
+        for bad in ("x" * 201, "bad\nsession", "   "):
+            with pytest.raises(RunError) as invalid:
+                manager.submit("other", "key-invalid-session", session_id=bad)
+            assert invalid.value.status == 400
     finally:
+        manager.stop()
+
+
+def test_run_session_id_is_part_of_idempotency_and_events(tmp_path):
+    manager = RunManager(tmp_path, runner=_echo_runner()).start()
+    try:
+        first, created = manager.submit(
+            "hello", "key-session-fingerprint", "dashboard", session_id="sess-A"
+        )
+        assert created is True
+        same, created_again = manager.submit(
+            "hello", "key-session-fingerprint", "dashboard", session_id="sess-A"
+        )
+        assert same["id"] == first["id"] and created_again is False
+        with pytest.raises(RunError) as conflict:
+            manager.submit("hello", "key-session-fingerprint", "dashboard", session_id="sess-B")
+        assert conflict.value.status == 409 and "session" in conflict.value.message
+        done = _wait(
+            lambda: manager.get(first["id"]) if manager.get(first["id"])["status"] == "done" else None
+        )
+        assert done["session_id"] == "sess-A"
+        _run, events = manager.events_after(first["id"], 0)
+        assert events and all(event.get("session_id") == "sess-A" for event in events)
+    finally:
+        manager.stop()
+
+
+def test_queued_runs_keep_their_submit_sessions_in_order(tmp_path):
+    calls = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def runner(message, emit, session_id):
+        calls.append((message, session_id))
+        if message == "first":
+            started.set()
+            assert release.wait(timeout=5)
+        emit("done", {"reply": message, "session_id": "runner-must-not-route"})
+
+    manager = RunManager(tmp_path, runner=runner).start()
+    try:
+        first, _ = manager.submit("first", "key-first", "dashboard", session_id="sess-A")
+        assert started.wait(timeout=5)
+        second, _ = manager.submit("second", "key-second", "dashboard", session_id="sess-B")
+        release.set()
+        _wait(lambda: manager.get(first["id"])["status"] == "done")
+        _wait(lambda: manager.get(second["id"])["status"] == "done")
+        assert calls == [("first", "sess-A"), ("second", "sess-B")]
+        for run_id, session in ((first["id"], "sess-A"), (second["id"], "sess-B")):
+            assert manager.get(run_id)["session_id"] == session
+            _run, events = manager.events_after(run_id, 0)
+            assert events and all(event.get("session_id") == session for event in events)
+    finally:
+        release.set()
         manager.stop()
 
 
@@ -398,6 +456,10 @@ def test_run_http_api_requires_auth_and_is_idempotent(run_api):
     assert status == 200 and again["created"] is False and again["run"]["id"] == run_id
     assert _api(port, "POST", "/api/v1/runs", {"message": "other", "idempotency_key": "api-key"})[0] == 409
     assert _api(port, "POST", "/api/v1/runs", {"message": "", "idempotency_key": "x"})[0] == 400
+    for bad_session in (False, 0, [], {}):
+        assert _api(port, "POST", "/api/v1/runs", {
+            "message": "hello", "idempotency_key": f"bad-session-{type(bad_session).__name__}",
+            "session_id": bad_session})[0] == 400
     assert _api(port, "GET", "/api/v1/runs/run_0000000000000000")[0] == 404
     status, listing = _api(port, "GET", "/api/v1/runs?limit=5")
     assert status == 200 and listing["runs"][0]["id"] == run_id
